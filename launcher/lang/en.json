@@ -1,4 +1,5 @@
 {
+  "No packs installed yet.": "No packs installed yet.",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each": "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID": "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID",
   "No additional mods are required. Remove the --approve-dependency options.": "No additional mods are required. Remove the --approve-dependency options.",

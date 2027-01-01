@@ -392,6 +392,25 @@ fn empty_results_after_switching_instances_drop_the_cached_card(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn an_empty_new_search_does_not_offer_the_previous_project(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut mods = Mods::new(cx);
+        mods.set_kind(PackKind::Shader);
+        mods.source = SourceId::Modrinth;
+        let mut row = project(PackKind::Shader, SourceId::Modrinth);
+        row.loaders.push("iris".into());
+        mods.results.push(row);
+        mods.searched = true;
+        assert!(mods.picked_project().is_some());
+
+        mods.text.set("no matches".into());
+        mods.start_search(false);
+        mods.searched = true;
+        assert!(mods.picked_project().is_none());
+    });
+}
+
+#[gpui::test]
 fn pack_tabs_show_source_controls_for_the_right_context(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let mut mods = Mods::new(cx);

@@ -106,6 +106,8 @@ impl InstallRequest {
 
 pub(super) struct Mods {
     pub(super) kind: PackKind,
+    /// Show installed packs or imports instead of search. Mods have a dedicated Manage page.
+    pub(super) library: bool,
     pub(super) source: SourceId,
     text: LineEdit,
     focus: FocusHandle,
@@ -182,10 +184,6 @@ pub(super) struct Mods {
     /// The instance and the mods whose compile failed in the last stop: their chips say so until
     /// the next build attempt, whatever the player chose.
     pub(super) unbuilt: Option<(String, Vec<String>)>,
-    native_files: std::cell::RefCell<Option<(String, Vec<native_status::Installed>)>>,
-    /// Whether any tracked file asks for a native build, by the same key as `native_files`:
-    /// telling an old-format `.hmod` apart reads the archive, never on each draw.
-    tracked_native: std::cell::RefCell<Option<(String, bool)>>,
     /// Dependency statuses of the installed entries, by a key of the entries themselves:
     /// computing them reads each mod's `.hmod`, never on each draw.
     dep_statuses: std::cell::RefCell<Option<(String, Vec<installed::DependencyStatus>)>>,
@@ -304,6 +302,7 @@ impl Mods {
         };
         Self {
             kind,
+            library: false,
             source: source_for(kind),
             text: LineEdit::new(String::new(), 100, 40),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -342,8 +341,6 @@ impl Mods {
             update_stayed: Default::default(),
             route_open: None,
             unbuilt: None,
-            native_files: Default::default(),
-            tracked_native: Default::default(),
             dep_statuses: Default::default(),
             updates: HashMap::new(),
             update_check: 0,
@@ -488,6 +485,7 @@ impl Mods {
         self.page = 0;
         self.auto_scan = true;
         if !keep {
+            self.shown = None;
             self.results.clear();
             self.total = None;
             self.next_offset = None;
@@ -579,6 +577,7 @@ impl Mods {
         if self.kind == kind {
             return false;
         }
+        self.library = false;
         self.kind = kind;
         self.source = source_for(kind);
         self.reset_browse_context();
@@ -599,7 +598,7 @@ impl Mods {
         true
     }
 
-    /// Keep the last card across an empty search within the current browse context.
+    /// A refresh can retain the last card. A new search clears it before requesting results.
     fn picked_project(&mut self) -> Option<Project> {
         let shown = self.shown();
         let mut listed = shown.iter().map(|&i| &self.results[i]);

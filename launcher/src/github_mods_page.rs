@@ -39,7 +39,7 @@ pub(super) struct Github {
     /// The mods installed from GitHub in `home`, and what the last update check found for each.
     home: Option<PathBuf>,
     newer: std::collections::HashMap<String, Arc<Resolved>>,
-    pub(super) confirm_remove: Option<String>,
+    pub(super) open: bool,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -55,7 +55,7 @@ impl Github {
             message: None,
             home: None,
             newer: Default::default(),
-            confirm_remove: None,
+            open: false,
             tx,
             rx,
         }
@@ -284,10 +284,11 @@ impl Launcher {
             .flex()
             .items_center()
             .gap(px(10.))
-            .w(px(460.))
+            .flex_1()
+            .min_w(px(180.))
             .h(px(theme::FIELD + 4.))
             .px(px(12.))
-            .cut_straight()
+            .rounded(px(horizon_theme::glass::radius::CONTROL))
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -329,7 +330,7 @@ impl Launcher {
             self.github.newer.clear();
         }
         let busy = self.github.busy();
-        let mut add = button("github-add", "Add from GitHub", Kind::Secondary, &t);
+        let mut add = crate::glass_ui::solid("github-add", tr("Add from GitHub"), 38., 14., &t);
         add = match busy {
             true => disabled(add),
             false => add.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -341,7 +342,7 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(caps(tr("Add a native mod from GitHub")).text_color(t.muted))
+            .child(crate::glass_ui::title(20., 1.3).child(tr("Add a native mod from GitHub")))
             .child(
                 text(theme::CAPTION).text_color(t.muted).child(
                     tr("A repository, release, branch, tag or commit link. You get that exact version, with no surprise changes."),
@@ -375,8 +376,10 @@ impl Launcher {
                 self.github.stage = Stage::Plan(found, chosen, plan, home);
             }
         }
-        if let Some(Err(e)) = &self.github.message {
-            panel = panel.child(notice(e.clone(), &t));
+        match &self.github.message {
+            Some(Err(e)) => panel = panel.child(notice(e.clone(), &t)),
+            Some(Ok(line)) => panel = panel.child(crate::glass_ui::card_note(line.clone())),
+            None => {}
         }
         panel
     }
@@ -599,7 +602,8 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.go(Page::Mods);
+                    this.github.open = true;
+                    this.content_scroll = Scrollbar::default();
                     this.github.stage = Stage::Review((*latest).clone(), Some(only.clone()));
                     cx.notify();
                 }))
@@ -615,7 +619,8 @@ impl Launcher {
                 match busy {
                     true => disabled(check),
                     false => check.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.go(Page::Mods);
+                        this.github.open = true;
+                        this.content_scroll = Scrollbar::default();
                         this.github_resolve(link.clone(), Some(only.clone()));
                         cx.notify();
                     })),
@@ -634,163 +639,5 @@ impl Launcher {
             .on_click(move |_, _, cx| cx.open_url(&url)),
         );
         right
-    }
-
-    pub(super) fn native_mod_actions(
-        &self,
-        row: &native_status::Installed,
-        mods_list: Option<&str>,
-        busy: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let t = self.theme;
-        let busy = busy || self.github.busy();
-        let mut right = row.origin.as_ref().map_or_else(
-            || div().flex().items_center().gap(px(8.)),
-            |origin| self.github_actions(origin, busy, cx),
-        );
-        let on = match mods_list {
-            Some(list) => horizon_launcher::browser::java::is_enabled_in(list, &row.id),
-            None => horizon_launcher::browser::java::is_enabled(&self.mods.home(), &row.id),
-        };
-        let id = row.id.clone();
-        let display_name = row.display_name().to_owned();
-        // A mod the stop names is decided on the panel: turning it off here would skip the
-        // backup that keeps its worlds' content.
-        let named = self.stop_names(&id);
-        let reason = tr("Choose what to do about your worlds first");
-        // A wasm or content `.hmod` copied into `horizon-mods/` by hand needs no native consent.
-        let native = row.native();
-        let flip = switch(format!("native-switch-{id}"), on, &t);
-        // A retired file can't load: Remove is all its row offers. It can't be read, so it has
-        // no switch (`Installed::switch`).
-        right = right.when(row.switch, |right| {
-            right.child(if named {
-                self.with_reason(disabled(flip), reason)
-            } else {
-                let display_name = display_name.clone();
-                flip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if native && !on && this.settings.native_mods_allowed_at.is_none() {
-                        this.pending_consent = Some(PendingConsent::Local(
-                            native_consent::NamedMod::untracked(id.clone(), &display_name),
-                        ));
-                        cx.notify();
-                        return;
-                    }
-                    let home = this.mods.home();
-                    // An update holds the folder: the window doesn't wait for it.
-                    let Some(_lock) = horizon_launcher::browser::try_lock_home(&home) else {
-                        this.mods.message =
-                            Some(Err(tr("Wait for the current operation to finish.").into()));
-                        cx.notify();
-                        return;
-                    };
-                    this.mods.message =
-                        horizon_launcher::browser::java::set_enabled(&home, &id, !on)
-                            .err()
-                            .map(Err);
-                    this.instance_mods_changed();
-                    cx.notify();
-                }))
-            })
-        });
-        if native {
-            right = right.child(parts::badge(tr("NATIVE"), t.muted, &t));
-        }
-        // Canceling its prompt turns `mod.<id>` off: only a row that may switch it asks.
-        if native && row.switch && self.settings.native_mods_allowed_at.is_none() {
-            let id = row.id.clone();
-            let display_name = display_name.clone();
-            right = right
-                .child(parts::badge(tr("Needs permission"), t.muted, &t))
-                .child(
-                    button(
-                        SharedString::from(format!("native-allow-{id}")),
-                        "Allow native mods",
-                        Kind::Secondary,
-                        &t,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.pending_consent = Some(PendingConsent::Local(
-                                native_consent::NamedMod::untracked(id.clone(), &display_name),
-                            ));
-                            cx.notify();
-                        },
-                    )),
-                );
-        }
-        let confirming = self.github.confirm_remove.as_deref() == Some(&row.file);
-        let row = row.clone();
-        let remove = button(
-            SharedString::from(format!("native-remove-{}", row.file)),
-            if confirming {
-                "Remove for good"
-            } else {
-                "Remove"
-            },
-            Kind::Ghost,
-            &t,
-        )
-        .when(confirming, |b| b.text_color(t.danger));
-        right = right.child(if named {
-            self.with_reason(disabled(remove), reason)
-        } else if busy {
-            disabled(remove)
-        } else {
-            remove.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if this.github.confirm_remove.as_deref() == Some(&row.file) {
-                    let home = this.mods.home();
-                    let Some(_lock) = horizon_launcher::browser::try_lock_home(&home) else {
-                        this.mods.message =
-                            Some(Err(tr("Wait for the current operation to finish.").into()));
-                        cx.notify();
-                        return;
-                    };
-                    let result = github_mods::remove_installed(&home, &row);
-                    this.mods.message =
-                        Some(result.map(|_| trf("Removed {name}.", &[("name", &row.id)])));
-                    this.github.reread(&home);
-                    this.github.confirm_remove = None;
-                    this.instance_mods_changed();
-                } else {
-                    this.github.confirm_remove = Some(row.file.clone());
-                }
-                cx.notify();
-            }))
-        });
-        right
-    }
-
-    pub(super) fn native_mod_row(
-        &self,
-        row: &native_status::Installed,
-        mods_list: Option<&str>,
-        busy: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let t = self.theme;
-        let source = match (row.note(), &row.origin) {
-            (Some(note), _) => note.to_string(),
-            (None, Some(o)) => trf("from GitHub: {source}", &[("source", &o.label())]),
-            (None, None) => trf("Local file · {file}", &[("file", &row.file)]),
-        };
-        slot_row(
-            Some(parts::slot(None, &row.id, 40., slot_radius(), &t)),
-            row.id.clone(),
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(row.version.clone())
-                    .child(source)
-                    .into_any_element(),
-            ),
-            Some(
-                self.native_mod_actions(row, mods_list, busy, cx)
-                    .into_any_element(),
-            ),
-            &t,
-        )
     }
 }

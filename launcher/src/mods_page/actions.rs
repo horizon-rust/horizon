@@ -6,13 +6,16 @@ impl Launcher {
     /// sidebar's packs and its + button).
     pub(crate) fn show_modpack(&mut self, slug: Option<String>) {
         self.go(Page::Mods);
+        self.mods.browse.open = None;
+        let library = slug.is_some();
         if slug.is_some() {
             self.pack_open = slug;
             self.mods.report_list.reset();
         }
-        if self.mods.set_kind(PackKind::Modpack) && self.mods.loaded {
+        if self.mods.set_kind(PackKind::Modpack) && self.mods.loaded && !library {
             self.mods_search(0);
         }
+        self.mods.library = library;
     }
 
     /// Called with the launcher's other work: what the background sent.
@@ -602,6 +605,8 @@ impl Launcher {
 
     /// Opens a kind's tab: its first source, its own filters, a new search.
     pub(crate) fn mods_set_kind(&mut self, kind: PackKind) {
+        self.mods.library = false;
+        self.mods_sticky.reset();
         if self.mods.set_kind(kind) {
             self.mods_search(0);
         }
@@ -649,43 +654,5 @@ impl Launcher {
         }
         self.mods.message = None;
         true
-    }
-
-    /// Re-read local/GitHub files when the folder changes, not on every frame.
-    pub(super) fn native_files(&self) -> Vec<native_status::Installed> {
-        let home = self.mods.home();
-        let key = native_status::fingerprint(&home, None);
-        let mut memo = self.mods.native_files.borrow_mut();
-        if memo.as_ref().is_none_or(|(k, _)| *k != key) {
-            *memo = Some((key, native_status::untracked(&home)));
-            self.mods.installed_list.reset();
-        }
-        memo.as_ref().unwrap().1.clone()
-    }
-
-    /// Whether a tracked file in `entries` asks for a native build
-    /// ([`native_status::tracked_asks_for_build`]), kept until the native folder changes.
-    pub(super) fn tracked_asks_for_build(&self, entries: &[&installed::Entry]) -> bool {
-        let home = self.mods.home();
-        let key = format!(
-            "{}{}",
-            native_status::fingerprint(&home, None),
-            entries
-                .iter()
-                .map(|e| e.file.as_str())
-                .collect::<Vec<_>>()
-                .join(
-                    "
-"
-                )
-        );
-        let mut memo = self.mods.tracked_native.borrow_mut();
-        if memo.as_ref().is_none_or(|(k, _)| *k != key) {
-            let asks = entries
-                .iter()
-                .any(|e| native_status::tracked_asks_for_build(&home, &e.file));
-            *memo = Some((key, asks));
-        }
-        memo.as_ref().unwrap().1
     }
 }

@@ -85,6 +85,7 @@ impl Launcher {
         if self.pack_busy {
             return;
         }
+        self.mods.library = self.mods.kind == horizon_launcher::browser::Kind::Modpack;
         self.pack_busy = true;
         self.pack_log.clear();
         self.pack_error = None;
@@ -120,6 +121,7 @@ impl Launcher {
     }
 
     pub(super) fn choose_pack(&mut self, folder: bool, cx: &mut Context<Self>) {
+        self.mods.library = true;
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
             directories: folder,

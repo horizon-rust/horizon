@@ -505,6 +505,7 @@ impl Launcher {
                         if this.home_tab != tab && this.page == Page::Play {
                             this.switches += 1;
                         }
+                        this.github.open = false;
                         this.home_tab = tab;
                         this.go(Page::Play);
                     }

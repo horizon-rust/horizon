@@ -1,4 +1,5 @@
 {
+  "No packs installed yet.": "尚未安装任何包。",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each": "批准一个必需的模组（使用 ID@VERSION:SHA256 安装或使用 ID@VERSION:enable 启用）。每个模组需单独指定一次",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID": "批准一个必需的模组（使用 ID@VERSION:SHA256 安装或使用 ID@VERSION:enable 启用）。每个模组需单独指定一次，更新时请指定一个模组 ID",
   "No additional mods are required. Remove the --approve-dependency options.": "无需其他模组。请移除所有 --approve-dependency 选项。",
