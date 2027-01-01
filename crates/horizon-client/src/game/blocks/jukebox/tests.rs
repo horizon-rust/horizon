@@ -765,6 +765,23 @@ fn a_playlist_song_that_ends_is_heard_before_the_next_plays() {
     });
 }
 
+/// `JukeboxBlockEntity.popOutTheItem` leaves the slot empty and the signal off, for the
+/// neighbours to see; `tickWithoutRecord` then loads the chest's next disc.
+#[test]
+#[ignore = "daily"]
+fn an_ejected_disc_is_followed_by_the_next_on_the_jukeboxs_tick() {
+    with_game(|game| {
+        place_playlist(game, true, &[(0, "minecraft:music_disc_13")]);
+        assert!(click(game, [0, 64, 0], None), "the empty hand pops it out");
+        let j = game.jukebox([0, 64, 0]).unwrap();
+        assert!(j.record().is_none() && !j.playing, "empty until its tick");
+        game.tick_jukebox((0, 64, 0));
+        let j = game.jukebox([0, 64, 0]).unwrap();
+        assert_eq!(&*j.record().unwrap().item, "minecraft:music_disc_13");
+        assert!(j.playing);
+    });
+}
+
 /// `JukeboxSongPlayer.spawnMusicParticles`: the server sends one note at 1.2F over the
 /// jukebox's floor, and 1.0F higher (over the chest, not in it) in playlist mode.
 #[test]

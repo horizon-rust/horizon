@@ -596,11 +596,10 @@ impl Game<'_> {
             );
             self.spawn_item_own(record, at, 10);
         }
-        // Ejection may have invoked callbacks that removed or refilled the jukebox.
-        let empty = self
-            .jukebox(pos)
-            .is_some_and(|j| j.record().is_none() && !j.playing);
-        if !(empty && self.advance_playlist(pos, false)) && self.jukebox(pos).is_some() {
+        // `onSongChanged`: an empty slot does not loop (`shouldLoop`), so the neighbours see
+        // the jukebox off until `tickWithoutRecord` loads the next disc. Ejection may have
+        // invoked callbacks that removed the jukebox.
+        if self.jukebox(pos).is_some() {
             self.jukebox_changed(pos);
         }
     }
