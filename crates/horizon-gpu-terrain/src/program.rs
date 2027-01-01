@@ -715,7 +715,8 @@ fn memory(counts: &Counts, room: &Room) -> Vec<(&'static str, Memory)> {
     let words = [
         (
             "axes",
-            u64::from(3 * counts.rows * counts.points.iter().sum::<u32>()),
+            // A density without noise has no rows, and a buffer has a size.
+            u64::from(3 * counts.rows.max(1) * counts.points.iter().sum::<u32>()),
         ),
         ("columns", u64::from(counts.columns * quarts(SIZE, 24))),
         ("lattice", u64::from(counts.lattices) * points),
@@ -867,6 +868,31 @@ mod tests {
         },
     };
     use serde_json::Value;
+
+    /// An interpolated Y gradient as the density, under a plain surface rule, has no noise rows.
+    #[test]
+    fn no_buffer_is_empty_without_noise_rows() {
+        let counts = super::Counts {
+            points: [65, 49, 65],
+            cell: [4, 8],
+            noise_height: 384,
+            sections: 24,
+            aquifers: false,
+            carvers: false,
+            climate: true,
+            rows: 0,
+            columns: 6,
+            lattices: 1,
+            column_noises: 9,
+            near: 0,
+        };
+        for (name, memory) in super::memory(&counts, &super::Room::new()) {
+            let (super::Memory::Gpu(size) | super::Memory::Output(size)) = memory else {
+                panic!("{name} is not the program's own");
+            };
+            assert!(size > 0, "{name}");
+        }
+    }
 
     /// Shaders proven with one pack's numbers must not count as proven with another's.
     #[test]

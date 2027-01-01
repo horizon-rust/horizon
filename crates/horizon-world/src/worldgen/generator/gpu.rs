@@ -258,6 +258,31 @@ fn checked_counts(words: &[u64], bits: u32, reported: &[u32]) -> Option<Vec<u16>
         .then_some(counts)
 }
 
+/// A section's index a block into its `count` block biomes, as bytes; `take` gives the next words of
+/// its data. None if `pack.comp` cannot have written it.
+fn biome_indices<'a>(
+    count: u32,
+    take: impl FnOnce(usize) -> Option<&'a [u32]>,
+) -> Option<Box<[u8]>> {
+    let bits = match count {
+        2 => 1,
+        3 | 4 => 2,
+        5..=16 => 4,
+        _ => return None,
+    };
+    let words = take(128 * bits as usize)?;
+    // With 2, 4 or 16 biomes every value is one of them.
+    if count != 1 << bits {
+        let wide = (words.as_chunks::<2>().0.iter())
+            .map(|&[low, high]| u64::from(low) | u64::from(high) << 32)
+            .collect::<Vec<_>>();
+        if !indices_below(&wide, bits, count as usize) {
+            return None;
+        }
+    }
+    Some(words.iter().flat_map(|word| word.to_le_bytes()).collect())
+}
+
 impl Tile {
     /// The place of a chunk of this tile, unless the GPU left it to the CPU.
     pub fn index(&self, pos: ChunkPos) -> Option<usize> {
@@ -338,13 +363,8 @@ impl Tile {
                     .collect();
                 let held = held.get(..count as usize).ok_or_else(broken)?.iter();
                 let held = held.map(|&id| BiomeId(u32::from(id))).collect();
-                let bits = match count {
-                    ..3 => 1,
-                    3 | 4 => 2,
-                    _ => 4,
-                };
-                let indices = take(128 * bits)?.iter().flat_map(|word| word.to_le_bytes());
-                Some((held, indices.collect()))
+                let indices = biome_indices(count, |words| take(words).ok());
+                Some((held, indices.ok_or_else(broken)?))
             }
         };
         Ok(Section {
@@ -706,6 +726,22 @@ mod tests {
                 wrong[1] |= (len as u64) << (field * bits);
                 assert!(!indices_below(&wrong, bits, len as usize), "{bits} {field}");
             }
+        }
+    }
+
+    #[test]
+    fn a_block_biome_index_past_the_palette_is_refused() {
+        // Two bits a block, all of them the second of three biomes.
+        let mut words = [0x5555_5555; 256];
+        let read = |count, words: &[u32; 256]| biome_indices(count, |n| words.get(..n));
+        assert_eq!(read(3, &words).as_deref(), Some(&[0x55; 1024][..]));
+        // One block of the fourth.
+        words[201] |= 3 << 6;
+        assert_eq!(read(3, &words), None);
+        assert!(read(4, &words).is_some());
+        // Counts the shader writes another way, or not at all.
+        for count in [0, 1, 17] {
+            assert_eq!(read(count, &[0; 256]), None, "{count}");
         }
     }
 }
