@@ -6,6 +6,7 @@
 // targets their callers elsewhere, not this file.
 #![allow(clippy::disallowed_methods)]
 mod obstacle;
+mod rotation;
 use crate::{Result, world::World};
 use horizon_core::{
     geometry::{Aabb, COLLISION_EPSILON, OrientedBox, Vec3, VoxelShape, border::BorderGeometry},

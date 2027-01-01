@@ -844,6 +844,12 @@ pub trait EntitiesBackend {
     /// Returns `None` for another kind or a stale handle.
     #[access(WorldOnly)]
     fn entity_collider(&self, entity: EntityRef) -> Option<Vec<ColliderBox>>;
+    /// Side: server.
+    /// Whether `set_rotation` checks the full turn of this body's compound
+    /// collider. Returns `None` for a stale handle or a type that isn't a
+    /// collidable general entity.
+    #[access(WorldOnly)]
+    fn entity_rotation_ccd(&self, entity: EntityRef) -> Option<bool>;
 }
 /// The handles' writes of the `entities` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -1308,7 +1314,8 @@ pub trait EntitiesBackendMut {
     /// Turns the entity to `yaw` and `pitch` in degrees (`Entity.setYRot`,
     /// `setXRot`): the pitch wraps and is clamped to -90..90. False for kinds
     /// whose rotation Horizon does not fully store, or an unavailable player.
-    /// Does not teleport or dismount.
+    /// Does not teleport or dismount. With `set_rotation_ccd` enabled, a
+    /// blocked or unresolved turn returns false without changing the pose.
     #[access(WorldOnly)]
     fn entity_set_rotation(&mut self, entity: EntityRef, yaw: f32, pitch: f32) -> bool;
     /// Side: server.
@@ -1609,6 +1616,19 @@ pub trait EntitiesBackendMut {
     /// outside ±128 blocks on any axis, or sizes outside 0.0001..=128 blocks.
     #[access(WorldOnly)]
     fn entity_set_collider(&mut self, entity: EntityRef, boxes: &[ColliderBox]) -> bool;
+    /// Side: server.
+    /// Enables continuous collision detection for `set_rotation` on this
+    /// collidable general entity. Off by default. It lasts until unload and
+    /// applies whenever the entity has local collision boxes. Does not change
+    /// teleports, shape replacements or ordinary axis-by-axis movement.
+    ///
+    /// With this enabled, `set_rotation` follows the shorter yaw arc and
+    /// interpolates pitch, refusing the whole turn if any part would hit
+    /// terrain, another solid entity or the world border. An unresolved
+    /// near-contact or exhausted sweep budget also refuses the turn.
+    /// Returns false for any other type or a stale handle.
+    #[access(WorldOnly)]
+    fn entity_set_rotation_ccd(&mut self, entity: EntityRef, enabled: bool) -> bool;
     /// Side: server.
     /// Sets a declared general entity's bounding box dimensions (`width` and `height`, in blocks)
     /// centered horizontally on its feet, overriding its declared type dimensions. Non-finite or

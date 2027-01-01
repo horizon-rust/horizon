@@ -613,6 +613,31 @@ impl Game<'_> {
         })
     }
 
+    pub(super) fn entity_rotation_ccd(&self, entity: EntityRef) -> Option<bool> {
+        let Target::General(id) = self.native_entity_target(entity)? else {
+            return None;
+        };
+        let row = self.general_row(id)?;
+        row.is_collidable().then_some(row.rotation_ccd)
+    }
+
+    pub(super) fn entity_set_rotation_ccd(&mut self, entity: EntityRef, enabled: bool) -> bool {
+        let Some(Target::General(id)) = self.native_entity_target(entity) else {
+            return false;
+        };
+        let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|r| r.id == id && r.is_collidable())
+        else {
+            return false;
+        };
+        row.rotation_ccd = enabled;
+        true
+    }
+
     pub(super) fn entity_set_collider(
         &mut self,
         entity: EntityRef,

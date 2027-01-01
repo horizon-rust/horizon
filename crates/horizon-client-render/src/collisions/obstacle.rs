@@ -47,6 +47,27 @@ impl CompoundCollider {
         &self.boxes
     }
 
+    /// The same world-space transform for snapshots and intermediate turns.
+    /// Keep the angles in f64 until the sweep has resolved very thin parts.
+    pub(super) fn pose(
+        position: Vec3,
+        [yaw, pitch]: [f64; 2],
+    ) -> impl Fn(&ColliderBox) -> OrientedBox {
+        // Vanilla's forward is +Z, positive yaw faces west and positive pitch looks down.
+        let body = DQuat::from_rotation_y(-yaw) * DQuat::from_rotation_x(pitch);
+        let vec = |v: DVec3| Vec3::new(v.x, v.y, v.z);
+        move |b| {
+            let center = position.add_vector(vec(body * DVec3::from_array(b.center)));
+            let local = DQuat::from_array(b.rotation.map(f64::from)).normalize();
+            let turn = body * local;
+            OrientedBox::new(
+                center,
+                vec(DVec3::from_array(b.size) * 0.5),
+                [DVec3::X, DVec3::Y, DVec3::Z].map(|v| vec(turn * v)),
+            )
+        }
+    }
+
     pub fn at(&self, position: Vec3, rotation: [f32; 2]) -> EntityObstacle {
         let mut cache = self.posed.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(shape) = cache.as_ref()
@@ -55,24 +76,12 @@ impl CompoundCollider {
         {
             return EntityObstacle::Compound(shape.clone());
         }
-        // Vanilla's forward is +Z, positive yaw faces west and positive pitch looks down.
-        let [yaw, pitch] = rotation.map(|v| f64::from(v).to_radians());
-        let body = DQuat::from_rotation_y(-yaw) * DQuat::from_rotation_x(pitch);
-        let vec = |v: DVec3| Vec3::new(v.x, v.y, v.z);
+        let angles = rotation.map(|v| f64::from(v).to_radians());
         let parts = self
             .boxes
             .iter()
-            .map(|b| {
-                let center = position.add_vector(vec(body * DVec3::from_array(b.center)));
-                let local = DQuat::from_array(b.rotation.map(f64::from)).normalize();
-                let turn = body * local;
-                OrientedBox::new(
-                    center,
-                    vec(DVec3::from_array(b.size) * 0.5),
-                    [DVec3::X, DVec3::Y, DVec3::Z].map(|v| vec(turn * v)),
-                )
-            })
-            .collect::<Vec<_>>();
+            .map(Self::pose(position, angles))
+            .collect();
         let shape = Arc::new(PosedCollider::new(
             position,
             rotation,

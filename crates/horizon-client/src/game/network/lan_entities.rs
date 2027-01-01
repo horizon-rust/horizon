@@ -1477,6 +1477,7 @@ mod interaction_meta_tests {
             render_bounds_override: None,
             pickable_override: None,
             collider: None,
+            rotation_ccd: false,
             fall_distance: 0.0,
             payload_version: 1,
             payload_bytes: Vec::new(),

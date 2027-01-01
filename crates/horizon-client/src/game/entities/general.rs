@@ -752,6 +752,8 @@ pub struct GeneralRow {
     /// Session-local movement shape. Like render bounds, this is rebuilt by the
     /// declaring mod on load. The row owns it across ordinary level ticks.
     pub collider: Option<std::sync::Arc<horizon_client::collisions::CompoundCollider>>,
+    /// Server-only policy for explicit rotation of a compound. Resets on load.
+    pub rotation_ccd: bool,
     /// How far the row has fallen; stage 3's load and stage 4's tick own it.
     pub fall_distance: f64,
     /// The payload's schema version, as the record carried it and the writer
@@ -1372,6 +1374,7 @@ impl Game<'_> {
             render_bounds_override: None,
             pickable_override: None,
             collider: None,
+            rotation_ccd: false,
             fall_distance: 0.0,
             payload_version: catalog.payload_version(slot),
             payload_bytes: Vec::new(),
@@ -1426,6 +1429,7 @@ impl Game<'_> {
             render_bounds_override: None,
             pickable_override: None,
             collider: None,
+            rotation_ccd: false,
             fall_distance: 0.0,
             payload_version: record.envelope.payload_version,
             payload_bytes: record.envelope.payload_bytes,
@@ -1673,6 +1677,7 @@ mod tests {
             render_bounds_override: None,
             pickable_override: None,
             collider: None,
+            rotation_ccd: false,
             fall_distance: 0.0,
             payload_version: 1,
             payload_bytes: Vec::new(),

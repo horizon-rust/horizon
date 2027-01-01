@@ -281,8 +281,8 @@ fn install_rails(host: &mut dyn mod_api::ServerHost, frame: mod_api::EntityRef) 
 The whole frame stops as soon as one part hits a block or solid entity during
 `move_self` or `displace`. For example, `frame.displace(host, [1.0, 0.0, 0.0],
 mod_api::MoveCause::SelfMovement)` returns how far the frame actually moved.
-A turn changes the pose immediately. It does not sweep through intermediate
-angles or carry entities standing on top. A compound move that needs to scan
+By default, a turn changes the pose immediately. Turning does not carry
+entities standing on top. A compound move that needs to scan
 more than a million block cells fails without moving the frame. Use a single
 long box for a straight rail to avoid checking the same cells repeatedly.
 
@@ -295,3 +295,33 @@ nonzero. A failed replacement leaves every old part in place.
 Tracking clients receive the parts automatically. They last until the entity
 unloads, so install them again when a saved entity rejoins the level. Picking,
 render bounds and the entity's saved dimensions are independent of this shape.
+
+### Checking the path of a turn
+
+A rotor can pass through a wall even if both endpoint poses fit. Enable
+continuous collision detection for that instance on the server to check
+the whole turn, including each part's local orientation and offset.
+
+```rust,ignore
+fn turn_frame(host: &mut dyn mod_api::ServerHost, frame: mod_api::EntityRef) -> bool {
+    frame.set_rotation_ccd(host, true) && frame.set_rotation(host, 90.0, 0.0)
+}
+```
+
+`set_rotation` now leaves the previous pose intact and returns `false` if
+a part would hit a loaded block's collision shape, another solid entity
+or the world border. Pitch changes linearly while yaw takes the shorter
+arc. A half turn follows the sign of the requested change. To spin a full
+revolution, request successive quarter turns and check each result. A
+change from 0 to 360 degrees alone has no sweep.
+
+The check uses the movement tolerance of 0.0000001 blocks. It can refuse
+an uncertain close pass or a turn that starts in an overlap. A turn also
+fails if it needs more than one million block cells, 65,536 separation
+checks or 20 subdivisions along one interval. The game never applies a
+partial turn. Try smaller steps or fewer boxes for a large assembly.
+
+Read the setting with `frame.rotation_ccd(host)`. It defaults to off,
+survives replacing the parts and resets on unload. It only applies to
+`set_rotation` with a compound installed. Teleports, replacing the boxes
+and movement along the world axes keep their usual behavior.

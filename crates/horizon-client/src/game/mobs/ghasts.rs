@@ -595,6 +595,7 @@ mod ghastling_hatch_tests {
                     age: 0,
                     dimensions_override: None,
                     collider: None,
+                    rotation_ccd: false,
                     render_bounds_override: None,
                     pickable_override: None,
                     fall_distance: 0.0,

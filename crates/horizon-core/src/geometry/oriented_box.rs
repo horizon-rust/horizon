@@ -90,6 +90,22 @@ impl OrientedBox {
             })
     }
 
+    /// A single separating plane proves the entire path clear when each
+    /// corner stays within `deviation` of the line between its two poses.
+    /// Failure to find such a plane leaves the interval undecided.
+    pub fn separated_along_chord(&self, end: &Self, obstacle: &Self, deviation: Vec3) -> bool {
+        let offset = end.center.subtract(obstacle.center);
+        !self.projections(obstacle, |n, gap, reach| {
+            // Project the component-wise error box onto this fixed plane.
+            // Use the same tolerance for a sliding contact as `collide`.
+            let margin =
+                n.x.abs() * deviation.x + n.y.abs() * deviation.y + n.z.abs() * deviation.z
+                    - COLLISION_EPSILON;
+            gap.abs() < reach + margin
+                || gap.signum() * offset.dot(n) < end.radius(n) + obstacle.radius(n) + margin
+        })
+    }
+
     pub fn intersects(&self, bounds: Aabb) -> bool {
         self.bounds.intersects(bounds)
             && self.projections(&bounds.into(), |_, gap, reach| gap.abs() < reach)

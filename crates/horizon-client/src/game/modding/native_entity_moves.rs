@@ -723,6 +723,28 @@ impl Game<'_> {
                 else {
                     return false;
                 };
+                let row = &self.resident_entities.general.rows[i];
+                if row.rotation_ccd
+                    && let Some(collider) = &row.collider
+                {
+                    use horizon_client::collisions::{EntityCollisions, SceneCollisions};
+                    let obstacles = self.item_entity_collisions_except(Some(id));
+                    let mut scene = EntityCollisions {
+                        blocks: SceneCollisions {
+                            world: &self.world,
+                            binding: self.collision,
+                            subject: None,
+                        },
+                        entities: &obstacles,
+                        border: Some((self.border.geometry(), [row.position.x, row.position.z])),
+                    };
+                    if !scene
+                        .can_rotate_compound(collider, row.position, row.rotation, [yaw, pitch])
+                        .unwrap_or(false)
+                    {
+                        return false;
+                    }
+                }
                 self.resident_entities.general.rows.update(i, |row| {
                     row.rotation = [yaw, pitch];
                 });
@@ -1722,13 +1744,7 @@ mod tests {
         stone
     }
 
-    #[test]
-    #[ignore = "daily"]
-    fn general_collider_clips_its_own_move_and_supports_other_entities() {
-        use crate::game::general::{general_type_catalog, with_test_general_catalog};
-        use horizon_client::entities::ArmorStand;
-        use mod_api::{ColliderBox, MoveCause::SelfMovement};
-
+    fn with_collider_catalog(run: impl FnOnce()) {
         let solid = mod_api::__private::GeneralEntityTypeDeclaration {
             mod_id: "mymod".into(),
             id: "mymod:frame".into(),
@@ -1742,18 +1758,81 @@ mod tests {
             collidable: false,
             ..solid.clone()
         };
-        with_test_general_catalog(&[solid, ghost], || {
+        crate::game::general::with_test_general_catalog(&[solid, ghost], run);
+    }
+
+    fn spawn_body(
+        game: &mut super::Game<'_>,
+        kind: &str,
+        position: [f64; 3],
+    ) -> mod_api::EntityRef {
+        let slot = crate::game::general::general_type_catalog()
+            .slot(kind)
+            .unwrap();
+        let id = game
+            .spawn_fresh_general_row(slot, position, [0.0; 3], [0.0; 2])
+            .unwrap();
+        game.entity(id).unwrap()
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn rotation_ccd_blocks_the_entire_turn_only_for_the_opted_in_body() {
+        with_collider_catalog(|| {
+            with_game(|game| {
+                place_wall(game);
+                let body = spawn_body(game, "mymod:frame", [5.5, 64.0, 4.5]);
+                let other = spawn_body(game, "mymod:frame", [2.5, 64.0, 8.5]);
+                let ghost = spawn_body(game, "mymod:ghost", [0.5, 64.0, 8.5]);
+                assert!(!ghost.set_rotation_ccd(game, true));
+                assert_eq!(ghost.rotation_ccd(game), None);
+
+                let rotor = [
+                    mod_api::ColliderBox::new([0.0, 0.125, 0.0], [0.25; 3]),
+                    mod_api::ColliderBox::new([0.0, 0.125, -5.0], [0.0001; 3]),
+                ];
+                assert!(body.set_collider(game, &rotor));
+                assert_eq!(body.rotation_ccd(game), Some(false));
+                assert!(body.set_rotation(game, -90.0, 0.0));
+                assert!(body.set_rotation(game, 0.0, 0.0));
+                assert!(body.set_rotation_ccd(game, true));
+                assert_eq!(body.rotation_ccd(game), Some(true));
+                assert_eq!(other.rotation_ccd(game), Some(false));
+
+                // Both endpoint poses are clear. The tip crosses the stone
+                // at (2, 64, 0), and the next quarter turn hits the other body.
+                assert!(!body.set_rotation(game, -90.0, 0.0));
+                assert_eq!(body.rotation(game), Some([0.0, 0.0]));
+                let air = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:air")
+                    .unwrap();
+                game.world.set(2, 64, 0, air).unwrap();
+                assert!(body.set_rotation(game, -90.0, 0.0));
+                assert!(!body.set_rotation(game, -180.0, 0.0));
+                assert_eq!(body.rotation(game), Some([-90.0, 0.0]));
+                assert_eq!(body.collider(game).unwrap(), rotor);
+                assert!(body.set_rotation_ccd(game, false));
+                assert!(body.set_rotation(game, -180.0, 0.0));
+                assert!(body.discard(game));
+                assert_eq!(body.rotation_ccd(game), None);
+                assert!(!body.set_rotation_ccd(game, true));
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn general_collider_clips_its_own_move_and_supports_other_entities() {
+        use horizon_client::entities::ArmorStand;
+        use mod_api::{ColliderBox, MoveCause::SelfMovement};
+        with_collider_catalog(|| {
             with_game(|game| {
                 let stone = place_wall(game);
-                let mut spawn = |kind, pos| {
-                    let slot = general_type_catalog().slot(kind).unwrap();
-                    let id = game
-                        .spawn_fresh_general_row(slot, pos, [0.0; 3], [0.0; 2])
-                        .unwrap();
-                    game.entity(id).unwrap()
-                };
-                let body = spawn("mymod:frame", [0.5, 64.0, 2.5]);
-                let ghost = spawn("mymod:ghost", [0.5, 64.0, 8.5]);
+                let body = spawn_body(game, "mymod:frame", [0.5, 64.0, 2.5]);
+                let ghost = spawn_body(game, "mymod:ghost", [0.5, 64.0, 8.5]);
                 let arms = [
                     ColliderBox::new([0.0, 0.5, -2.0], [0.5, 1.0, 2.0])
                         .rotated([0.0, 1.0, 0.0, 1.0]),

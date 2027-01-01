@@ -1,2 +1,3 @@
 horizon-client game::native_entity_moves::tests::general_collider_clips_its_own_move_and_supports_other_entities lib daily resources
+horizon-client game::native_entity_moves::tests::rotation_ccd_blocks_the_entire_turn_only_for_the_opted_in_body lib daily resources
 horizon-client game::remote::general::tests::remote_items_land_on_a_shown_compound_and_fall_through_its_gap lib daily resources

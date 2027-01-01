@@ -98,6 +98,20 @@
         "Backend::entity_collider",
         "BackendMut::entity_set_collider"
       ]
+    },
+    {
+      "name": "Compound entity turn checks",
+      "owner": "Mod API",
+      "design": 32860,
+      "level": "preview",
+      "items": [
+        "handle:EntityRef::rotation_ccd",
+        "handle:EntityRef::set_rotation_ccd"
+      ],
+      "calls": [
+        "Backend::entity_rotation_ccd",
+        "BackendMut::entity_set_rotation_ccd"
+      ]
     }
   ]
 }
