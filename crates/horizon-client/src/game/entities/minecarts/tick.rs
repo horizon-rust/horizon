@@ -885,14 +885,16 @@ impl Game<'_> {
             self.guest_vehicles()
         };
         // By id: an exploding cart can destroy or prime others mid-loop.
-        let ids: Vec<u32> = self.carts.iter().map(|c| c.id).collect();
-        let mut deferred_ids = Vec::new();
+        let mut ids: Vec<u32> = self.carts.iter().map(|c| c.id).collect();
+        // Keep the carts due for after-ticks at the front of the snapshot.
+        let mut regular = 0;
         let mut index = CartIndex {
             pass: true,
             ..Default::default()
         };
         let mut hint = 0;
-        for &id in &ids {
+        for next in 0..ids.len() {
+            let id = ids[next];
             let Some(mut i) = cart_at(&self.carts, id, hint) else {
                 continue;
             };
@@ -909,12 +911,19 @@ impl Game<'_> {
                 && self.blocked_by_later(super::ordered_tick::Batch::Tridents, join)
                 && self.ordered_pending_before(join)
                 && self.nobody_aboard(id)
+                // Only hoppers need to wait for items behind a projectile or
+                // general entity. Rideable carts still pre-tick boarding mobs.
+                && (self.carts[i].kind == CartKind::Hopper
+                    || (self.creatures.projectiles.min_join().is_none_or(|j| j >= join)
+                        && self.ordered.general_min() >= join))
                 && self.ordered.late_stand_cut() >= join
             {
                 self.defer_cart(join, id);
-                deferred_ids.push(id);
+                hint = i + 1;
                 continue;
             }
+            ids[regular] = id;
+            regular += 1;
             if self.advance_items_before_vehicle(super::ordered_tick::Batch::Tridents, id, join)? {
                 index.forget_carts();
                 ridden = self.guest_vehicles();
@@ -987,15 +996,11 @@ impl Game<'_> {
         }
         horizon_threads::work::clear_work();
         // Each later batch can now take a prefix without sorting again.
-        if !deferred_ids.is_empty() {
+        if !self.ordered.deferred_carts.is_empty() {
             self.ordered.deferred_carts.sort_unstable();
         }
         // On the server for every cart, the ridden ones too.
-        let regular: Vec<u32> = ids
-            .into_iter()
-            .filter(|id| !deferred_ids.contains(id))
-            .collect();
-        self.cart_after_ticks(&regular, &round, &ticking);
+        self.cart_after_ticks(&ids[..regular], &round, &ticking);
         Ok(())
     }
 

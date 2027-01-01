@@ -41,8 +41,24 @@ fn speed_duration(mob: &horizon_client::mobs::Mob) -> i32 {
 #[test]
 #[ignore = "daily"]
 fn pig_summoned_before_moving_cart_gets_passenger_tick_after_its_own_turn() {
+    check_pig_before_cart(&[]);
+}
+
+#[test]
+#[ignore = "daily"]
+fn earlier_arrow_and_item_preserve_the_pigs_passenger_tick() {
+    check_pig_before_cart(&[
+        "summon minecraft:arrow 12.5 104 12.5 {NoGravity:1b}",
+        r#"summon minecraft:item 10.5 104 12.5 {Item:{id:"minecraft:stone",count:1}}"#,
+    ]);
+}
+
+fn check_pig_before_cart(earlier: &[&str]) {
     with_game(|game| {
         setup_rail_lane(game);
+        for &command in earlier {
+            assert!(game.run_command(command), "{command}");
+        }
         for command in [
             "summon minecraft:pig 2.5 100.25 8.875 {UUID:[I;0,0,1,6],Tags:[\"case_r_1\"],NoGravity:1b,NoAI:1b,Age:-200}",
             "effect give @e[type=pig,tag=case_r_1,limit=1] minecraft:speed 30 0",
