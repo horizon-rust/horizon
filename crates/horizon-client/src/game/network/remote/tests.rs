@@ -4569,6 +4569,33 @@ fn client_chunk_storage_parity_fixture() {
         assert!(!game.streaming.is_lit(20, 0));
         game.handle_packet(chunk_pkt(20, 0)).unwrap();
         assert!(game.streaming.is_lit(20, 0));
+
+        // Repeat via the live batch with a floor and a mesh waiting for upload.
+        let pos = [320, 64, 0];
+        game.server_block(pos, 1);
+        game.pending_uploads.push_batch_for_chunks(
+            vec![((20, 4, 0), Default::default())],
+            &game.world.chunks,
+            ((20, 0), 4),
+            &mut Vec::new(),
+        );
+        assert_eq!(game.pending_uploads.len(), 1);
+        for packet in [
+            C::SetChunkCacheCenter(play::SetChunkCacheCenter { x: 40, z: 0 }),
+            C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [20, 0] }),
+            C::BlockUpdate(play::BlockUpdate { pos, state: 0 }),
+            C::SetChunkCacheCenter(play::SetChunkCacheCenter { x: 20, z: 0 }),
+        ] {
+            game.remote.as_mut().unwrap().backlog.push_back((
+                super::Received::Event(super::Event::Packet(Box::new(packet)), None),
+                std::time::Instant::now(),
+            ));
+        }
+        game.poll_remote().unwrap();
+        assert_eq!(
+            (game.world.block(320, 64, 0).0, game.pending_uploads.len()),
+            (1, 0)
+        );
     });
 
     if let Ok(dir) = std::env::var("HORIZON_CHUNK_STORAGE_FIXTURE") {

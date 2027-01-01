@@ -565,9 +565,7 @@ impl Game<'_> {
             }
         }
         if self.remote.is_some() && !forgotten.is_empty() {
-            horizon_client::spans::time("pr_forget", || {
-                self.forget_packet_columns(&mut forgotten)
-            });
+            horizon_client::spans::time("pr_forget", || self.forget_packet_columns(&mut forgotten));
         }
         if let Some(r) = self.remote.as_mut() {
             r.backlog_since = backlog_head_since(&events);
