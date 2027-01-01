@@ -1073,12 +1073,7 @@ impl Launcher {
             }
             None => horizon_launcher::i18n::tr("Account menu").into(),
         };
-        let chip = crate::a11y::control(
-            "account",
-            chip,
-            gpui::Role::Button,
-            label,
-        );
+        let chip = crate::a11y::control("account", chip, gpui::Role::Button, label);
         let account = div()
             .relative()
             .child(keyboard(chip, &t))

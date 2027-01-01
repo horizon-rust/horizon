@@ -85,12 +85,7 @@ impl Launcher {
         } else {
             horizon_launcher::i18n::tr("Account menu").into()
         };
-        let account = crate::a11y::control(
-            "account",
-            account,
-            gpui::Role::Button,
-            label,
-        );
+        let account = crate::a11y::control("account", account, gpui::Role::Button, label);
         let account = div()
             .relative()
             .child(account)
