@@ -16,10 +16,6 @@ use horizon_core::{
     jmath::{ceil_i32, floor_i32, floor_i32_in_range, floor_i64},
     random::{LegacyRandom, RandomSource},
 };
-use horizon_simd::{
-    Isa,
-    columns::{PADDING, SphereColumns, raise_column_intervals},
-};
 
 #[derive(Clone, Debug)]
 pub struct ScatteredOreFeature {
@@ -333,13 +329,12 @@ impl OreFeature {
             .ok_or(FeatureExecutionError::WorkLimit)?;
         // The metal ores' blobs fit the stack; the large ones (dirt, granite)
         // pay for one allocation.
-        let padded = cells_xz + PADDING;
-        let mut stack = [NO_CELLS; 128 + PADDING];
+        let mut stack = [NO_CELLS; 128];
         let mut heap;
-        let tested: &mut [[i32; 2]] = if padded <= stack.len() {
-            &mut stack[..padded]
+        let tested: &mut [(i32, i32)] = if cells_xz <= stack.len() {
+            &mut stack[..cells_xz]
         } else {
-            heap = vec![NO_CELLS; padded];
+            heap = vec![NO_CELLS; cells_xz];
             &mut heap
         };
         let overall = tested_columns(
@@ -354,7 +349,7 @@ impl OreFeature {
         let mut placed = 0;
         let mut matches = TargetMemo::default();
         if self.by_state
-            && let Some((low, rows, height)) = marked_rows(&tested[..cells_xz], size_xz)
+            && let Some((low, rows, height)) = marked_rows(tested, size_xz)
         {
             let mut choose = |state| {
                 let matched = matches.get(state, 0, || self.matching(state, [0; 3], random));
@@ -373,7 +368,7 @@ impl OreFeature {
             let x = x_start.wrapping_add(x_off);
             for z_off in overall[2]..=overall[3] {
                 let index = ((x_off).wrapping_mul(size_xz).wrapping_add(z_off)) as usize;
-                let [lo, hi] = tested[index];
+                let (lo, hi) = tested[index];
                 if lo == i32::MAX {
                     continue;
                 }
@@ -501,15 +496,15 @@ impl OreFeature {
 }
 /// The cells of `tested`, `size_xz` columns a side: the lowest Y, a row of X bits per Y from
 /// there and Z, and how many Y they span. None when there are none or they don't fit.
-fn marked_rows(tested: &[[i32; 2]], size_xz: i32) -> Option<(i32, [[u32; 32]; 16], usize)> {
-    let low = tested.iter().map(|&[lo, _]| lo).min()?;
-    let high = tested.iter().map(|&[_, hi]| hi).max()?;
+fn marked_rows(tested: &[(i32, i32)], size_xz: i32) -> Option<(i32, [[u32; 32]; 16], usize)> {
+    let low = tested.iter().map(|&(lo, _)| lo).min()?;
+    let high = tested.iter().map(|&(_, hi)| hi).max()?;
     if low > high || high.wrapping_sub(low) as u32 >= 16 || size_xz > 32 {
         return None;
     }
     let mut rows = [[0u32; 32]; 16];
     for (x, column) in tested.chunks_exact(size_xz as usize).enumerate() {
-        for (z, &[lo, hi]) in column.iter().enumerate() {
+        for (z, &(lo, hi)) in column.iter().enumerate() {
             if lo <= hi {
                 for layer in &mut rows[(lo - low) as usize..=(hi - low) as usize] {
                     layer[z] |= 1 << x;
@@ -524,9 +519,9 @@ fn marked_rows(tested: &[[i32; 2]], size_xz: i32) -> Option<(i32, [[u32; 32]; 16
 /// and its spheres' radii stay below five.
 const MAX_COLUMN: usize = 16;
 /// The Y interval of a column no sphere reaches.
-const NO_CELLS: [i32; 2] = [i32::MAX, i32::MIN];
+const NO_CELLS: (i32, i32) = (i32::MAX, i32::MIN);
 /// Widens each column's Y interval in `tested` (X-major, `size_xz` a side from
-/// `start`, then [`PADDING`] cells) to every surviving sphere's cells there: with
+/// `start`) to every surviving sphere's cells there: with
 /// `dy = sqrt(r^2 - dx^2 - dz^2)` over cell-centre offsets, the cells whose
 /// centre offset lies strictly inside `dy`, via `floor(cy - 0.5 - dy) + 1` to
 /// `ceil(cy - 0.5 + dy) - 1`, clamped to the level height. Returns the X and Z offsets
@@ -536,85 +531,55 @@ fn tested_columns(
     [x_start, z_start]: [i32; 2],
     [x_bound, z_bound]: [i32; 2],
     size_xz: i32,
-    level: [i32; 2],
-    tested: &mut [[i32; 2]],
+    [level_min, level_max]: [i32; 2],
+    tested: &mut [(i32, i32)],
 ) -> Option<[i32; 4]> {
     let mut overall = [size_xz, -1, size_xz, -1];
-    let stride = size_xz as usize;
-    // The decoder bounds the number of spheres at 64.
-    let mut boxes = [SphereColumns::default(); 64];
-    let mut count = 0;
-    // Every bound of such a sphere lies in the range of the cheap floor.
-    let mut near = true;
     for &sphere in spheres {
         if sphere[3] < 0.0 {
             continue;
         }
         let (x_lo, x_hi, z_lo, z_hi) = sphere_box(sphere, x_start, z_start, x_bound, z_bound)?;
-        let (x_off, z_off) = (x_lo.wrapping_sub(x_start), z_lo.wrapping_sub(z_start));
-        overall[0] = overall[0].min(x_off);
+        overall[0] = overall[0].min(x_lo.wrapping_sub(x_start));
         overall[1] = overall[1].max(x_hi.wrapping_sub(x_start));
-        overall[2] = overall[2].min(z_off);
+        overall[2] = overall[2].min(z_lo.wrapping_sub(z_start));
         overall[3] = overall[3].max(z_hi.wrapping_sub(z_start));
-        near &= sphere[1].abs() + sphere[3] < 1.0e9;
-        *boxes.get_mut(count)? = SphereColumns {
-            sphere,
-            x: x_lo,
-            z: z_lo,
-            x_count: (x_hi - x_lo + 1) as usize,
-            z_count: (z_hi - z_lo + 1) as usize,
-            first: x_off as usize * stride + z_off as usize,
-        };
-        count += 1;
-    }
-    let boxes = &boxes[..count];
-    if !(near && raise_column_intervals(Isa::detect(), boxes, stride, level, tested)) {
-        for columns in boxes {
-            raise_columns(columns, stride, near, level, tested);
+        let [cx, cy, cz, r] = sphere;
+        // Every bound below lies in the range of the cheap floor.
+        let near = cy.abs() + r < 1.0e9;
+        for x in x_lo..=x_hi {
+            let dx = f64::from(x) + 0.5 - cx;
+            let rem_x = r * r - dx * dx;
+            if rem_x <= 0.0 {
+                continue;
+            }
+            let row = x.wrapping_sub(x_start).wrapping_mul(size_xz);
+            let first = row.wrapping_add(z_lo.wrapping_sub(z_start)) as usize;
+            for (z, (lo, hi)) in (z_lo..=z_hi).zip(&mut tested[first..]) {
+                let dz = f64::from(z) + 0.5 - cz;
+                let rem_xz = rem_x - dz * dz;
+                if rem_xz <= 0.0 {
+                    continue;
+                }
+                let dy = rem_xz.sqrt();
+                let (low, high) = (cy - 0.5 - dy, cy - 0.5 + dy);
+                // Not `f64::floor`/`ceil`: libm calls on a baseline x86-64
+                // build, two per column of every sphere.
+                let (floor, ceil) = if near {
+                    (floor_i32_in_range(low), -floor_i32_in_range(-high))
+                } else {
+                    (floor_i32(low), ceil_i32(high))
+                };
+                let y_lo = floor.wrapping_add(1).max(level_min);
+                let y_hi = ceil.wrapping_sub(1).min(level_max);
+                if y_lo <= y_hi {
+                    *lo = y_lo.min(*lo);
+                    *hi = y_hi.max(*hi);
+                }
+            }
         }
     }
     Some(overall)
-}
-/// [`tested_columns`] for one sphere, a column at a time: where there is no
-/// wide kernel, and for heights far outside every level.
-fn raise_columns(
-    columns: &SphereColumns,
-    stride: usize,
-    near: bool,
-    [level_min, level_max]: [i32; 2],
-    tested: &mut [[i32; 2]],
-) {
-    let [cx, cy, cz, r] = columns.sphere;
-    for row in 0..columns.x_count {
-        let dx = f64::from(columns.x + row as i32) + 0.5 - cx;
-        let rem_x = r * r - dx * dx;
-        if rem_x <= 0.0 {
-            continue;
-        }
-        let cells = &mut tested[columns.first + row * stride..][..columns.z_count];
-        for (z, [lo, hi]) in (columns.z..).zip(cells) {
-            let dz = f64::from(z) + 0.5 - cz;
-            let rem_xz = rem_x - dz * dz;
-            if rem_xz <= 0.0 {
-                continue;
-            }
-            let dy = rem_xz.sqrt();
-            let (low, high) = (cy - 0.5 - dy, cy - 0.5 + dy);
-            // Not `f64::floor`/`ceil`: libm calls on a baseline x86-64
-            // build, two per column of every sphere.
-            let (floor, ceil) = if near {
-                (floor_i32_in_range(low), -floor_i32_in_range(-high))
-            } else {
-                (floor_i32(low), ceil_i32(high))
-            };
-            let y_lo = floor.wrapping_add(1).max(level_min);
-            let y_hi = ceil.wrapping_sub(1).min(level_max);
-            if y_lo <= y_hi {
-                *lo = y_lo.min(*lo);
-                *hi = y_hi.max(*hi);
-            }
-        }
-    }
 }
 /// The clamped box `doPlace` scans for one sphere `[x, y, z, r]`: the
 /// floored centre-minus-radius corner raised to the blob start, and the
@@ -692,7 +657,7 @@ fn skip_air_check(random: &mut impl RandomSource, discard: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_CELLS, PADDING, ceil_i32, floor_i32, sphere_box, tested_columns};
+    use super::{NO_CELLS, ceil_i32, floor_i32, sphere_box, tested_columns};
 
     /// The Y interval `doPlace` derives for one sphere `[cx, cy, cz, r]` at
     /// column `(x, z)`, or None when the column misses the sphere: with
@@ -758,7 +723,7 @@ mod tests {
                     ]
                 })
                 .collect();
-            let mut tested = vec![NO_CELLS; (size * size) as usize + PADDING];
+            let mut tested = vec![NO_CELLS; (size * size) as usize];
             let overall = tested_columns(&spheres, start, bound, size, level, &mut tested);
             let boxes: Vec<_> = spheres
                 .iter()
@@ -791,17 +756,13 @@ mod tests {
                         ranges.iter().map(|r| r.0).min().unwrap_or(i32::MAX),
                         ranges.iter().map(|r| r.1).max().unwrap_or(i32::MIN),
                     );
-                    assert_eq!(
-                        tested[(x * size + z) as usize],
-                        [expected.0, expected.1],
-                        "{px} {pz}"
-                    );
+                    assert_eq!(tested[(x * size + z) as usize], expected, "{px} {pz}");
                     filled += usize::from(!ranges.is_empty());
                 }
             }
         }
         assert!(filled > 10_000, "only {filled} columns");
-        let mut tested = [NO_CELLS; 16 + PADDING];
+        let mut tested = [NO_CELLS; 16];
         let outside = [[9.0, 0.0, 1.0, 1.0]];
         assert_eq!(
             tested_columns(&outside, [0, 0], [3, 3], 4, [0, 9], &mut tested),

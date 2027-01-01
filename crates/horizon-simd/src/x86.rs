@@ -20,7 +20,6 @@ pub(crate) mod lut256;
 #[cfg(target_endian = "little")]
 pub(crate) mod nibble;
 
-use crate::columns::SphereColumns;
 use crate::{Isa, Simd, WithSimd, private};
 
 /// Starts loading `at`'s cache line (`crate::prefetch`).
@@ -1066,91 +1065,6 @@ fn merge_top4_sse41(x: __m128i, y: __m128i) -> __m128i {
     let lo2 = _mm_min_epu32(s1, r2);
     let hi2 = _mm_max_epu32(s1, r2);
     _mm_blend_epi16(lo2, hi2, 0b1100_1100)
-}
-
-impl Avx2Token {
-    /// The AVX2 kernel of [`crate::columns::raise_column_intervals`].
-    pub(crate) fn raise_column_intervals(
-        self,
-        spheres: &[SphereColumns],
-        stride: usize,
-        level: [i32; 2],
-        cells: &mut [[i32; 2]],
-    ) {
-        // SAFETY: `self` proves AVX2 support.
-        unsafe { raise_column_intervals_avx2(spheres, stride, level, cells) }
-    }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn raise_column_intervals_avx2(
-    spheres: &[SphereColumns],
-    stride: usize,
-    level: [i32; 2],
-    cells: &mut [[i32; 2]],
-) {
-    let lanes = _mm256_set_pd(3.0, 2.0, 1.0, 0.0);
-    let half = _mm256_set1_pd(0.5);
-    let one = _mm256_set1_pd(1.0);
-    let bottom = _mm256_set1_pd(f64::from(level[0]));
-    let top = _mm256_set1_pd(f64::from(level[1]));
-    // What leaves a cell as it is under the minimum and the maximum.
-    let no_low = _mm256_set1_pd(f64::from(i32::MAX));
-    let no_high = _mm256_set1_pd(f64::from(i32::MIN));
-    for columns in spheres {
-        let [cx, cy, cz, r] = columns.sphere;
-        if columns.x_count == 0 || columns.z_count == 0 {
-            continue;
-        }
-        let cells = &mut cells[columns.first..]
-            [..(columns.x_count - 1) * stride + columns.z_count.next_multiple_of(4)];
-        let under = _mm256_set1_pd(cy - 0.5);
-        let z0 = _mm256_set1_pd(f64::from(columns.z));
-        let cz = _mm256_set1_pd(cz);
-        let count = _mm256_set1_pd(columns.z_count as f64);
-        for row in 0..columns.x_count {
-            let dx = f64::from(columns.x + row as i32) + 0.5 - cx;
-            let rem_x = r * r - dx * dx;
-            if rem_x <= 0.0 {
-                continue;
-            }
-            let rem_x = _mm256_set1_pd(rem_x);
-            let row = &mut cells[row * stride..];
-            let mut lane = lanes;
-            for four in row[..columns.z_count.next_multiple_of(4)]
-                .as_chunks_mut::<4>()
-                .0
-            {
-                let dz = _mm256_sub_pd(_mm256_add_pd(_mm256_add_pd(z0, lane), half), cz);
-                let rem = _mm256_sub_pd(rem_x, _mm256_mul_pd(dz, dz));
-                let dy = _mm256_sqrt_pd(rem);
-                let low = _mm256_floor_pd(_mm256_sub_pd(under, dy));
-                let high = _mm256_ceil_pd(_mm256_add_pd(under, dy));
-                let low = _mm256_max_pd(_mm256_add_pd(low, one), bottom);
-                let high = _mm256_min_pd(_mm256_sub_pd(high, one), top);
-                // A column outside the sphere, past the box, or with an empty interval.
-                let inside = _mm256_and_pd(
-                    _mm256_cmp_pd::<_CMP_GT_OQ>(rem, _mm256_setzero_pd()),
-                    _mm256_cmp_pd::<_CMP_LT_OQ>(lane, count),
-                );
-                let inside = _mm256_and_pd(inside, _mm256_cmp_pd::<_CMP_LE_OQ>(low, high));
-                let low = _mm256_cvtpd_epi32(_mm256_blendv_pd(no_low, low, inside));
-                let high = _mm256_cvtpd_epi32(_mm256_blendv_pd(no_high, high, inside));
-                let found =
-                    _mm256_set_m128i(_mm_unpackhi_epi32(low, high), _mm_unpacklo_epi32(low, high));
-                // SAFETY: `four` is four `[i32; 2]`, 32 bytes.
-                unsafe {
-                    let held = _mm256_loadu_si256(four.as_ptr().cast());
-                    let merged = _mm256_blend_epi32::<0b1010_1010>(
-                        _mm256_min_epi32(held, found),
-                        _mm256_max_epi32(held, found),
-                    );
-                    _mm256_storeu_si256(four.as_mut_ptr().cast(), merged);
-                }
-                lane = _mm256_add_pd(lane, _mm256_set1_pd(4.0));
-            }
-        }
-    }
 }
 
 #[target_feature(enable = "avx2")]
