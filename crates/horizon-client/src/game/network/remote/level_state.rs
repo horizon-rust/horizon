@@ -510,6 +510,9 @@ impl Game<'_> {
             let mut spent = Vec::new();
             self.pending_uploads.remove_columns(&retained, &mut spent);
             self.streaming.free(spent);
+            for &pos in &retained {
+                self.world.end_column_ghosts(pos);
+            }
             self.clear_remote_column_rendering(&retained);
             // The light engine's layers live in the sections themselves. Even
             // without a mesh, entities and particles sample them via World::light.
