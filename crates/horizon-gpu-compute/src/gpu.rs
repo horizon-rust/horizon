@@ -20,6 +20,8 @@ pub struct Gpu {
     physical: vk::PhysicalDevice,
     pub(crate) device: ash::Device,
     pub(crate) family: u32,
+    /// The bits a timestamp of `family` counts in: none if it writes no timestamps.
+    pub(crate) clock_mask: u64,
     queues: Vec<Mutex<vk::Queue>>,
     next_queue: AtomicUsize,
     // After a fence fails, retain Vulkan allocations until process exit. The driver
@@ -74,6 +76,7 @@ struct Found {
     physical: vk::PhysicalDevice,
     family: u32,
     count: u32,
+    clock_mask: u64,
     properties: vk::PhysicalDeviceProperties,
     identity: u64,
 }
@@ -191,6 +194,7 @@ impl Gpu {
             able.then_some(Found {
                 family: family as u32,
                 count: queue.queue_count.min(QUEUES),
+                clock_mask: crate::kit::clock_mask(queue.timestamp_valid_bits),
                 physical,
                 properties,
                 identity,
@@ -205,6 +209,7 @@ impl Gpu {
             let Found {
                 family,
                 count,
+                clock_mask,
                 physical,
                 properties,
                 identity,
@@ -255,6 +260,7 @@ impl Gpu {
                 physical,
                 device,
                 family,
+                clock_mask,
                 abandoned: AtomicBool::new(false),
                 pipelines,
                 saved: Mutex::new(cached.len()),

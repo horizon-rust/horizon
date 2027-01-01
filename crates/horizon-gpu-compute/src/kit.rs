@@ -150,12 +150,13 @@ impl Kit {
             self.fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
             let times = self.program.steps.iter();
             let times = times.filter(|s| matches!(s, Step::Time)).count();
-            if times > 0 {
+            self.clocks = vec![0; times];
+            // Without timestamps there is no pool, and `Step::Time` does nothing.
+            if times > 0 && self.gpu.clock_mask != 0 {
                 let info = vk::QueryPoolCreateInfo::default()
                     .query_type(vk::QueryType::TIMESTAMP)
                     .query_count(times as u32);
                 self.clock = device.create_query_pool(&info, None)?;
-                self.clocks = vec![0; times];
             }
             self.pool = device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
@@ -414,7 +415,8 @@ impl Kit {
                     device.cmd_copy_buffer(at, from.handle, buffer(name)?.handle, &[region]);
                 }
             }
-            if !self.clocks.is_empty() {
+            let timed = self.clock != vk::QueryPool::null();
+            if timed {
                 device.cmd_reset_query_pool(at, self.clock, 0, self.clocks.len() as u32);
             }
             let mut time = 0;
@@ -433,11 +435,12 @@ impl Kit {
                         device.cmd_copy_buffer(at, from.handle, to.handle, &[region]);
                     }
                     Step::CopyCounted { .. } => {}
-                    Step::Time => {
+                    Step::Time if timed => {
                         let stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE;
                         device.cmd_write_timestamp(at, stage, self.clock, time);
                         time += 1;
                     }
+                    Step::Time => {}
                     Step::Run {
                         shader,
                         push,
@@ -483,7 +486,7 @@ impl Kit {
         }
         self.active_clocks = 0;
         let done = self.steps(frame, used);
-        if done.is_ok() && times != 0 {
+        if done.is_ok() && times != 0 && self.clock != vk::QueryPool::null() {
             // SAFETY: the run that wrote them was waited for.
             unsafe {
                 self.gpu.device.get_query_pool_results(
@@ -514,10 +517,12 @@ impl Kit {
     }
     /// Milliseconds between each two of the last run's [`Step::Time`].
     pub fn times(&self) -> Vec<f64> {
-        let period = f64::from(self.gpu.limits.timestamp_period) / 1e6;
-        (self.clocks[..self.active_clocks].windows(2))
-            .map(|w| w[1].saturating_sub(w[0]) as f64 * period)
-            .collect()
+        let stamps = &self.clocks[..self.active_clocks];
+        millis(
+            stamps,
+            self.gpu.clock_mask,
+            self.gpu.limits.timestamp_period,
+        )
     }
     fn steps(&self, frame: &Frame, used: &[(&str, u64)]) -> Result<Vec<u64>, Error> {
         let awake = self.awake.as_ref().ok_or("asleep")?;
@@ -587,5 +592,30 @@ impl Drop for Kit {
             device.destroy_fence(self.fence, None);
             device.destroy_query_pool(self.clock, None);
         }
+    }
+}
+/// The bits of a queue family's timestamps that count, from its `timestampValidBits`: 0 if it has none.
+pub(crate) fn clock_mask(valid_bits: u32) -> u64 {
+    u64::MAX.checked_shr(64 - valid_bits).unwrap_or(0)
+}
+/// Milliseconds between each two of `stamps`, of a clock that wraps at `mask` and ticks every `period` ns.
+fn millis(stamps: &[u64], mask: u64, period: f32) -> Vec<f64> {
+    let period = f64::from(period) / 1e6;
+    (stamps.windows(2))
+        .map(|w| (w[1].wrapping_sub(w[0]) & mask) as f64 * period)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_count_only_the_valid_bits_of_a_timestamp() {
+        assert_eq!(clock_mask(0), 0);
+        assert_eq!(clock_mask(64), u64::MAX);
+        // A 36-bit clock that wraps between the two, with rubbish above its bits.
+        let stamps = [0xabc0_000f_ffff_fff0, 0x1230_0000_0000_0010];
+        assert_eq!(millis(&stamps, clock_mask(36), 1e6), [32.0]);
     }
 }
