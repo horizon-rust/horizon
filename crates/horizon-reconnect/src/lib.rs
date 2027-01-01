@@ -1,28 +1,12 @@
-//! Built-in auto-reconnect mod. The host registers its lifecycle hook before startup.
+//! Auto-reconnect in the official client. The game supplies each player's existing
+//! Extras preference and runs the countdown. This crate decides when to retry.
 #![forbid(unsafe_code)]
 
-use mod_api::{ModEntry, Side};
-
-/// Embedded built-in manifest.
-pub const MANIFEST_TOML: &str = include_str!("../horizon-mod.toml");
-/// Built-in identity.
-pub const BUILT: mod_api::__private::native::BuiltMod = mod_api::__private::native::BuiltMod {
-    id: "horizon_reconnect",
-    version: env!("CARGO_PKG_VERSION"),
-    side: Side::Client,
+use horizon_platform::hooks::{
+    Ended, Hooks, Server,
+    disconnect::{Provider, temporary as allowed},
+    seat,
 };
-
-/// Construct the entry controlled by the Mods screen.
-pub fn entry() -> ModEntry {
-    ModEntry::new(BUILT.id, Box::new(ReconnectMod))
-}
-
-#[derive(Default)]
-struct ReconnectMod;
-#[mod_api::horizon_mod]
-impl mod_api::Hooks for ReconnectMod {}
-
-use horizon_platform::hooks::{Ended, Hooks, Server, disconnect::Provider, seat};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -33,16 +17,6 @@ pub use horizon_platform::hooks::Reconnect as Retry;
 pub const DELAYS: [u64; 5] = [5, 10, 20, 40, 60];
 /// Staying connected this long counts the next drop as a fresh one.
 pub const STABLE: Duration = Duration::from_secs(60);
-
-/// Only try again after a temporary failure. In particular a localized
-/// kick or ban takes precedence over any restart text in its message.
-pub fn allowed(reason: &str, key: Option<&str>, from_server: bool) -> bool {
-    use horizon_platform::hooks::disconnect::{Cause, classify};
-    matches!(
-        classify(reason, key, from_server),
-        Cause::NetworkError | Cause::ServerClosed
-    )
-}
 
 /// Attempts at one address.
 #[derive(Debug, Default)]
@@ -125,9 +99,6 @@ struct Seat {
 }
 
 impl Provider for AutoReconnect {
-    fn available(&self) -> bool {
-        mod_api::__private::mod_index(BUILT.id).is_some_and(mod_api::__private::mod_index_on)
-    }
     /// The `autoReconnect` setting of the player whose turn it is.
     fn set_enabled(&self, on: bool) {
         // A player can switch it back on without reconnecting. Check the setting at disconnect.
@@ -161,7 +132,7 @@ impl Hooks for AutoReconnect {
     }
     fn ended(&self, end: &Ended<'_>) -> Option<Retry> {
         self.with(|s| {
-            if !s.enabled || !self.available() {
+            if !s.enabled {
                 s.tracker.reset();
                 return None;
             }
@@ -177,40 +148,18 @@ mod tests {
 
     #[test]
     fn turning_reconnect_back_on_during_play_keeps_the_current_server() {
-        mod_api::testing::with_mods(vec![entry()].into(), || {
-            let hooks = AutoReconnect {
-                seats: Mutex::new(Vec::new()),
-            };
-            hooks.set_enabled(true);
-            hooks.connecting(&Server::new("example.org", "Player", false));
-            hooks.joined();
-            hooks.set_enabled(false);
-            hooks.set_enabled(true);
+        let hooks = AutoReconnect {
+            seats: Mutex::new(Vec::new()),
+        };
+        hooks.set_enabled(true);
+        hooks.connecting(&Server::new("example.org", "Player", false));
+        hooks.joined();
+        hooks.set_enabled(false);
+        hooks.set_enabled(true);
 
-            let lost = Ended::new("Timed out", Some("disconnect.timeout"), false);
-            let retry = hooks.ended(&lost).expect("retry the current connection");
-            assert_eq!(retry.address, "example.org");
-        });
-    }
-
-    #[test]
-    fn disabled_mod_never_plans_a_retry_even_with_the_saved_setting_on() {
-        mod_api::testing::with_mods(vec![entry()].into(), || {
-            let hooks = AutoReconnect {
-                seats: Mutex::new(Vec::new()),
-            };
-            let server = Server::new("example.org", "A", false);
-            let lost = Ended::new("Timed out", Some("disconnect.timeout"), false);
-            hooks.connecting(&server);
-            assert!(hooks.ended(&lost).is_none());
-            hooks.set_enabled(true);
-            assert!(mod_api::__private::set_mod_enabled(BUILT.id, false));
-            hooks.connecting(&server);
-            assert!(hooks.ended(&lost).is_none());
-            assert!(mod_api::__private::set_mod_enabled(BUILT.id, true));
-            hooks.connecting(&server);
-            assert_eq!(hooks.ended(&lost).unwrap().attempt, 1);
-        });
+        let lost = Ended::new("Timed out", Some("disconnect.timeout"), false);
+        let retry = hooks.ended(&lost).expect("retry the current connection");
+        assert_eq!(retry.address, "example.org");
     }
 
     #[test]
@@ -389,31 +338,29 @@ mod tests {
 
     #[test]
     fn each_splitscreen_seat_keeps_its_own_attempts_and_setting() {
-        mod_api::testing::with_mods(vec![entry()].into(), || {
-            use horizon_hooks::engine::set_seat;
-            let hooks = AutoReconnect {
-                seats: Mutex::new(Vec::new()),
-            };
-            let lost = Ended::new("Timed out", Some("disconnect.timeout"), false);
-            for (seat, on) in [(0, false), (1, true)] {
-                set_seat(seat);
-                hooks.set_enabled(on);
-                hooks.connecting(&Server::new("example.org", "Player", false));
-            }
-            // P2 has it on: an attempt in 5 s. P1 has it off: none, and P2's state stays.
-            set_seat(1);
-            assert_eq!(hooks.ended(&lost).map(|r| r.attempt), Some(1));
-            set_seat(0);
-            assert_eq!(hooks.ended(&lost), None);
-            set_seat(1);
+        use horizon_hooks::engine::set_seat;
+        let hooks = AutoReconnect {
+            seats: Mutex::new(Vec::new()),
+        };
+        let lost = Ended::new("Timed out", Some("disconnect.timeout"), false);
+        for (seat, on) in [(0, false), (1, true)] {
+            set_seat(seat);
+            hooks.set_enabled(on);
             hooks.connecting(&Server::new("example.org", "Player", false));
-            assert_eq!(hooks.ended(&lost).map(|r| r.attempt), Some(2));
-            // P2 leaving on purpose starts it over.
-            hooks.left();
-            hooks.connecting(&Server::new("example.org", "Player", false));
-            assert_eq!(hooks.ended(&lost).map(|r| r.attempt), Some(1));
-            set_seat(0);
-        });
+        }
+        // P2 has it on: an attempt in 5 s. P1 has it off: none, and P2's state stays.
+        set_seat(1);
+        assert_eq!(hooks.ended(&lost).map(|r| r.attempt), Some(1));
+        set_seat(0);
+        assert_eq!(hooks.ended(&lost), None);
+        set_seat(1);
+        hooks.connecting(&Server::new("example.org", "Player", false));
+        assert_eq!(hooks.ended(&lost).map(|r| r.attempt), Some(2));
+        // P2 leaving on purpose starts it over.
+        hooks.left();
+        hooks.connecting(&Server::new("example.org", "Player", false));
+        assert_eq!(hooks.ended(&lost).map(|r| r.attempt), Some(1));
+        set_seat(0);
     }
 
     #[test]

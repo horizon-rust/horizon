@@ -1,5 +1,5 @@
 //! Existing native menus edit `Extras::auto_reconnect` directly. Keep that key as the
-//! single source of truth for each seat, even while the provider is disabled.
+//! single source of truth for each seat.
 use crate::game::Game;
 
 impl Game<'_> {

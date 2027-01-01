@@ -166,7 +166,7 @@ windows-segment-heap = []
 workspace = true
 
 [dev-dependencies]
-horizon-reconnect = { path = "../../extras/mods/reconnect" }
+horizon-reconnect = { path = "../horizon-reconnect" }
 horizon-antidupe = { path = "../horizon-antidupe" }
 horizon-threads = { path = "../horizon-threads", features = ["test-allocation-probe", "test-game-dir"] }
 horizon-mod-wasm = { path = "../horizon-mod-wasm", features = ["listener-fixture", "test-copy-probe"] }
@@ -341,6 +341,10 @@ path = "../horizon-client/tests/guarded_resource_overlays.rs"
 [[test]]
 name = "lan_bot"
 path = "../horizon-client/tests/lan_bot.rs"
+
+[[test]]
+name = "reconnect_menu"
+path = "../horizon-client/tests/reconnect_menu.rs"
 
 [[test]]
 name = "streaming_meshes"

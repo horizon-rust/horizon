@@ -14,7 +14,6 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-horizon-reconnect = { path = "../../extras/mods/reconnect" }
 horizon-addresses = { path = "../horizon-addresses" }
 horizon-game = { path = "../horizon-game" }
 horizon-platform = { path = "../horizon-platform" }
@@ -26,13 +25,10 @@ horizon-discord = { path = "../horizon-discord" }
 horizon-name-tag = { path = "../horizon-name-tag" }
 horizon-pack-browser = { path = "../horizon-pack-browser" }
 horizon-pregen = { path = "../horizon-pregen" }
+horizon-reconnect = { path = "../horizon-reconnect" }
 horizon-perf-share = { path = "../horizon-perf-share" }
 horizon-inventory = { path = "../../extras/mods/inventory" }
 log = "0.4"
-
-[dev-dependencies]
-horizon-mod-package = { path = "../horizon-mod-package", default-features = false }
-mod_api = { package = "horizon-mod-api", path = "../horizon-mod-api", features = ["testing"] }
 
 [build-dependencies]
 # The build script runs on the host, but embeds resources based on the target OS.

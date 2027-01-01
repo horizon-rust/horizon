@@ -104,53 +104,29 @@ pub fn classify(reason: &str, key: Option<&str>, from_server: bool) -> Cause {
     Cause::Other
 }
 
-/// Internal adapter for the existing Extras setting and legacy menu mixins.
-/// The built-in provider supplies the policy. Only it receives direct calls
-/// through `horizon_client::reconnect::HOOKS`.
+/// Is this a temporary failure? A localized
+/// kick or ban takes precedence over any restart text in its message.
+pub fn temporary(reason: &str, key: Option<&str>, from_server: bool) -> bool {
+    matches!(
+        classify(reason, key, from_server),
+        Cause::NetworkError | Cause::ServerClosed
+    )
+}
+
+/// The connection hook that also receives the existing per-seat Extras preference.
+/// Native menus reset this hook directly, without simulating events for other listeners.
 pub trait Provider: crate::Hooks {
-    fn available(&self) -> bool;
     fn set_enabled(&self, on: bool);
 }
 
-pub struct AutoReconnect(std::sync::OnceLock<&'static dyn Provider>);
-pub static LEGACY: AutoReconnect = AutoReconnect(std::sync::OnceLock::new());
+static PROVIDER: crate::input::Slot<dyn Provider> = crate::input::Slot::new();
 
-/// The official client supplies the provider before the first settings or connection event.
+/// Supply the retry policy before the game starts.
 pub fn register(provider: &'static dyn Provider) -> Result<(), crate::TooLate> {
-    LEGACY.0.set(provider).map_err(|_| crate::TooLate)
+    PROVIDER.register(provider)
 }
 
-impl AutoReconnect {
-    fn provider(&self) -> Option<&'static dyn Provider> {
-        self.0.get().copied()
-    }
-    pub fn available(&self) -> bool {
-        self.provider().is_some_and(Provider::available)
-    }
-    pub fn set_enabled(&self, on: bool) {
-        if let Some(provider) = self.provider() {
-            provider.set_enabled(on);
-        }
-    }
-}
-
-impl crate::Hooks for AutoReconnect {
-    fn connecting(&self, server: &crate::Server<'_>) {
-        if let Some(provider) = self.provider() {
-            provider.connecting(server);
-        }
-    }
-    fn joined(&self) {
-        if let Some(provider) = self.provider() {
-            provider.joined();
-        }
-    }
-    fn left(&self) {
-        if let Some(provider) = self.provider() {
-            provider.left();
-        }
-    }
-    fn ended(&self, end: &crate::Ended<'_>) -> Option<crate::Reconnect> {
-        self.provider()?.ended(end)
-    }
+/// The engine's side. The first lookup seals the slot.
+pub fn provider() -> Option<&'static dyn Provider> {
+    PROVIDER.get()
 }

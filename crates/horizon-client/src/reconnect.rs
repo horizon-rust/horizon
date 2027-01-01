@@ -2,9 +2,41 @@
 //! The official client supplies the implementation. Other connection hooks never
 //! see a synthetic leave or join when a menu resets the tracker.
 pub use horizon_hooks::Reconnect as Retry;
-pub use horizon_hooks::disconnect::{AutoReconnect, LEGACY as HOOKS};
-#[cfg(test)]
-pub use horizon_reconnect::allowed;
+use horizon_hooks::disconnect::provider;
+
+pub struct AutoReconnect;
+pub static HOOKS: AutoReconnect = AutoReconnect;
+
+impl AutoReconnect {
+    pub fn set_enabled(&self, on: bool) {
+        if let Some(policy) = provider() {
+            policy.set_enabled(on);
+        }
+    }
+}
+
+impl horizon_hooks::Hooks for AutoReconnect {
+    fn connecting(&self, server: &horizon_hooks::Server<'_>) {
+        if let Some(policy) = provider() {
+            policy.connecting(server);
+        }
+    }
+    fn joined(&self) {
+        if let Some(policy) = provider() {
+            policy.joined();
+        }
+    }
+    fn left(&self) {
+        if let Some(policy) = provider() {
+            policy.left();
+        }
+    }
+    fn ended(&self, end: &horizon_hooks::Ended<'_>) -> Option<Retry> {
+        provider()?.ended(end)
+    }
+}
+
+pub use horizon_hooks::disconnect::temporary as allowed;
 
 #[cfg(test)]
 mod tests {

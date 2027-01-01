@@ -12,7 +12,7 @@ members = [
     "crates/horizon-game",
     "crates/horizon-official",
     "extras/mods/inventory",
-    "extras/mods/reconnect",
+    "crates/horizon-reconnect",
     "crates/horizon-heartbeat",
     "crates/horizon-name-tag",
     "crates/horizon-modrinth",
