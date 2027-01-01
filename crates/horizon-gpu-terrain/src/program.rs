@@ -326,6 +326,10 @@ pub fn terrain(parts: &Parts<'_>) -> Result<Terrain, Error> {
     let table_rows = graph.row_count();
 
     let aquifers = parts.aquifer(AquiferField::Barrier).is_some();
+    // `cells.comp` and `blocks.comp` draw these from Xoroshiro only.
+    if level.legacy && (aquifers || !found.is_empty()) {
+        return Err("aquifers or ore veins with the legacy random".into());
+    }
     let surface_level = if aquifers {
         surface(&mut modules, &mut graph, parts)?;
         aquifer(&mut modules, &mut graph, parts)?;
@@ -939,6 +943,48 @@ mod tests {
             let packed = fingerprint(load(Some((bundle, id, field, number))), 1);
             assert_ne!(vanilla, packed, "{bundle} {id} {field}");
         }
+    }
+
+    /// The shaders draw aquifers and ore veins from Xoroshiro, which a legacy level doesn't use.
+    #[test]
+    #[ignore = "daily"]
+    fn a_legacy_level_with_aquifers_or_ore_veins_is_the_cpu_s() {
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES");
+        let root = std::path::PathBuf::from(root);
+        let registry = Box::leak(Box::new(load_registry(&root).unwrap()));
+        let entry = |bundle: &str, id: &str| -> Value {
+            let file = root.join("worldgen").join(bundle).with_extension("json");
+            let all: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            match &all[id] {
+                Value::String(json) => serde_json::from_str(json).unwrap(),
+                entry => entry.clone(),
+            }
+        };
+        let nether = |bundle: &str, json: Value| {
+            let mut packs = WorldgenOverrides::default();
+            packs.set(bundle, "minecraft:nether", json.to_string());
+            let data = GeneratorData::load_with(&root.join("worldgen"), registry, &packs).unwrap();
+            let dimension = "minecraft:the_nether";
+            let generator =
+                OverworldGenerator::for_dimension(data, 1, "minecraft:normal", dimension).unwrap();
+            super::terrain(&generator.gpu_parts().unwrap())
+                .map(drop)
+                .map_err(|why| why.to_string())
+        };
+        let refused = Err("aquifers or ore veins with the legacy random".to_owned());
+        let mut settings = entry("settings", "minecraft:nether");
+        let overworld = entry("settings", "minecraft:overworld");
+        settings["aquifers"] = overworld["aquifers"].clone();
+        let surface = &overworld["noise_router"]["chunk_surface_level"];
+        settings["noise_router"]["chunk_surface_level"] = surface.clone();
+        assert_eq!(nether("settings", settings), refused, "aquifers");
+        let mut rules = entry("rules", "minecraft:nether");
+        let sequence = rules["sequence"].as_array_mut().unwrap();
+        for vein in ["copper", "iron"] {
+            let vein = format!("minecraft:overworld/{vein}_ore_vein");
+            sequence.insert(0, vein.into());
+        }
+        assert_eq!(nether("rules", rules), refused, "ore veins");
     }
 
     /// The biomes' columns are asked at one height, so a climate that changes with it is the CPU's.

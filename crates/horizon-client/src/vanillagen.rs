@@ -1533,6 +1533,9 @@ impl ChunkGenerator for VanillaTerrain {
         for (x, z) in starts {
             worker.structure_starts(ChunkPos::new(x, z));
         }
+        if let Some(gpu) = &self.gpu {
+            gpu.loaded(ChunkPos::new(chunk.x, chunk.z));
+        }
     }
     fn defer(
         &self,
@@ -1937,6 +1940,10 @@ impl ChunkGenerator for VanillaTerrain {
         let terrain = &terrain_chunk.terrain;
         if column.min_y() > terrain.min_y() || column.max_y() < terrain.min_y() + terrain.height() {
             return None;
+        }
+        // No one takes it from the GPU's tile.
+        if let Some(gpu) = &self.gpu {
+            gpu.loaded(pos);
         }
         Some(Box::new(VanillaProto::Ready(Box::new(ResidentProto {
             terrain_chunk,

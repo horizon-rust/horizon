@@ -92,7 +92,7 @@ int pillar(int top) {
     if (amplitude <= 0.0lf) return top;
     double roof = abs(widen(column_noise(K_BADLANDS_PILLAR_ROOF)) * 1.5lf);
     int high = floor_i32(64.0lf + java_min_f64(amplitude * amplitude * 2.5lf, ceil(roof * 50.0lf) + 24.0lf));
-    high = min(high, 319) + 64;
+    high = min(high, MIN_Y + int(NOISE_HEIGHT) - 1) - MIN_Y;  // a row, no higher than the CPU's column reaches
     if (top + 1 > high) return top;
     for (int i = high; i >= 0 && !is_solid(i); i--)
         if (i <= top && (code(i) % 6u == IS_WATER || code(i) % 6u == UPDATE_WATER)) return top;
