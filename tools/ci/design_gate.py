@@ -42,6 +42,7 @@ API_SIGNALS = {"mod API declaration", "capability or wire contract", "engine ext
 TEST_FILE = re.compile(r"/(?:tests?|fixtures)(?:[/.]|_|$)|_tests\.rs$")
 BUNDLED_MANIFEST = re.compile(r"extras/mods/[^/]+/horizon-mod\.toml")
 REGISTER_CALL = r"\b(?:register_builtin(?:_mod)?|hooks::register|pack_browser::register)\s*\("
+INTERNAL_CALL = re.compile(r"(\bhooks::(?:\w+::)+register\()\s*(&(?:\w+::)+(?:HOOKS|PROVIDER))\s*,?\s*\)")
 REGISTRATION = re.compile(
     REGISTER_CALL
     + r"|(?:^|\[)\s*(?:\w+::)*BuiltinMod\s*\{"
@@ -142,7 +143,8 @@ def production_hunks(lines, side):
     source = "\n".join(line[1:].partition("//")[0] if line.startswith((" ", side)) else "@@"
                        for line in lines if line.startswith((" ", side, "@@")))
     for hunk in re.split(r"^@@$", source, flags=re.M):
-        yield INLINE_TESTS.sub("", hunk)
+        # A wrapped internal registration's argument isn't a standalone entry in PARTS.
+        yield INTERNAL_CALL.sub(r"\1\2)", INLINE_TESTS.sub("", hunk))
 
 
 def registrations(lines, side):
@@ -218,6 +220,7 @@ def integrations(crate, lines, side):
     """Compare internal interfaces and wiring, ignoring indentation and complete test modules."""
     for code in production_hunks(lines, side):
         if crate in HOOK_CRATES:
+            code = re.sub(r"(\bfn \w+\s*\()\s+(?=&(?:mut )?self\b)", r"\1", code)
             # Compare exported names, even when rustfmt wraps or splits a group.
             code = GROUPED_USE.sub(lambda m: "\n".join(f"pub use {m[1]}{name.strip()};"
                                                        for name in m[2].split(",") if name.strip()), code)
@@ -259,41 +262,55 @@ def new_internal_integration(files, expand):
     return bool(added - removed)
 
 
+TEXT_CALL = re.compile(r'\b(?:Text::tr|lang::get(?:_or)?|trf?)\s*\(\s*("(?:[^"\\]|\\.)*")')
+SETTING = re.compile(r"(?:pub \w+: |(?:pub )?const \w+_KEY: )")
+SAVE_PATH = re.compile(r"/(?:save|saves|storage|player_data|nbt)[/.]")
+NETWORK_PATH = re.compile(r"/(?:packets?|network|protocol)[/.]|^crates/horizon-protocol/")
+
+
 def refactor_signals(files):
-    """A refactor should preserve player behavior. Ask about observable changes even without a new hook."""
+    """Match both sides so a moved setting stays ordinary and a removed write still gets checked."""
     before, after = Counter(), Counter()
+    settings_fields = set()
     for f in files:
         path = f["filename"]
+        lines = (f.get("patch") or "").splitlines()
         if path in LANG_FILES:
-            lines = (f.get("patch") or "").splitlines()
-            if incomplete_patch(f, lines) or any(line.startswith('+') and line[1:].lstrip().startswith('"')
-                                                 for line in lines):
+            if incomplete_patch(f, lines):
                 yield "player-facing text"
+            for side, counts in [("-", before), ("+", after)]:
+                counts.update(("player-facing text", line[1:].strip().rstrip(",")) for line in lines
+                              if line.startswith(side) and line[1:].lstrip().startswith('"'))
             continue
         if (not path.startswith(("crates/", "launcher/src/")) or not path.endswith(".rs")
                 or TEST_FILE.search(path) or moved(f)):
             continue
-        lines = (f.get("patch") or "").splitlines()
+        settings = path.endswith(("/extras.rs", "/settings.rs", "/options.rs"))
+        save, network = SAVE_PATH.search(path), NETWORK_PATH.search(path)
         for side, counts in [("-", before), ("+", after)]:
             for hunk in production_hunks(lines, side):
+                counts.update(("player-facing text", key) for key in TEXT_CALL.findall(hunk))
                 for line in map(str.strip, hunk.splitlines()):
-                    if not line:
-                        continue
-                    if re.search(r'\b(?:Text::tr|lang::get(?:_or)?|trf?)\s*\(\s*"', line):
-                        counts["player-facing text", line] += 1
-                    if (path.endswith(("/extras.rs", "/settings.rs", "/options.rs"))
-                            and re.match(r"(?:pub \w+: |(?:pub )?const \w+_KEY: )", line)):
-                        counts["new setting", line] += 1
-                    if re.search(r"/(?:save|saves|storage|player_data|nbt)[/.]", path) and re.search(
-                            r"\b(?:write\w*|save\w*|insert|put\w*|set_\w+)\s*\(", line):
+                    # A field can come from an inline settings module in a differently named file.
+                    if SETTING.match(line):
+                        field = (path.split("/src/")[0], line)
+                        counts["new setting", field] += 1
+                        if settings and side == "+":
+                            settings_fields.add(field)
+                    if (save and re.search(r"\b(?:write\w*|save\w*|insert|put\w*|set_\w+)\s*\(", line)
+                            or "Tag::" in line and (save or ".insert(" in line)):
                         counts["saved data", line] += 1
-                    if re.search(r"/(?:packets?|network|protocol)[/.]|^crates/horizon-protocol/", path) and re.search(
-                            r"\b(?:\w*Packet|send\w*|encode\w*|decode\w*|read\w*|write\w*)\b", line):
+                    if network and re.search(r"\b(?:\w*Packet|send\w*|encode\w*|decode\w*|read\w*|write\w*)\b"
+                                             r"|\b(?:r|w|reader|writer)\.\w+\(", line):
                         counts["network traffic", line] += 1
                     if "telemetry" in path and re.search(r"\b(?:pub \w+:|send\(|post\(|record\()", line):
                         counts["telemetry change", line] += 1
-    for signal, _ in after - before:
-        yield signal
+    for signal, entry in after - before:
+        if signal != "new setting" or entry in settings_fields:
+            yield signal
+    for signal, _ in before - after:
+        if signal in REFACTOR_SIGNALS:
+            yield signal
 
 
 def reasons(pr, files, growth=False, read_blob=None):
@@ -426,15 +443,15 @@ def architecture_decision(pr, comments, reviewers, issue_lookup, n):
     excluded = {author, issue["user"]["id"]}
     task = revision("issue", n, issue["user"]["id"], issue["title"], issue["body"])
     decision = restriction(discussion, reviewers, excluded, task if not missing(issue.get("body")) else None)
-    command = latest(comments, reviewers, excluded)
-    if "mod" in (decision, command):
+    token = revision("architecture", pr["number"], author, pr["head"]["sha"], task)
+    blocked = restriction(comments, reviewers, excluded, token)
+    if "mod" in (decision, blocked):
         return decide("mod", "")
     if decision == "hold":
         return Decision("needs-design", f"Resolve the design hold on #{n} first.")
-    if command == "hold":
+    if blocked == "hold":
         return Decision("needs-design", "A reviewer requested a full design. Use `Design: #123` instead.")
-    token = revision("architecture", pr["number"], author, pr["head"]["sha"], task)
-    if command == f"approve {token}":
+    if latest(comments, reviewers, excluded) == f"approve {token}":
         return Decision("architecture-approved", f"Internal integration approved for revision `{token}`.", token)
     return Decision("needs-architecture", "Check that the feature already exists, its settings and callers "
                     "still work, and the new interface stays internal. An independent reviewer can approve "

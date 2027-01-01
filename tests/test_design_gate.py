@@ -233,12 +233,16 @@ class InternalReviewTests(unittest.TestCase):
             self.assertFalse(missing.token)
         for change in (
             self.hook,
+            file("crates/horizon-hooks/src/lib.rs", "+    fn name_decoration(\n+        &self,\n"
+                 "+        player: &Player,\n+    ) -> Option<Decoration> {"),
             file("crates/horizon-hooks/src/lib.rs", None),
             dict(file("crates/horizon-platform/src/lib.rs", "+// ..."), additions=5),
             file("crates/horizon-hooks/src/settings.rs", "+    fn bindings(&self, visit: &mut Visitor) {}"),
             file("crates/horizon-platform/src/lib.rs", "+    pub use horizon_pvp_hud::counters;"),
             file("crates/horizon-platform/src/lib.rs", " pub use horizon_hooks::{\n+    Reconnect,\n };"),
             file("crates/horizon-official/src/lib.rs", "+    hooks::disconnect::register(&retry::HOOKS);"),
+            file("crates/horizon-official/src/lib.rs", "+    hooks::disconnect::register(\n"
+                 "+        &retry::HOOKS,\n+    );"),
             file("crates/horizon-pvp-hud/src/lib.rs", "+static COUNTERS: Slot<dyn Counters> = Slot::new();"),
         ):
             with self.subTest(change=change):
@@ -265,7 +269,15 @@ class InternalReviewTests(unittest.TestCase):
                        " impl<T> Registry<T> {\n+    fn take(&self) -> Vec<T> {\n+        vec![]\n+    }\n }")
         exports = file("crates/horizon-platform/src/lib.rs", "-pub use horizon_hooks::{Client, Server};\n"
                        "+pub use horizon_hooks::Client;\n+pub use horizon_hooks::Server;")
-        self.assertFalse(self.review(pr=self.ordinary, files=[helpers, exports]).blocked)
+        wrap = file("crates/horizon-official/src/lib.rs", "-hooks::disconnect::register(&retry::HOOKS);\n"
+                    "+hooks::disconnect::register(\n+    &retry::HOOKS,\n+);")
+        self.assertFalse(self.review(pr=self.ordinary, files=[helpers, exports, wrap]).blocked)
+
+    def test_extracting_existing_settings_to_a_new_module_does_not_add_a_setting(self):
+        source = file("crates/horizon-client/src/pvp.rs", "-pub struct Hud {\n-    pub cps: bool,\n-}")
+        target = file("crates/horizon-client/src/pvp/settings.rs", "+pub struct Hud {\n+    pub cps: bool,\n+}", "added")
+        self.assertFalse(self.review(pr=self.ordinary, files=[source, target]).blocked)
+        self.assertEqual(self.review(pr=self.ordinary, files=[target]).label, "needs-design")
 
     def test_an_observable_change_needs_a_scope_check_when_presented_as_a_refactor(self):
         for change in (
@@ -273,6 +285,9 @@ class InternalReviewTests(unittest.TestCase):
             file("crates/horizon-client/src/menu.rs", '+    Text::tr("example.enabled")'),
             file("crates/horizon-client/src/save.rs", '+    tag.insert("Custom", value);'),
             file("crates/horizon-protocol/src/packets/play.rs", "+    w.write_var_int(id);"),
+            file("crates/horizon-protocol/src/packets/configuration.rs", "-w.bool(v.allows_listing);\n+w.bool(true);"),
+            file("crates/horizon-world/src/chunk.rs", '-map.insert(key("sections"), Tag::List(Vec::new()));'),
+            file("launcher/src/error.rs", ' trf(\n-    "Old {message}",\n+    "New {message}",\n     &args,\n );'),
         ):
             with self.subTest(path=change["filename"]):
                 self.assertEqual(self.review(pr=self.ordinary, files=[change]).label, "needs-architecture")
@@ -341,6 +356,7 @@ class InternalReviewTests(unittest.TestCase):
         for action, label in [("mod", "belongs-in-mod"), ("hold", "needs-design")]:
             history = [comment(f"/design {action}"), comment("/design approve 0000000000000000")]
             self.assertEqual(self.review(approved, discussion=history).label, label)
+            self.assertEqual(self.review(approved + history).label, label)
             self.assertEqual(self.review(history, pr=ordinary, files=self.moves).label, label)
         resolved = [comment("/design hold"), approve(gate.issue_decision(ISSUE, [], REVIEWERS))]
         self.assertEqual(self.review(issue=ISSUE, discussion=resolved).label, "needs-architecture")
