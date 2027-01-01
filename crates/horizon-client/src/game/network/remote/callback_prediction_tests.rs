@@ -903,7 +903,7 @@ fn a_view_that_leaves_a_prediction_behind_ends_it_with_its_updates_heard() {
                 game.handle_packet(C::SetChunkCacheCenter(center)).unwrap();
             };
             let radius = |game: &mut Game<'_>, distance| {
-                let radius = play::SetChunkCacheRadius { distance };
+                let radius = play::Distance { distance };
                 game.handle_packet(C::SetChunkCacheRadius(radius)).unwrap();
             };
             radius(game, 10);
