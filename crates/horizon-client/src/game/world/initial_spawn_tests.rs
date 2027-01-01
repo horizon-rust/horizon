@@ -132,15 +132,6 @@ fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
         native_entity_refs::tests::with_game(|game| {
             game.options.execution_role = role;
             game.options.test_terrain = true;
-            // No chunk is further than 3 from a failed one.
-            generate_floor_but(game, |x, z| (x % 6, z % 6) == (0, 0));
-            let [x, y, z] = until(game, |game| game.find_world_spawn().unwrap());
-            assert_eq!(y, 64);
-            assert_eq!((x >> 4).abs().max((z >> 4).abs()), 3, "{x} {z}");
-        });
-        native_entity_refs::tests::with_game(|game| {
-            game.options.execution_role = role;
-            game.options.test_terrain = true;
             generate_floor_but(game, |_, _| true);
             // The server starts in either role, and its joins are told (below).
             (game.player, game.remote) = (None, None);
@@ -152,6 +143,16 @@ fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
             assert!(game.spawn.is_some() && game.player.is_none());
         });
     }
+    // Only the chunks 3 from the origin get their light. A dedicated server reads no further than
+    // the chunk it tests, and may not know of the failures yet.
+    native_entity_refs::tests::with_game(|game| {
+        game.options.execution_role = IntegratedServer;
+        game.options.test_terrain = true;
+        generate_floor_but(game, |x, z| !(1..=5).contains(&x.abs().max(z.abs())));
+        let [x, y, z] = until(game, |game| game.find_world_spawn().unwrap());
+        assert_eq!(y, 64);
+        assert_eq!((x >> 4).abs().max((z >> 4).abs()), 3, "{x} {z}");
+    });
 }
 
 /// The local player at a saved place: one that a failed chunk keeps without light is an error, and

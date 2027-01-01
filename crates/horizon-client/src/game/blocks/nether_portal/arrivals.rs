@@ -199,8 +199,8 @@ impl Game<'_> {
         }
     }
     /// Whether the entity with this UUID still waits in `portals.arrivals`
-    /// for its exit.
-    #[cfg(test)]
+    /// for its exit. Kept for native mods that name it.
+    #[allow(dead_code)]
     pub(super) fn arrival_pending(&self, uuid: [i32; 4]) -> bool {
         self.portals
             .arrivals
