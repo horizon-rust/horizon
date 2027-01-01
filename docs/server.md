@@ -65,7 +65,7 @@ secure_chat server_dimension_players server_player_combat server_player_damage`.
                                    the engine: horizon-client --dedicated   (the game, headless)
 ```
 
-`horizon-server` is a new crate and binary (`crates/horizon-server`). It is the only program an owner runs.
+`horizon-server` is a dedicated crate and binary (`crates/horizon-server`). It is the only program an owner runs.
 It depends only on the light crates (`horizon-core`, `horizon-protocol`, `horizon-world`, `horizon-bench`)
 plus `serde`, `toml`, `toml_edit` and `zip`, which are already in the lockfile. It doesn't link wgpu, winit,
 audio or controller crates. It runs the engine as a child process.
@@ -82,7 +82,7 @@ The supervisor/engine split stays even after the engine becomes headless, for th
 - **No conflicts.** The supervisor touches none of the game code that the tick and integrated-server work
   (perf-server-1, perf-ticks-2) are changing.
 
-**The engine today** is `horizon-client --dedicated`. It needs one small, additive change: a status endpoint.
+**The engine** is `horizon-client --dedicated`, with a status endpoint.
 With `--control-socket <dir>/.horizon/engine.json` (the existing control protocol: TCP on 127.0.0.1 plus a token, on
 every OS), the dedicated loop answers `server-status` with TPS, MSPT (average, P50/P95/P99 from the tick
 clock `/tick query` uses), the parallel tick (its setting, whether the next tick shares its work, and where Auto
@@ -461,19 +461,20 @@ downloaded on the owner's behalf. `horizon-server` looks for prepared resources 
    installer's `game-files` (below), or a checkout.
 
 If none is found, `init` says where it looked. Today the owner runs `horizon-prepare --prepare --server-jar
-PATH` from the release folder (it needs a JDK and the client files, as for playing), or copies a folder
-prepared on their own computer to the server (`scp -r`). Planned wrappers:
+PATH` from the release folder (it needs a JDK and the client files, as for playing), or copies the resulting folder
+to the server (`scp -r`) and runs `horizon-server import-resources DIR` there. `import-resources` first checks
+the folder: `horizon-resources.json` is there and names Minecraft 26.4.1, the required derived files are present,
+`facts.json` and `block-tags.json` match the hashes present in the manifest, and the font and texture folders
+aren't empty; otherwise it lists what is wrong and changes nothing. It copies next to the destination and renames
+the copy in, so a failure partway keeps the old copy. The destination is the first place the server reads:
+`[engine] resources` when set, else `resources/` in the server folder when it exists or the server wasn't installed
+by `install.sh` or `install.ps1`, else the installer's `game-files/horizon-client/26.4.1` (where the release's
+`.local/horizon-client` points). It ends by saying to start or restart the server.
+
+Planned wrapper:
 
 - **On this machine:** `horizon-server prepare --server-jar PATH` runs `horizon-prepare` on the owner's own
   server jar plus their launcher install.
-- **Prepared elsewhere:** `horizon-server import-resources DIR` copies a folder prepared on the owner's own
-  computer, for example by the launcher, to a headless machine. It first checks the folder: `horizon-resources.json`
-  is there and names Minecraft 26.4.1, the derived files match their checksums, and the font and texture folders
-  aren't empty; otherwise it lists what is wrong and changes nothing. It copies next to the destination and
-  renames the copy in, so a failure partway keeps the old copy. The destination is the first place the server
-  reads: `[engine] resources` when set, else `resources/` in the server folder when it exists or the server
-  wasn't installed by `install.sh`, else the installer's `game-files/horizon-client/26.4.1` (where the release's
-  `.local/horizon-client` points). It ends by saying to start or restart the server.
 
 A server-only `prepare` (from `server.jar` alone, without the client jar or a JDK) is the follow-up that
 removes the last Java step. It needs a list of which prepared files the server really reads, and that list
@@ -630,7 +631,7 @@ keep = 1                     # other releases kept by updates, besides the one i
 ```
 
 This is the file `init` writes today, and it also writes `[panel]` (`bind = "127.0.0.1:8130"` and
-`allow_public = false`, section 6), `[api]`, `[transfer]` (off; a proxy's hand-overs, section 2) and `[discord]`. `[entities]` (mob AI far from players, off) is written only when set ([hosting](hosting.md)). The defaults are vanilla 26.3's (a test checks
+`allow_public = false`, section 6), `[api]`, `[transfer]` (off; a proxy's hand-overs, section 2) and `[discord]`. `[entities]` (mob AI far from players, off) is written only when set ([hosting](hosting.md)). The defaults are vanilla 26.4.1's (a test checks
 each one). Unknown keys are errors, as are a typed key set again under `[properties]` and values vanilla would
 refuse. `level-type`, `generator-settings` and `generate-structures` were `[properties]` keys before they were
 typed: a file that sets one there and not under `[world]` still starts, the value read as the typed key's. There is no `backups.before_update` setting: an update always backs up the world first (section 7).
@@ -775,6 +776,12 @@ horizon-server whitelist on|off|list|add|remove [player]
 horizon-server players [--json]          who is online, operators, whitelist, bans
 horizon-server kick|ban <player> [reason]   pardon <player>   ban-ip <address|player> [reason]   pardon-ip <address>
 horizon-server backup [NAME]             backups [--json]    restore <backup> [--dimension ID] [--yes]
+horizon-server convert [--world PATH] --into native|anvil [--verify] [--keep-staging]
+horizon-server permissions review        list mod web destinations and saved decisions
+horizon-server permissions allow|deny REQUEST
+horizon-server permissions revoke REQUEST
+horizon-server permissions delegate NAME REQUEST
+horizon-server permissions withdraw NAME
 horizon-server import <server.properties>
 horizon-server config [--json]           config set KEY=VALUE... [--json]
 horizon-server service install|uninstall|print [--system]
@@ -986,7 +993,7 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   game's `server-status`, read at most once a second, and a full stat is kept 5 seconds, as in vanilla. Differences,
   each one named in `query.rs`: nothing answers while the game isn't running, and a session id outside ASCII is
   echoed as lossy UTF-8.
-- **Vanilla's own management protocol.** Vanilla 26.3 has a server management protocol: JSON-RPC over a
+- **Vanilla's own management protocol.** Vanilla 26.4.1 has a server management protocol: JSON-RPC over a
   WebSocket, set up by the `management-server-*` keys in server.properties, so tools written for vanilla can
   manage a Horizon server too. The supervisor serves it (`management.rs`, the WebSocket in `websocket.rs`, std
   only like `http.rs`; TLS, on by default as in vanilla, through rustls in `management_tls.rs`, from a PKCS12

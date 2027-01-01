@@ -232,7 +232,7 @@ pub(super) fn pipeline(
         if options.skip.is_empty() && !left.is_empty() {
             let mut stop = leave_out(left, tr("The game failed to start."), false, origin);
             if let (Failed::Worlds(stake), Some(home)) = (&mut stop, options.worlds) {
-                let worlds = crate::worlds::list(home);
+                let worlds = crate::worlds::for_update(home, &stake.mods)?;
                 let saved = crate::worlds::saved_with(&worlds, &stake.mods);
                 // Only for exactly what the player agrees to: a world can change in between.
                 if options.back_up.and(BackUp::shown(&saved)) == stake.agreed {
@@ -293,7 +293,7 @@ pub(super) fn pipeline(
         None
     } else {
         check_cancelled()?;
-        Some(sdk_cache::index(&sdk_base, &revision).map_err(refused_unless_stopped)?)
+        Some(sdk_cache::index(&sdk_base, &revision).map_err(sdk_failed)?)
     };
     timed("native.sdk", checking)?;
     let judging = std::time::Instant::now();
@@ -308,7 +308,7 @@ pub(super) fn pipeline(
     if let Some(sdk) = &sdk {
         progress(Step::Checking(projects.len()));
         let verdicts = judge_all(&projects, sdk, &sdk_base, can_recover, &check_cancelled)
-            .map_err(refused_unless_stopped)?;
+            .map_err(sdk_failed)?;
         let mut unusable = Vec::new();
         for (id, verdict) in verdicts {
             match verdict {
@@ -503,7 +503,8 @@ pub(super) fn pipeline(
         || Ok(MIXINS_REV.into()),
         Some(MIXINS_REV),
         |r| committed(&format!("horizon-mixins@{r}")),
-    )?;
+    )
+    .map_err(Stopped::fetching)?;
     timed("native.pins", pinning)?;
     let lookup = std::time::Instant::now();
     // Keep developer provenance distinct from a signed base at the same source commit.
@@ -605,8 +606,7 @@ pub(super) fn pipeline(
                     Some(sdk) => sdk,
                     None => {
                         check_cancelled()?;
-                        fetched = sdk_cache::index(&sdk_base, &revision)
-                            .map_err(refused_unless_stopped)?;
+                        fetched = sdk_cache::index(&sdk_base, &revision).map_err(sdk_failed)?;
                         &fetched
                     }
                 };
@@ -633,7 +633,7 @@ pub(super) fn pipeline(
                     },
                     &check_cancelled,
                 )
-                .map_err(refused)?;
+                .map_err(sdk_failed)?;
                 // Include the index actually used for these slices, even when
                 // a developer checkout fell back to the published SDK.
                 (package, Some(sdk.sha256().to_owned()))
@@ -893,13 +893,14 @@ pub(super) fn isolated(
     let mut compiles = 0;
     let mut last = String::new();
     let mut last_grouped = false;
-    let said = |skip: &[LeftOut], error: String| {
+    let labelled = |skip: &[LeftOut], error: String| {
         let labels: Vec<String> = skip.iter().map(LeftOut::label).collect();
-        Failed::Other(match labels.is_empty() {
+        match labels.is_empty() {
             true => error,
             false => format!("{}\n\n{error}", labels.join("\n")),
-        })
+        }
     };
+    let said = |skip: &[LeftOut], error: String| Failed::Other(labelled(skip, error));
     loop {
         match pipeline(&skip) {
             Ok(built) => {
@@ -944,6 +945,7 @@ pub(super) fn isolated(
             Err(failure @ Failed::Mismatch(_)) if !skip.is_empty() => {
                 return Err(said(&skip, failure.to_string()))
             }
+            Err(Failed::Unfetched(error)) => return Err(Failed::Unfetched(labelled(&skip, error))),
             Err(Failed::Other(error)) if error != CANCELLED => return Err(said(&skip, error)),
             Err(other) => return Err(other),
         }

@@ -725,7 +725,7 @@ impl Game<'_> {
             level_players: HashMap::new(),
             level_player_names: HashMap::new(),
             level_player_textures: HashMap::new(),
-            seen_players: std::collections::HashSet::new(),
+            seen_players: HashMap::new(),
             glowing: Default::default(),
             own_invisible: false,
             own_glowing: false,
@@ -946,7 +946,7 @@ impl Game<'_> {
         self.native_replaced_screen = None;
         self.set_screen(Screen::Playing);
         self.container = None;
-        self.clear_lod();
+        self.release_lod();
         self.lod_first_load = false;
         self.pending_uploads.clear();
         if !transferring {
