@@ -8,6 +8,7 @@ use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use wasmtime::{Engine, Module};
 
 #[cfg(windows)]
@@ -37,6 +38,8 @@ pub(crate) struct ModuleCache {
     pub(super) disabled: Option<String>,
     warned: AtomicBool,
     pub(crate) budget: crate::compile_budget::CompileBudget,
+    /// Held by a compile: a group's modules load together, and one compile already uses every core.
+    compiling: Mutex<()>,
     #[cfg(test)]
     compiles: AtomicU64,
 }
@@ -125,6 +128,7 @@ impl ModuleCache {
             #[cfg(windows)]
             folder: prepared.ok(),
             budget: crate::compile_budget::CompileBudget::default(),
+            compiling: Mutex::new(()),
             #[cfg(test)]
             compiles: AtomicU64::new(0),
             warned: AtomicBool::new(disabled.is_some()),
@@ -173,7 +177,9 @@ impl ModuleCache {
         engine: &Engine,
         bytes: &[u8],
     ) -> wasmtime::Result<(Module, Source)> {
-        let child = if cfg!(test) {
+        // iOS forbids spawning child executables from an app sandbox, and the
+        // embedded host has no `--compile-wasm-module` entry point.
+        let child = if cfg!(any(test, target_os = "ios")) {
             None
         } else {
             Some((
@@ -216,9 +222,15 @@ impl ModuleCache {
             }
             #[cfg(not(unix))]
             let _ = why;
+            let _compiling = self.one_compile();
             return Module::new(engine, bytes).map(|module| (module, Source::Compiled));
         }
         let path = self.entry_path(&Self::key(engine, bytes));
+        if let Some(module) = self.load_cached(engine, &path) {
+            return Ok((module, Source::Cached));
+        }
+        let _compiling = self.one_compile();
+        // Another member with the same bytes may have compiled them meanwhile.
         if let Some(module) = self.load_cached(engine, &path) {
             return Ok((module, Source::Cached));
         }
@@ -250,6 +262,13 @@ impl ModuleCache {
             log::debug!("wasm module cache write {}: {why}", path.display());
         }
         Ok((module, Source::Compiled))
+    }
+
+    /// Waits for the compile that is running, if any.
+    fn one_compile(&self) -> MutexGuard<'_, ()> {
+        self.compiling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Why a child left no usable entry: past its budget, or anything else.
