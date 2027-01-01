@@ -169,7 +169,8 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
             Some("minecraft:soul_sand_valley"),
         ),
         ("blocks", corners.clone(), None),
-        ("moved", corners, Some("minecraft:badlands")),
+        // The first biome of this table.
+        ("moved", corners, Some("minecraft:plains")),
     ] {
         let sections = (0..16).map(|y| {
             let mut fields = vec![("Y", Tag::Byte(y)), ("biomes", per_block.clone())];
