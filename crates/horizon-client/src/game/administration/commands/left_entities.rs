@@ -2,9 +2,10 @@
 //! `Entity.teleportCrossDimension` makes a new entity there, and a `CommandSourceStack` keeps the
 //! old, removed one: `@s` names it, with its UUID as the score holder, and a command that changes
 //! the entity itself changes only that one.
-use super::{Dim, Game, Target};
+use super::{Dim, Game, Target, display_names::falling_block_name};
 use horizon_client::{
-    advancements::EntityView, entities::ArmorStand, entity_nbt, mobs::Mob, scoreboard, text::Text,
+    advancements::EntityView, entities::ArmorStand, entity_nbt, mobs::Mob, save, scoreboard,
+    text::Text,
 };
 use horizon_core::{
     geometry::{Aabb, Vec3},
@@ -79,16 +80,19 @@ impl LeftEntity {
         self.move_to([at.x, at.y, at.z]);
         let [yaw, pitch] = entity_nbt::loaded_rotation_over(&self.nbt, self.rotation);
         self.turn(yaw, Some(pitch));
-        let name = self.nbt.get("CustomName").map(scoreboard::tag_to_json);
-        self.name = name
-            .as_ref()
-            .map_or_else(|| self.type_name.clone(), scoreboard::comp_text);
-        self.view.custom_name = name;
+        self.rename();
         self.view.on_ground = on_ground;
         if let Some(movement) = &mut self.view.movement {
             let motion = entity_nbt::loaded_motion(&self.nbt);
             movement.per_tick = [motion.x, motion.y, motion.z];
         }
+    }
+    fn rename(&mut self) {
+        let name = self.nbt.get("CustomName").map(scoreboard::tag_to_json);
+        self.name = name
+            .as_ref()
+            .map_or_else(|| self.type_name.clone(), scoreboard::comp_text);
+        self.view.custom_name = name;
     }
     fn move_to(&mut self, to: [f64; 3]) {
         let [x, y, z] = std::array::from_fn(|i| to[i] - self.position[i]);
@@ -228,32 +232,16 @@ impl Game<'_> {
             t,
             Target::Tnt(_) | Target::Crystal(_) | Target::Dragon(_) | Target::Cloud(_)
         ) && matches!(left.nbt.get("Fire"), Some(Tag::Short(ticks)) if *ticks > 0);
-        let Some(mut body) = left.body.take() else {
-            return;
-        };
         let nbt = left.nbt.clone();
+        let mut body = left.body.take();
         match &mut body {
-            Body::Mob(mob, _) => {
+            Some(Body::Mob(mob, _)) => {
                 if let Some(mut new) = self.reloaded_mob(&nbt, mob) {
                     new.clean_saved_stacks(&nbt, &self.items().component_defaults);
                     *mob = new;
                 }
-                let loaded = self.removed_mob_entity(mob);
-                if let Some(left) = self.left_entity_mut(t) {
-                    // What `Entity.load` does not read stays.
-                    let old = std::mem::take(&mut left.view);
-                    left.view = EntityView {
-                        nbt: None,
-                        sneaking: old.sneaking,
-                        supporting_block: old.supporting_block,
-                        in_water: old.in_water,
-                        tick_count: old.tick_count,
-                        targeted_entity: old.targeted_entity,
-                        ..loaded
-                    };
-                }
             }
-            Body::Stand(stand) => {
+            Some(Body::Stand(stand)) => {
                 if let Some(mut new) = entity_nbt::armor_stand_from_nbt(&nbt, stand.id) {
                     for stack in new.equipment.iter_mut().flatten() {
                         self.clean_stack(stack);
@@ -261,14 +249,46 @@ impl Game<'_> {
                     *stand = new;
                 }
             }
+            None => {
+                let name = match t {
+                    Target::Item(_) => {
+                        let mut stack = nbt.get("Item").and_then(save::item_from_nbt);
+                        if let Some(stack) = &mut stack {
+                            self.clean_stack(stack);
+                        }
+                        self.item_entity_name(stack.as_ref())
+                    }
+                    Target::Falling(_) => {
+                        let registry = &self.pack.assets.registry;
+                        let state = (nbt.get("BlockState"))
+                            .and_then(|state| entity_nbt::falling_state_from_nbt(registry, state));
+                        falling_block_name(
+                            state.map_or("minecraft:sand", |state| {
+                                &self.res.facts().get(state).name
+                            }),
+                        )
+                    }
+                    _ => return,
+                };
+                if let Some(left) = self.left_entity_mut(t) {
+                    left.type_name = name;
+                    left.rename();
+                }
+                return;
+            }
         }
-        self.keep_left_body(t, body);
+        if let Some(body) = body {
+            self.keep_left_body(t, body, true);
+        }
     }
-    /// Gives `t` its body back, with what `Entity.saveWithoutId` writes of it.
-    fn keep_left_body(&mut self, t: Target, body: Body) {
-        let Some(left) = self.left_entity(t) else {
+    /// Gives `t` its body back, with what the body answers now: what `Entity.saveWithoutId` writes
+    /// of it, its size and, after a load, what a predicate reads.
+    fn keep_left_body(&mut self, t: Target, body: Body, loaded: bool) {
+        let Some(i) = self.left_entities.iter().position(|(left, _)| *left == t) else {
             return;
         };
+        // Not in the list meanwhile, so that what reads `t` finds the body.
+        let (_, mut left) = self.left_entities.remove(i);
         let uuid = entity_nbt::uuid(&left.nbt).unwrap_or_default();
         let saved = match &body {
             Body::Mob(mob, _) => entity_nbt::mob_to_nbt(
@@ -280,10 +300,6 @@ impl Game<'_> {
             ),
             Body::Stand(stand) => entity_nbt::armor_stand_to_nbt(stand, uuid, Some(&left.nbt)),
         };
-        let Some(left) = self.left_entity_mut(t) else {
-            return;
-        };
-        left.body = Some(body);
         if let Tag::Compound(saved) = saved {
             for (key, value) in saved {
                 let name = key.to_string_lossy();
@@ -292,23 +308,57 @@ impl Game<'_> {
                 }
             }
         }
-    }
-    /// Runs `f` with the body of `t`, if it left, among the entities of the level in place, where
-    /// a command looks for the entity it works on.
-    pub(super) fn with_left_body<R>(&mut self, t: Target, f: impl FnOnce(&mut Self) -> R) -> R {
-        let Some(body) = self.left_entity_mut(t).and_then(|left| left.body.take()) else {
-            return f(self);
+        let view = match &body {
+            Body::Mob(mob, _) if loaded => Some(self.removed_mob_entity(mob)),
+            _ => None,
         };
-        let mut bare = Equipment::default();
+        let bare = self.lend_body(body);
+        let view = view.or_else(|| loaded.then(|| self.entity_view_asking(t, Default::default())));
+        left.bounds = self.selector_target_bounds(t);
+        left.eye_height = self.target_eye_height(t);
+        left.body = self.take_body(t, bare);
+        if let Some(view) = view {
+            // What `Entity.load` does not read stays, and so does what it gave the view already.
+            let old = std::mem::take(&mut left.view);
+            left.view = EntityView {
+                nbt: None,
+                custom_name: old.custom_name,
+                on_ground: old.on_ground,
+                on_fire: match t {
+                    Target::Mob(_) => view.on_fire,
+                    _ => old.on_fire,
+                },
+                sneaking: old.sneaking,
+                supporting_block: old.supporting_block,
+                in_water: old.in_water,
+                tick_count: old.tick_count,
+                targeted_entity: old.targeted_entity,
+                movement: match t {
+                    Target::Mob(_) => view.movement,
+                    _ => old.movement,
+                },
+                ..view
+            };
+        }
+        self.left_entities.insert(i, (t, left));
+    }
+    /// Puts `body` among the entities of the level in place, with what it wore. Returns what it
+    /// wears now, for [`Self::take_body`].
+    fn lend_body(&mut self, body: Body) -> Equipment {
         match body {
             Body::Mob(mut mob, worn) => {
-                bare = std::mem::replace(&mut mob.extra.equipment, worn);
+                let bare = std::mem::replace(&mut mob.extra.equipment, worn);
                 self.mobs.push(mob);
+                bare
             }
-            Body::Stand(stand) => self.armor_stands.push(stand),
+            Body::Stand(stand) => {
+                self.armor_stands.push(stand);
+                Equipment::default()
+            }
         }
-        let result = f(self);
-        let body = match t {
+    }
+    fn take_body(&mut self, t: Target, bare: Equipment) -> Option<Body> {
+        match t {
             Target::Mob(id) => self.mobs.iter().rposition(|m| m.id == id).map(|i| {
                 let mut mob = self.mobs.remove(i);
                 let worn = std::mem::replace(&mut mob.extra.equipment, bare);
@@ -317,10 +367,20 @@ impl Game<'_> {
             Target::Stand(id) => (self.armor_stands.iter().rposition(|a| a.id == id))
                 .map(|i| Body::Stand(self.armor_stands.remove(i))),
             _ => None,
+        }
+    }
+    /// Runs `f` with the body of `t`, if it left, among the entities of the level in place, where
+    /// a command looks for the entity it works on.
+    pub(super) fn with_left_body<R>(&mut self, t: Target, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(body) = self.left_entity_mut(t).and_then(|left| left.body.take()) else {
+            return f(self);
         };
+        let bare = self.lend_body(body);
+        let result = f(self);
+        let body = self.take_body(t, bare);
         self.cmds.attributes.remove(&t);
         if let Some(body) = body {
-            self.keep_left_body(t, body);
+            self.keep_left_body(t, body, false);
         }
         result
     }

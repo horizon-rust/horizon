@@ -21,7 +21,7 @@ ENTITIES = [
 FLAGS = '{type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:flags":{%s:true}}}'
 LIVING = ('cow', 'armor_stand', 'zombie', 'wolf')
 # Asked only of these: Horizon answers them differently for any other entity, one that did not leave included.
-LIVING_ASKS = ('baby', 'is_baby', 'hurt', 'health', 'health_lost', 'healed')
+LIVING_ASKS = ('baby', 'is_baby', 'hurt', 'health', 'health_lost', 'healed', 'small')
 # What runs as the entity after it left. Each result goes to a score of its own.
 AFTER = {
     'set': f'scoreboard players set @s {SPACE} 7',
@@ -90,6 +90,19 @@ AFTER = {
     'pos_lost': 'data remove entity @s Pos',
     'pos_zero': 'data get entity @s Pos[1]',
     'at_zero': 'execute at @s positioned ~ ~ ~ if entity @s[x=0,y=0,z=0,distance=..1]',
+    'whole': "data merge entity @s {Pos:[0d,100d,0d],NoGravity:1b}",
+    'tall': 'execute if entity @s[x=0,y=101.5,z=0,dx=0,dy=0,dz=0]',
+    'shrink': 'data merge entity @s {Small:1b}',
+    'small': f'execute if predicate {FLAGS % "is_baby"}',
+    'short': 'execute unless entity @s[x=0,y=101.5,z=0,dx=0,dy=0,dz=0]',
+    'eyes': 'execute at @s anchored eyes positioned ^ ^ ^ if entity @s[distance=..1]',
+    'other_item': 'data merge entity @s {Item:{id:"minecraft:diamond"}}',
+    'diamond': 'execute if entity @s[name=Diamond]',
+    'no_stick': 'execute unless entity @s[name=Stick]',
+    'other_block': 'data merge entity @s {BlockState:"minecraft:gravel"}',
+    'gravel': 'execute if entity @s[name="Falling Gravel"]',
+    'bad_block': 'data merge entity @s {BlockState:"minecraft:no_such_block"}',
+    'sand_again': 'execute if entity @s[name="Falling Sand"]',
     'spread': f'{THERE} spreadplayers 8 8 1 4 false @s',
     'riders': 'execute on passengers if entity @s',
     'clear': f'tag @s remove {SPACE}_late',
