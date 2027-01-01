@@ -60,6 +60,11 @@ def cases(cmd, setup):
         ops += [*stand(1.5), summon, *setup('/item replace entity @s weapon.mainhand with cookie'), {'op': 'tick', 'n': 2},
                 {'op': 'mob_interact', 'uuid': uuid}, {'op': 'tick', 'n': 1}, health(uuid), *gone(uuid)]
     ops += setup('/gamemode creative @s', '/clear @s')
+    # A dispenser's trident has no player owner, even in a creative player's world.
+    for owner in ('', f'{owned},'):
+        uuid, summon = mob('pig')
+        ops += [*stand(3), summon, cmd(f'/summon trident {x} {y0 + 0.5} {z - 1.5} {{{owner}Motion:[0.0,0.0,1.0]}}'),
+                {'op': 'tick', 'n': 3}, health(uuid), *setup('/kill @e[type=trident]'), *gone(uuid)]
     # With two entities, only the causing entity ('from') can bypass Invulnerable.
     other, spawn = mob('pig', 'Invulnerable:0b')
     ops += [*stand(4), spawn]

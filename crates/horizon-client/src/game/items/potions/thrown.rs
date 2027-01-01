@@ -687,7 +687,19 @@ impl Game<'_> {
             };
             self.potion_hit_block(stack, cell, face, who);
         }
-        self.affect_entities_around(stack, at, owner.player, owner.entity);
+        // Projectile hits already carry the potion's id and NBT. A potion in its
+        // own tick has no enclosing attack, so resolve its thrower here.
+        let mut attack = if self.combat.attack().projectile_is_potion
+            && self.combat.attack().attacker == owner.entity
+        {
+            self.current_attack()
+        } else if owner.entity != 0 {
+            self.attack_of(owner.entity)
+        } else {
+            Default::default()
+        };
+        attack.projectile_is_potion = true;
+        self.affect_entities_around(stack, at, owner.player, &attack);
         let lingering = &*stack.item == "minecraft:lingering_potion";
         // AbstractThrownPotion.onHit: level event 2007 and sound 1054 for a
         // potion with instant effects, 2002 and 1053 otherwise.
@@ -809,20 +821,11 @@ impl Game<'_> {
                 hits.push((i, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
-        // The thrower's attack, for each player's own turn. A potion that lands in its own tick
-        // has none around it; one nobody threw goes on in what is there, which names the potion.
-        let attack = match owner.entity {
-            0 => None,
-            id if self.combat.attack().attacker == id => Some(self.current_attack()),
-            id => Some(self.attack_of(id)),
-        };
-        self.for_each_player_meeting(reach, |g| match &attack {
-            Some(attack) => g.with_attack(attack.clone(), |g| {
+        self.for_each_player_meeting(reach, |g| {
+            g.with_attack(attack.clone(), |g| {
                 g.splash_on_player(&effects, at, age, owner, duration_scale)
-            }),
-            None => g.splash_on_player(&effects, at, age, owner, duration_scale),
+            })
         });
-        let mob_attack = attack.unwrap_or_else(|| self.current_attack());
         for (i, intensity, inverted) in hits {
             for e in &effects {
                 let amp = e.amplifier;
@@ -886,7 +889,7 @@ impl Game<'_> {
                     let id = m.id;
                     let pending = super::mace::swap_dealt_stats(m, (0, 0));
                     let hurt = m.damage_by(
-                        crate::game::entity::damage_level_of!(self, &mob_attack),
+                        crate::game::entity::damage_level_of!(self, &attack),
                         harm,
                         source,
                         "minecraft:splash_potion",
