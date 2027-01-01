@@ -18,6 +18,60 @@ mod can ship with the game. Existing published contracts keep their [SDK guarant
 | Run a distant farm | Load chunks and enforce global spawn limits | Decide where and when to simulate a player |
 | Move a structure | Snapshot blocks and apply moves safely | Compute mass and inertia |
 
+## What belongs in the API
+
+The mod API is Horizon's version of Fabric API and NeoForge: general tools that any mod can build on.
+A new part should meet all three:
+
+1. **It is about the game, not about a mod.** It exposes something Minecraft has or does. Describing it
+   needs no words from a mod, such as "RPM", "crusher" or "recipe viewer".
+2. **A mod can't already do it** with the rest of the API, a mixin or an ordinary Rust library. A Wasm limit can
+   justify a general tool, but not a finished feature.
+3. **Unrelated mods could use it.** One real mod is enough to start when the missing primitive is clear.
+
+A matching Fabric API, NeoForge or Paper feature is good evidence. Copy its name and behavior where possible.
+Shared standards that let different mods work together, such as energy, can also belong in the API.
+
+| Request | In the API? | Instead |
+| --- | --- | --- |
+| Tell me when a block changes | Yes | |
+| Let me draw a custom model in the world | Yes | |
+| Add belts and gears | No | The mod codes them and shares its network through a capability |
+| Add a minimap | No | A HUD layer, map data and drawing |
+| Swap the chestplate with this slot | No | Inventory clicks |
+| Let only official mods change this setting | No | The same API every mod uses |
+
+## Existing API to look into
+
+These published parts might not have been added under the rule above. The list approves no removal and sets no
+date. They stay supported under the [SDK guarantees](mod-api/direction.md#what-is-published-stays) unless a
+separate decision retires one of them. Horizon doesn't have to maintain a replacement library.
+
+| Part | Where it could live |
+| --- | --- |
+| Kinetic networks: `Kinetic*`, `KINETIC`, `kinetic_*_at`, `advance_angle` | A mod or rotation library |
+| Machine recipe files: `data/<id>/horizon/machine/` | The mod's own recipe type |
+| Multiblock matching: `Pattern*`, `Cuboid*`, `Legend`, `CellMatcher` | A Rust library |
+| Carrier mass: `carrier_mass`, `Carrier*` | A mod or physics library |
+| Recipe panel: `panel_*`, `PanelStyle`, `PanelEvent`, `RecipeView`, `RecipeWell` | The Recipes mod, once [ported](https://github.com/horizon-rust/horizon-mods/issues/1214) |
+| Minimap: `minimap`, `minimap_markers` | The Minimap mod, once [ported](https://github.com/horizon-rust/horizon-mods/issues/1214) |
+| Passages: `register_passage`, `cross_passage`, `Passage*` | A portal mod |
+| Extra equipment slots: `mod_slot_changed`, `mod_slot_will_change` | A shared slot library |
+| `zoom`, `fullbright`, `set_fullbright` | A mod |
+| `swap_chest_armor`, `player_anti_xray_active`, `set_experience_bar_pinned` | General inventory, terrain view and HUD calls |
+| `exchange_region`, `region_occupied` | A mod, using world access |
+| Far terrain: `client_far_surface`, `client_lod_columns` | A map mod |
+| `official_extra_settings` | Settings open to every mod |
+
+Recording and playback (`replay_*`, `recording_*`, `recordings`, `start_export`) are a separate question from
+the Replay Studio editor, which is already a mod. They need their own decision and are not on this list.
+
+To propose retiring a part, open one PR for that part and show:
+
+- which published mods use it, including mods whose source is not in `horizon-mods`;
+- what happens to versions players already have installed, especially Wasm packages the loader could refuse;
+- how those mods move to the replacement, as the [lifecycle rules](mod-api/lifecycle.md#moving-a-feature-to-a-mod) require.
+
 ## Before implementation
 
 Use the [design form](https://github.com/horizon-rust/horizon/issues/new?template=design.yml) for new public mod
