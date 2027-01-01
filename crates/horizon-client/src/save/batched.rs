@@ -80,6 +80,8 @@ struct Made {
 struct Verdict {
     right: AtomicU64,
     wrong: AtomicBool,
+    /// Batches handed to the check that it has no verdict on yet.
+    checking: AtomicUsize,
 }
 
 impl Verdict {
@@ -311,7 +313,16 @@ fn deflate(open: &Open, jobs: mpsc::Receiver<Job>, ready: &AtomicBool, spare: &S
             .name("horizon-save-check".into())
             .spawn_scoped(scope, || check(take, &verdict, spare))
         {
-            Ok(_) => make(open, &jobs, ready, spare, &mut deflater, &verdict, made),
+            Ok(_) => make(
+                open,
+                &jobs,
+                ready,
+                spare,
+                &mut deflater,
+                &verdict,
+                made,
+                IDLE,
+            ),
             Err(why) => log::warn!("Horizon: chunks are compressed on the CPU: {why}"),
         }
         ready.store(false, Ordering::Release);
@@ -330,11 +341,16 @@ fn make(
     deflater: &mut Option<Box<dyn BatchDeflater>>,
     verdict: &Verdict,
     to: mpsc::SyncSender<Made>,
+    idle: Duration,
 ) {
     loop {
-        let job = match jobs.recv_timeout(IDLE) {
+        let job = match jobs.recv_timeout(idle) {
             Ok(job) => job,
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Kept while a batch is checked: dropped, it would never hear of a wrong stream.
+                if verdict.checking.load(Ordering::Acquire) > 0 {
+                    continue;
+                }
                 ready.store(false, Ordering::Release);
                 if let Some(mut idle) = deflater.take() {
                     verdict.tell(&mut *idle);
@@ -363,6 +379,7 @@ fn make(
         verdict.tell(&mut **deflater);
         let inputs: Vec<&[u8]> = job.raws.iter().map(|(_, raw)| &raw[..]).collect();
         let streams = deflater.deflate(&inputs);
+        verdict.checking.fetch_add(1, Ordering::Relaxed);
         if to.send(Made { job, streams }).is_err() {
             return;
         }
@@ -399,10 +416,14 @@ fn check(made: mpsc::Receiver<Made>, verdict: &Verdict, spare: &Spare) {
             log::error!("Horizon: a chunk compressed on the GPU does not inflate to itself");
             verdict.wrong.store(true, Ordering::Release);
         }
-        if verdict.wrong.load(Ordering::Acquire) {
+        let wrong = verdict.wrong.load(Ordering::Acquire);
+        if !wrong {
+            (verdict.right).fetch_add(expected as u64, Ordering::Release);
+        }
+        verdict.checking.fetch_sub(1, Ordering::Release);
+        if wrong {
             continue;
         }
-        (verdict.right).fetch_add(expected as u64, Ordering::Release);
         let results = raws.iter().zip(streams);
         let results = results.filter_map(|((sequence, _), z)| Some((*sequence, z?)));
         let _ = job.out.set(results.collect());
@@ -728,5 +749,61 @@ mod tests {
             // Closed midway, it stays off with the switch still on.
             save_until(&mut save, |save| save.most_chunk_writes() == 512);
         }
+    }
+
+    /// Records whether it was told of a wrong stream, and makes nothing else.
+    struct Garbage(Arc<AtomicBool>);
+
+    impl BatchDeflater for Garbage {
+        fn deflate(&mut self, streams: &[&[u8]]) -> Vec<Option<Vec<u8>>> {
+            streams.iter().map(|_| Some(vec![0; 8])).collect()
+        }
+        fn checked(&mut self, _: u64, wrong: bool) {
+            self.0.fetch_or(wrong, Ordering::Release);
+        }
+        fn closed(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_check_that_outlasts_the_idle_time_still_reaches_the_deflater() {
+        let told = Arc::new(AtomicBool::new(false));
+        let heard = told.clone();
+        let open: Open = Arc::new(move || Ok(Box::new(Garbage(heard.clone()))));
+        let (jobs, take) = mpsc::sync_channel(1);
+        let (made, checks) = mpsc::sync_channel(1);
+        let (verdict, spare) = (Verdict::default(), Spare::default());
+        let ready = AtomicBool::new(false);
+        let idle = Duration::from_millis(20);
+        std::thread::scope(|scope| {
+            let (verdict, spare) = (&verdict, &spare);
+            let (open, ready) = (&open, &ready);
+            scope.spawn(move || {
+                let mut deflater = None;
+                make(
+                    open,
+                    &take,
+                    ready,
+                    spare,
+                    &mut deflater,
+                    verdict,
+                    made,
+                    idle,
+                );
+            });
+            let mut job = Job::new();
+            job.raws = vec![(0, vec![1; 100])];
+            jobs.send(job).unwrap();
+            // Many idle times go by before the check gets to the batch.
+            std::thread::sleep(idle * 20);
+            scope.spawn(move || check(checks, verdict, spare));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !told.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(idle);
+            }
+            drop(jobs);
+        });
+        assert!(told.load(Ordering::Acquire));
     }
 }
