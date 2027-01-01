@@ -259,7 +259,7 @@ impl Game<'_> {
                 let deadline = waiting.loading_deadline.unwrap_or(now + LOADING_WAIT);
                 waiting.loading_deadline = loading.then_some(deadline);
             }
-            if chat.loading_deadline.is_some_and(|deadline| now >= deadline) {
+            if chat.loading_deadline.is_some_and(|at| now >= at) {
                 let why = "the level loading screen did not close; nothing was sent";
                 self.abandon_chat(chat, &json!({ "error": why }));
                 self.advance_chat();
