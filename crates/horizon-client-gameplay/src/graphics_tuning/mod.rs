@@ -69,17 +69,32 @@ struct Run {
 
 /// A setting's value as `options-set` takes it.
 pub fn value_of(settings: &Settings, key: &str) -> Option<String> {
-    if horizon_client::options_file::keys().contains(&key) {
-        let value = settings.to_file().describe(key)?["value"].take();
-        return Some(match value {
-            serde_json::Value::String(text) => text,
-            other => other.to_string(),
-        });
-    }
-    settings.horizon.serialize().lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        (name == key).then(|| value.to_owned())
-    })
+    values_of(settings, [key]).pop().flatten()
+}
+
+/// [`value_of`] for each of `keys`, serialising the settings once for all of them.
+fn values_of<'a>(
+    settings: &Settings,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Vec<Option<String>> {
+    let (mut file, mut graphics) = (None, None);
+    keys.into_iter()
+        .map(|key| {
+            if horizon_client::options_file::keys().contains(&key) {
+                let file = file.get_or_insert_with(|| settings.to_file());
+                let value = file.describe(key)?["value"].take();
+                return Some(match value {
+                    serde_json::Value::String(text) => text,
+                    other => other.to_string(),
+                });
+            }
+            let graphics: &String = graphics.get_or_insert_with(|| settings.horizon.serialize());
+            graphics.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                (name == key).then(|| value.to_owned())
+            })
+        })
+        .collect()
 }
 
 /// The candidates that would draw less than the player's settings do.
@@ -520,11 +535,8 @@ impl Tuning {
     }
 
     fn read_current(&self, settings: &Settings) -> Vec<Option<String>> {
-        self.results
-            .iter()
-            .flat_map(|r| &r.suggestions)
-            .map(|s| value_of(settings, &s.change.key))
-            .collect()
+        let suggestions = self.results.iter().flat_map(|r| &r.suggestions);
+        values_of(settings, suggestions.map(|s| s.change.key.as_str()))
     }
 
     pub fn refresh(&mut self) {
@@ -640,7 +652,7 @@ pub fn view(settings: &Settings, in_world: bool) -> Option<Arc<BenchmarkView>> {
         tuning.refresh();
     }
     tuning.shown = Arc::clone(&tuning.view);
-    if in_world {
+    if in_world && !tuning.busy() {
         tuning.shown = Arc::new(BenchmarkView {
             status: "Leave the world to run the benchmark",
             progress: None,

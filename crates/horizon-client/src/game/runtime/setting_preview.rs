@@ -31,6 +31,8 @@ pub(in crate::game) struct Preview {
     /// The view, while it is away for another picture.
     view: Option<Compare>,
     hide_gui: bool,
+    /// The player's hurt animation last frame: it rises when they are hit.
+    hurt: i32,
 }
 
 struct Shot {
@@ -86,7 +88,7 @@ impl super::Game<'_> {
             return;
         }
         if !item.pictured() {
-            return self.preview_note("No picture difference");
+            return self.preview_note("Pictures can't compare this setting");
         }
         if self.title.is_some() {
             return self.preview_note("Open a world to compare settings");
@@ -113,6 +115,7 @@ impl super::Game<'_> {
             before: None,
             view: None,
             hide_gui: self.ui.hide_gui,
+            hurt: self.hurt_time(),
         }));
         self.take_preview(true);
     }
@@ -230,8 +233,23 @@ impl super::Game<'_> {
         }
     }
 
+    fn hurt_time(&self) -> i32 {
+        self.player
+            .as_ref()
+            .map_or(0, |p| p.health.hurt_animation_time)
+    }
+
     /// Called every frame.
     pub(in crate::game) fn tick_preview(&mut self) {
+        let now = self.hurt_time();
+        // The menu is away while a picture is taken, so a hit ends it.
+        if let Some(preview) = &mut self.ui.preview
+            && std::mem::replace(&mut preview.hurt, now) < now
+            && preview.shot.is_some()
+        {
+            self.abandon_preview(None);
+            return self.preview_note("Stopped: you took damage");
+        }
         let Some(preview) = &self.ui.preview else {
             return;
         };

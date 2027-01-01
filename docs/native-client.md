@@ -49,7 +49,8 @@ lighting, decorations and mobs, improved transparency, clouds, particles, entity
 mipmaps, biome blend, entity distance, weather radius and leaves. Every change tried is listed
 under **Changes** with its gain or loss and a switch; a difference no bigger than the
 machine's own noise reads "no change". Middle click one to see the scene without and with
-it, taken at up to twice the window's size, in clear weather except for weather radius:
+it, taken at up to twice the window's size (mipmaps at the window's own), in clear weather
+except for weather radius:
 drag across the picture or use the slider, and scroll to zoom in. Every gain is measured on its own, so several
 together may gain less than their sum; run the benchmark again to see where you are.
 
@@ -59,8 +60,8 @@ use, and offers a switch for a faster one.
 
 The first run generates the benchmark world out to your render distance ("Preparing the
 world") and keeps it under `graphics-benchmark/` in the game folder. A longer render
-distance or a new game build generates it again. To stop a run, press **Stop** or Esc; for
-the API test, also **Stop benchmark** on the page. Results are local to the instance, GPU,
+distance or a new game build generates it again. To stop a run, press **Stop**, Esc or a
+controller's B; for the API test, also **Stop benchmark** on the page. Results are local to the instance, GPU,
 driver and game build.
 
 ## musl Linux: manual installation

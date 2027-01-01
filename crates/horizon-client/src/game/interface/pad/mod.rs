@@ -132,6 +132,8 @@ pub(super) struct Pads {
     /// splitscreen's router, and the tap kept from it.
     seen: gamepad::Seen,
     taps_kept: gamepad::Taps,
+    /// B was held at the last read of a run that only listens for it.
+    stop_held: bool,
     /// With Either selecting: the stick that last leant past its select tilt (0 left, 1 right),
     /// and whether each was past it at the last poll.
     radial_either: Option<usize>,
@@ -513,6 +515,24 @@ impl Game<'_> {
         self.poll_pads_once(event_loop);
     }
 
+    /// B stops a graphics benchmark or a picture being taken, which read nothing else of the
+    /// pad. On release, so the held button doesn't go on to leave the screen under it.
+    fn pad_stops_run(&mut self) {
+        let stoppable = horizon_client::benchmark::step().is_some() || self.preview_capturing();
+        if !stoppable || self.options.agent_session.is_some() || !self.settings.controller.enabled {
+            self.pad.stop_held = false;
+            return;
+        }
+        let held = self.pad.read_with_platform().held(Button::East);
+        if std::mem::replace(&mut self.pad.stop_held, held) && !held {
+            if self.preview_capturing() {
+                self.abandon_preview(None);
+            } else {
+                self.stop_benchmark();
+            }
+        }
+    }
+
     fn poll_pads_once(&mut self, event_loop: &dyn EventLoopCtl) {
         self.pad.virtual_input = self.pad.injected != PadState::default();
         // Before anything below lets go of the old pad's buttons as its own releases.
@@ -553,7 +573,10 @@ impl Game<'_> {
             // held again after it.
             // An isolated session never opens a reader. Its injected pad still runs
             // through the normal deadzones, bindings, menu navigation and hooks.
-            _ if self.options.agent_session.is_some() || self.scripted_run() => None,
+            _ if self.options.agent_session.is_some() || self.scripted_run() => {
+                self.pad_stops_run();
+                None
+            }
             // Controllers off and touch in charge: no pad is read.
             _ if !self.settings.controller.enabled => None,
             Some(state) => Some(state),

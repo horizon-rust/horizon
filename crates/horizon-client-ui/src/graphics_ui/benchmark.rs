@@ -108,7 +108,7 @@ pub fn change_name(key: &str, value: &str) -> String {
         "entityShadows" => text("Entity shadows off"),
         "mipmapLevels" => text("Mipmaps off"),
         "biomeBlendRadius" => text("Biome blend off"),
-        "entityDistanceScaling" => text("Entity distance 50%"),
+        "entityDistanceScaling" => lang::tr("Entity distance %s%%", &[&"50"]),
         "weatherRadius" => within("Weather radius %s"),
         "cutoutLeaves" => text("Solid leaves"),
         "graphicsApi" => within("Use %s (restart to apply)"),

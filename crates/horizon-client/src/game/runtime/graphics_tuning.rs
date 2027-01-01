@@ -202,6 +202,16 @@ pub(super) fn tick(game: &mut super::Game) {
     finish(game, session);
 }
 
+/// How far the world a run ends with reaches; 0 throws it away.
+fn kept_radius(taken: world::Taken, generated: bool, stopped: bool) -> u32 {
+    match taken.generate {
+        // Half enlarged: it still reaches as far as it did, 0 when it was new.
+        Some(_) if stopped && !generated => taken.held,
+        Some(radius) => radius,
+        None => taken.held,
+    }
+}
+
 fn finish(game: &mut super::Game, session: Session) {
     horizon_client::benchmark::clear_step();
     game.options.benchmark = None;
@@ -227,13 +237,7 @@ fn finish(game: &mut super::Game, session: Session) {
     };
     let mut tuning = state.lock().unwrap();
     let stopped = session.outcome.as_ref().is_some_and(Result::is_err);
-    let radius = match session.taken.generate {
-        Some(radius) if session.generated => radius,
-        // Half generated: thrown away.
-        Some(_) if stopped => 0,
-        Some(radius) => radius,
-        None => session.taken.held,
-    };
+    let radius = kept_radius(session.taken, session.generated, stopped);
     let saved = tuning.dir.join("saves").join(WORLD);
     if saved.is_dir()
         && let Err(error) = session.world.keep(&saved, radius)
@@ -273,4 +277,19 @@ fn finish(game: &mut super::Game, session: Session) {
     drop(tuning);
     game.open_options_at(true, Page::Graphics);
     game.ui.options.show_benchmark();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_stopped_while_enlarging_the_world_keeps_what_it_had() {
+        let taken = world::Taken {
+            held: 12,
+            generate: Some(32),
+        };
+        assert_eq!(kept_radius(taken, false, true), 12);
+        assert_eq!(kept_radius(taken, true, true), 32);
+    }
 }

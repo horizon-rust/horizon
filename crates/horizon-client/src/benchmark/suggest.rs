@@ -32,6 +32,8 @@ const FIXTURES_MARK: &str = "horizon-benchmark.fixtures";
 const BASELINE_SHOT: &str = "baseline.png";
 /// The same in the rain, for the change that only rain shows.
 const RAIN_SHOT: &str = "rain.png";
+/// The same at the window's own size, for the change a finer picture would smooth away.
+const WINDOW_SHOT: &str = "window.png";
 /// The scene's commands placed in one go.
 const FIXTURE_BATCH: usize = 25;
 /// Each measured flight.
@@ -259,6 +261,7 @@ const PREVIEW_LOD_STALLED: Duration = Duration::from_secs(3);
 /// Whether nothing waits to be loaded or meshed.
 fn idle(status: &serde_json::Value) -> bool {
     status["pending_chunks"] == 0
+        && status["reloading"] != true
         && status["streaming"].as_object().is_none_or(|stages| {
             // Protos outside the view distance wait for neighbours that are never generated.
             stages
@@ -454,11 +457,13 @@ pub(super) fn measure(
         // the vignette eases even in a frozen world. The run's end puts both back.
         control.call("options-set chunkSectionFadeInTime 0")?;
         control.call("options-set vignette false")?;
-        // The rain's pictures first: the others are taken in clear weather.
+        // The rain's pictures first: the others are taken in clear weather, and the ones at
+        // the window's size last.
         let rain = |index: &usize| changes[*index].key == "weatherRadius";
+        let sampled = |index: &usize| changes[*index].key == "mipmapLevels";
         let mut order: Vec<usize> = (0..changes.len()).collect();
-        order.sort_by_key(|index| !rain(index));
-        let mut weather = None;
+        order.sort_by_key(|index| (!rain(index), sampled(index)));
+        let (mut weather, mut referenced) = (None, None);
         for (taken, index) in order.into_iter().enumerate() {
             set_step(lang::tr(
                 "Taking pictures (%s of %s)",
@@ -469,11 +474,22 @@ pub(super) fn measure(
                 continue;
             };
             let raining = rain(&index);
-            let reference = if raining { RAIN_SHOT } else { BASELINE_SHOT };
+            let reference = if raining {
+                RAIN_SHOT
+            } else if sampled(&index) {
+                // The run's end puts the quality back.
+                control.call("options-set screenshotQuality 1")?;
+                WINDOW_SHOT
+            } else {
+                BASELINE_SHOT
+            };
             if weather != Some(raining) {
                 freeze_weather(control, raining)?;
-                control.call(&format!("screenshot {}", dir.join(reference).display()))?;
                 weather = Some(raining);
+            }
+            if referenced != Some(reference) {
+                control.call(&format!("screenshot {}", dir.join(reference).display()))?;
+                referenced = Some(reference);
             }
             let shot = format!("{index}.png");
             // Not [`apply`]: the wait is for the redraw, not a fixed time before a flight.
@@ -485,7 +501,7 @@ pub(super) fn measure(
                 change: change.clone(),
                 gain,
                 screenshot: shot,
-                reference: raining.then(|| reference.to_owned()),
+                reference: (reference != BASELINE_SHOT).then(|| reference.to_owned()),
             });
         }
         control.call("command tick unfreeze")?;

@@ -2425,6 +2425,8 @@ impl Game<'_> {
                 .map(|e| self.shown_name_tags(glam::DVec3::from_array(e))),
         });
         status["lod"] = lod;
+        // A resource reload still to finish: what is drawn is from before it.
+        status["reloading"] = self.pack_reload_busy().into();
         // Why `frames` stands still, if it does (#19436).
         let not_drawn = self.renderer.as_ref().and_then(|r| r.not_drawn());
         status["not_drawn"] = not_drawn.map(|n| n.as_str()).into();

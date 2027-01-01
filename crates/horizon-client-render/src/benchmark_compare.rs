@@ -2,6 +2,11 @@
 //! before on the left, after on the right. The graphics benchmark's suggestions and the settings
 //! screen's middle click both show their pictures here.
 
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver, TryRecvError},
+};
+
 use winit::keyboard::KeyCode;
 
 use crate::{
@@ -21,24 +26,24 @@ const STEP: f32 = 0.05;
 /// A picture and its halvings, so any part of it can be drawn at the screen's size without
 /// shimmering, however much finer than the screen it is.
 pub struct Picture {
-    /// Sizes and RGBA pixels, the whole picture first.
+    /// Sizes and RGB pixels, the whole picture first.
     levels: Vec<([u32; 2], Vec<u8>)>,
 }
 
 impl Picture {
-    pub fn new(size: [u32; 2], rgba: Vec<u8>) -> Self {
-        let mut levels = vec![(size, rgba)];
+    pub fn new(size: [u32; 2], rgb: Vec<u8>) -> Self {
+        let mut levels = vec![(size, rgb)];
         while let Some(([w, h], pixels)) = levels.last()
             && *w >= 2
             && *h >= 2
         {
             let (w, h) = (*w as usize, *h as usize);
-            let mut half = Vec::with_capacity(w / 2 * (h / 2) * 4);
+            let mut half = Vec::with_capacity(w / 2 * (h / 2) * 3);
             for y in 0..h / 2 {
                 for x in 0..w / 2 {
-                    let at = (y * 2 * w + x * 2) * 4;
-                    for i in 0..4 {
-                        let sum = [at, at + 4, at + w * 4, at + w * 4 + 4]
+                    let at = (y * 2 * w + x * 2) * 3;
+                    for i in 0..3 {
+                        let sum = [at, at + 3, at + w * 3, at + w * 3 + 3]
                             .iter()
                             .map(|&p| u16::from(pixels[p + i]))
                             .sum::<u16>();
@@ -56,7 +61,7 @@ impl Picture {
     }
 
     /// The part from `origin`, in fractions of the picture, `1 / zoom` of it across and down,
-    /// as `out` pixels.
+    /// as `out` RGBA pixels.
     fn part(&self, origin: [f32; 2], zoom: f32, out: [u32; 2]) -> Vec<u8> {
         // The coarsest level that still has a pixel for each one drawn.
         let ([w, h], pixels) = self
@@ -84,12 +89,13 @@ impl Picture {
         let mut part = Vec::with_capacity(out[0] as usize * out[1] as usize * 4);
         for (top, bottom, down) in taps(out[1], h, origin[1]) {
             for &(left, right, across) in &columns {
-                for i in 0..4 {
-                    let at = |x: usize, y: usize| f32::from(pixels[(y * w + x) * 4 + i]);
+                for i in 0..3 {
+                    let at = |x: usize, y: usize| f32::from(pixels[(y * w + x) * 3 + i]);
                     let upper = at(left, top) + (at(right, top) - at(left, top)) * across;
                     let lower = at(left, bottom) + (at(right, bottom) - at(left, bottom)) * across;
                     part.push((upper + (lower - upper) * down + 0.5) as u8);
                 }
+                part.push(255);
             }
         }
         part
@@ -123,9 +129,11 @@ pub struct Compare {
     pub textures: [u32; 2],
     /// The textures' size in pixels.
     pub size: [u32; 2],
-    pictures: [Picture; 2],
-    /// The zoom and origin the textures were last filled for.
+    pictures: [Arc<Picture>; 2],
+    /// The zoom and origin the textures were last filled for, or are being.
     filled: Option<(f32, [f32; 2])>,
+    /// The parts being resampled for a zoom.
+    filling: Option<Receiver<[Vec<u8>; 2]>>,
     pub title: String,
     /// What each side is called: "Before" and "After", or each with the setting's value.
     pub names: [String; 2],
@@ -155,8 +163,9 @@ impl Compare {
         Self {
             textures,
             size,
-            pictures,
+            pictures: pictures.map(Arc::new),
             filled: None,
+            filling: None,
             title,
             names: [lang::get("Before"), lang::get("After")],
             control: None,
@@ -170,16 +179,40 @@ impl Compare {
 
     /// Puts another picture on the right, keeping the zoom and the line where they are.
     pub fn set_after(&mut self, picture: Picture, name: String) {
-        self.pictures[1] = picture;
+        self.pictures[1] = Arc::new(picture);
         self.names[1] = name;
         self.filled = None;
+        self.filling = None;
     }
 
-    /// The textures' new pixels, when the shown part has changed.
+    /// The textures' new pixels, when they are ready. The first fill of a picture is made at
+    /// once; a zoom's is resampled on a thread, as it takes longer than a frame.
     pub fn refill(&mut self) -> Option<[Vec<u8>; 2]> {
+        if let Some(filling) = &self.filling {
+            match filling.try_recv() {
+                Err(TryRecvError::Empty) => return None,
+                done => {
+                    self.filling = None;
+                    if let Ok(parts) = done {
+                        return Some(parts);
+                    }
+                }
+            }
+        }
         let now = (self.zoom, self.origin);
-        (self.filled.replace(now) != Some(now))
-            .then(|| [0, 1].map(|i| self.pictures[i].part(self.origin, self.zoom, self.size)))
+        let filled = self.filled.replace(now);
+        if filled == Some(now) {
+            return None;
+        }
+        let (pictures, size) = (self.pictures.clone(), self.size);
+        let parts = move || pictures.map(|picture| picture.part(now.1, now.0, size));
+        if filled.is_none() {
+            return Some(parts());
+        }
+        let (done, filling) = mpsc::channel();
+        std::thread::spawn(move || done.send(parts()));
+        self.filling = Some(filling);
+        None
     }
 
     fn layout(&self, (w, h): (f32, f32)) -> Layout {
@@ -391,26 +424,43 @@ mod tests {
     use super::*;
 
     fn compare() -> Compare {
-        let picture = || Picture::new([16, 9], vec![0; 16 * 9 * 4]);
+        let picture = || Picture::new([16, 9], vec![0; 16 * 9 * 3]);
         Compare::new([picture(), picture()], [1, 2], [16, 9], String::new())
     }
 
     #[test]
     fn a_zoomed_part_shows_the_fine_pixels_and_the_whole_their_mean() {
         // Four by four: columns alternate black and white.
-        let pixels = (0..16).flat_map(|i| [if i % 2 == 0 { 0 } else { 255 }; 4]);
+        let pixels = (0..16).flat_map(|i| [if i % 2 == 0 { 0 } else { 255 }; 3]);
         let picture = Picture::new([4, 4], pixels.collect());
-        assert_eq!(picture.part([0.0; 2], 1.0, [2, 2]), [128; 16]);
+        assert_eq!(
+            picture.part([0.0; 2], 1.0, [2, 2]),
+            [128, 128, 128, 255].repeat(4)
+        );
         let part = picture.part([0.0; 2], 2.0, [2, 2]);
-        assert_eq!((&part[..4], &part[4..8]), (&[0; 4][..], &[255; 4][..]));
+        assert_eq!((&part[..3], &part[4..7]), (&[0; 3][..], &[255; 3][..]));
     }
 
     #[test]
     fn zoomed_past_its_pixels_a_picture_shows_them_unmixed() {
-        let pixels = [[0; 4], [255; 4], [0; 4], [255; 4]].concat();
+        let pixels = [[0; 3], [255; 3], [0; 3], [255; 3]].concat();
         let picture = Picture::new([2, 2], pixels);
         let part = picture.part([0.0; 2], 2.0, [4, 4]);
         assert!(part.iter().all(|&v| v == 0 || v == 255));
+    }
+
+    #[test]
+    fn a_zoom_is_resampled_off_the_calling_thread_and_arrives_later() {
+        let mut compare = compare();
+        assert!(compare.refill().is_some());
+        compare.zoom_at([0.5; 2], 2.0);
+        assert!(compare.refill().is_none());
+        let parts = (0..1000).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            compare.refill()
+        });
+        assert_eq!(parts.map(|[before, _]| before.len()), Some(16 * 9 * 4));
+        assert!(compare.refill().is_none());
     }
 
     #[test]

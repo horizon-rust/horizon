@@ -15,7 +15,7 @@ use mod_api::{DynamicTextureAddress, DynamicTextureFilter, DynamicTextureSampler
 use serde_json::{Value, json};
 use winit::{event::MouseButton, keyboard::KeyCode, window::Fullscreen};
 
-/// A screenshot's size and RGBA pixels.
+/// A screenshot's size and RGB pixels.
 fn read_picture(path: &std::path::Path) -> Result<([u32; 2], Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -27,22 +27,26 @@ fn read_picture(path: &std::path::Path) -> Result<([u32; 2], Vec<u8>)> {
         return Err("not a colour picture".into());
     }
     data.truncate(info.buffer_size());
-    let rgba = if channels == 4 {
-        data
-    } else {
-        data.chunks_exact(channels)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect()
-    };
-    Ok(([info.width, info.height], rgba))
+    // Alpha goes, in place: a deep picture is large.
+    if channels == 4 {
+        let pixels = data.len() / 4;
+        for i in 0..pixels {
+            data.copy_within(i * 4..i * 4 + 3, i * 3);
+        }
+        data.truncate(pixels * 3);
+        data.shrink_to_fit();
+    }
+    Ok(([info.width, info.height], data))
 }
 
 pub(in crate::game) fn load_picture(
     path: &std::path::Path,
 ) -> Result<horizon_client::benchmark_compare::Picture> {
-    read_picture(path)
-        .map(|(size, rgba)| horizon_client::benchmark_compare::Picture::new(size, rgba))
+    read_picture(path).map(|(size, rgb)| horizon_client::benchmark_compare::Picture::new(size, rgb))
 }
+
+/// The comparison's two textures, before and after.
+const COMPARE_TEXTURES: [&str; 2] = ["horizon:compare_before", "horizon:compare_after"];
 
 /// `CommonLinks.ACCESSIBILITY_HELP`, the Accessibility page's footer link.
 pub(super) const ACCESSIBILITY_HELP_LINK: &str = "https://aka.ms/MinecraftJavaAccessibility";
@@ -326,10 +330,7 @@ impl Game<'_> {
         ];
         let blank = vec![0; size[0] as usize * size[1] as usize * 4];
         let mut textures = [0; 2];
-        for (side, name) in ["horizon:compare_before", "horizon:compare_after"]
-            .into_iter()
-            .enumerate()
-        {
+        for (side, name) in COMPARE_TEXTURES.into_iter().enumerate() {
             let id = Identifier::parse(name).map_err(|_| "bad texture id")?;
             let owner = Some("horizon");
             if self.dynamic_textures.lookup(&id.to_string()).is_some() {
@@ -361,16 +362,23 @@ impl Game<'_> {
     /// Redraws the comparison's textures after a zoom.
     pub(in crate::game) fn refill_benchmark_compare(&mut self) -> Result<()> {
         let Some(compare) = &mut self.ui.options.compare else {
+            // Window sized: not kept once the view is gone. A preview holds on to its view
+            // while it takes another picture.
+            if self.ui.preview.is_none() {
+                for name in COMPARE_TEXTURES {
+                    if self.dynamic_textures.lookup(name).is_some() {
+                        let id = Identifier::parse(name).map_err(|_| "bad texture id")?;
+                        self.dynamic_textures.free(Some("horizon"), &id)?;
+                    }
+                }
+            }
             return Ok(());
         };
         let Some(parts) = compare.refill() else {
             return Ok(());
         };
         let size = compare.size;
-        for (name, part) in ["horizon:compare_before", "horizon:compare_after"]
-            .into_iter()
-            .zip(&parts)
-        {
+        for (name, part) in COMPARE_TEXTURES.into_iter().zip(&parts) {
             let id = Identifier::parse(name).map_err(|_| "bad texture id")?;
             self.dynamic_textures
                 .update(Some("horizon"), &id, size, part)?;
@@ -750,7 +758,10 @@ impl Game<'_> {
                 Event::ComparePicked => self.picture_slid_preview(),
                 Event::GraphicsBenchmark(action) => {
                     // The title remains interactive after resource loading hands it off to Game.
-                    if self.title.is_some() {
+                    // In a world no run can start, but its results can be switched on or stopped.
+                    if self.title.is_some()
+                        || matches!(action, BenchmarkAction::Toggle(_) | BenchmarkAction::Stop)
+                    {
                         self.graphics_benchmark(action)?;
                     }
                 }
