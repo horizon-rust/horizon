@@ -1,4 +1,5 @@
 """Design decisions from GitHub event data. No live GitHub or reviewer calls."""
+import base64
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -136,6 +137,24 @@ class DetectionTests(unittest.TestCase):
         change = file("crates/horizon-official/src/lib.rs", "-#[cfg(test)]\n mod sample {\n"
                       "     fn init() { register_builtin_mod(map::BUILTIN); }\n }")
         self.assertIn("new bundled provider", gate.reasons({}, [change]))
+
+    def test_partial_hunk_in_test_module_uses_the_matching_blob(self):
+        registration = "        register_builtin_mod(map::BUILTIN);"
+        head = ["#[cfg(test)]", "mod tests {", "    fn check() {", registration, "    }", "}", ""]
+        change = dict(file("crates/horizon-official/src/lib.rs", "@@ -3,2 +3,3 @@\n     fn check() {\n+"
+                           + registration + "\n     }"), sha="1" * 40, additions=1)
+        api = gate.Github("example/repo")
+        pr = dict(PR, title="bug: change a test", body="")
+        api.comments = lambda n: []
+        api.pages = lambda path: [change]
+        api.get = lambda path: pr if path == "pulls/18" else {
+            "encoding": "base64", "content": base64.b64encode("\n".join(head).encode()).decode()}
+        self.assertFalse(api.evaluate(18)[0].blocked)
+        head[0] = "// Production"
+        self.assertTrue(api.evaluate(18)[0].blocked)
+        head[0] = "#[cfg(test)]"
+        head[3] = "        unrelated();"
+        self.assertTrue(api.evaluate(18)[0].blocked)
 
     def test_ordinary_fixes_parity_tests_docs_and_moves_pass(self):
         for files in [
