@@ -360,13 +360,25 @@ fn a_client_reports_the_piston_replay_before_the_matching_update() {
                 expected.push(("minecraft:torch", "minecraft:air", false));
             }
             expected.push(("minecraft:air", "minecraft:moving_piston", false));
-            game.handle_packet(C::BlockEvent(play::BlockEvent {
-                pos: [2, 64, z],
-                b0: 0,
-                b1: Direction::East as u8,
-                block,
-            }))
-            .unwrap();
+            let extend = || {
+                C::BlockEvent(play::BlockEvent {
+                    pos: [2, 64, z],
+                    b0: 0,
+                    b1: Direction::East as u8,
+                    block,
+                })
+            };
+            if z == 9 {
+                let center = |x| C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z: 0 });
+                game.handle_packet(center(100)).unwrap();
+                game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [0, 0] }))
+                    .unwrap();
+                game.handle_packet(extend()).unwrap();
+                game.handle_packet(center(0)).unwrap();
+                assert!(changes().is_empty(), "a piston outside the view moved");
+                assert_eq!(game.world.block(2, 64, z), piston);
+            }
+            game.handle_packet(extend()).unwrap();
             let id = |state: BlockState| mod_api::__private::block_key_id(state.block()).unwrap();
             let heard: Vec<_> = changes()
                 .into_iter()

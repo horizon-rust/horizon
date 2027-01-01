@@ -4606,6 +4606,25 @@ fn client_chunk_storage_parity_fixture() {
             (game.world.block(320, 64, 0).0, game.pending_uploads.len()),
             (1, 0)
         );
+
+        // ClientChunkCache.getChunk exposes that floor only inside the window.
+        use horizon_client::collisions::{SceneCollisions, no_collision_empty};
+        use horizon_core::geometry::Aabb;
+        let bounds = Aabb::new(Vec3::new(320.1, 64.1, 0.1), Vec3::new(320.9, 64.9, 0.9));
+        for (x, empty) in [(40, true), (20, false)] {
+            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+                x,
+                z: 0,
+            }))
+            .unwrap();
+            let mut scene = SceneCollisions {
+                world: &game.world,
+                binding: game.collision,
+                subject: None,
+            };
+            assert_eq!(no_collision_empty(&mut scene, bounds), empty);
+            assert_eq!(scene.cells_without_collision(bounds), empty);
+        }
     });
 
     if let Ok(dir) = std::env::var("HORIZON_CHUNK_STORAGE_FIXTURE") {
