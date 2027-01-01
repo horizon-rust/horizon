@@ -74,18 +74,69 @@ pub fn player_for(
         return (Some(*conn), true);
     }
     let targeting = fighting || hurt;
+    // An ordinary piglin skips an `ANGRY_AT` player who is not attackable.
+    // Piglin brutes use the same 26.4.1 fallback: if the angry player cannot
+    // be attacked, they fall back to a visible attackable player.
+    let piglin_angry = matches!(m.species(), Species::Piglin | Species::PiglinBrute)
+        && m.extra.anger > 0
+        && m.extra.piglin.angry_at == Some(Who::Player);
+    let mut piglin_fallback = false;
+    let angry_attackable = |v: &PlayerView| -> bool {
+        if !v.alive || v.spectator || v.creative || v.hidden {
+            return false;
+        }
+        if m.built_by_player() {
+            return false;
+        }
+        if v.allies.contains(&m.id) {
+            return false;
+        }
+        let visibility = if m.ai.target == Some(Who::Player) {
+            1.0
+        } else {
+            v.visibility_percent(&m.kind.id)
+        };
+        let range = (m.attrs.follow_range * visibility.clamp(0.0, 10.0)).max(2.0);
+        m.distance_sqr(v.position) <= range * range
+    };
+    // A saved player identity survives a guest connection change.  Rebind to
+    // the same UUID when that player becomes attackable again.
+    if targeting
+        && piglin_angry
+        && let Some(Some(uuid)) = m.extra.piglin.guarded_angry_at
+    {
+        if let Some((new_conn, v)) = guests.iter().find(|(_, v)| v.uuid == uuid)
+            && angry_attackable(v)
+        {
+            return (Some(*new_conn), true);
+        }
+        if host.is_some_and(|v| v.uuid == uuid && angry_attackable(v)) {
+            return (None, true);
+        }
+    }
     // Keep an absent guest's slot empty until the goals release it. A new
     // connection can take that slot only for the same UUID. An explicit
     // rebind (e.g. another player hitting the mob) supersedes this memory.
     if targeting && let Some(conn) = bound {
-        if let Some((old, uuid)) = m.ai.guest_identity
+        let resolved = if let Some((old, uuid)) = m.ai.guest_identity
             && old == conn
             && !guests.iter().any(|(id, _)| *id == conn)
             && let Some((new, _)) = guests.iter().find(|(_, v)| v.uuid == uuid)
         {
-            return (Some(*new), true);
+            *new
+        } else {
+            conn
+        };
+        let keep = !piglin_angry
+            || guests
+                .iter()
+                .any(|(id, v)| *id == resolved && angry_attackable(v));
+        if keep {
+            return (Some(resolved), true);
         }
-        return (Some(conn), true);
+        piglin_fallback = piglin_angry;
+    } else if targeting && piglin_angry {
+        piglin_fallback = true;
     }
     // A tame wolf, cat or parrot sees its owner (`TamableAnimal.getOwner`), while they
     // are in play, whoever is nearer. Not while it targets or was just hurt by
@@ -132,7 +183,23 @@ pub fn player_for(
     }
     let aimed = m.ai.target == Some(Who::Player);
     let held = m.ai.player_hold > m.age as i32;
-    choose(m.position, targeting, aimed, held, host, guests, bound)
+    if piglin_fallback {
+        let angry_uuid = m.extra.piglin.guarded_angry_at.flatten();
+        let sensed_uuid = m.extra.piglin.gold_less_player;
+        choose_inner(
+            m.position,
+            targeting,
+            false,
+            false,
+            host,
+            guests,
+            bound,
+            angry_uuid,
+            sensed_uuid,
+        )
+    } else {
+        choose(m.position, targeting, aimed, held, host, guests, bound)
+    }
 }
 
 /// Whether `Who::Player` is in the mob's target or its anger.
@@ -185,7 +252,31 @@ pub fn choose(
     guests: &GuestViews,
     bound: Option<u32>,
 ) -> (Option<u32>, bool) {
+    choose_inner(at, targeting, aimed, held, host, guests, bound, None, None)
+}
+
+fn choose_inner(
+    at: Vec3,
+    targeting: bool,
+    aimed: bool,
+    held: bool,
+    host: Option<&PlayerView>,
+    guests: &GuestViews,
+    bound: Option<u32>,
+    excluded_uuid: Option<[i32; 4]>,
+    preferred_uuid: Option<[i32; 4]>,
+) -> (Option<u32>, bool) {
     let targetable = |v: &PlayerView| v.alive && !v.creative && !v.spectator && !v.hidden;
+    let eligible =
+        |v: &PlayerView| targetable(v) && excluded_uuid.is_none_or(|uuid| v.uuid != uuid);
+    if let Some(uuid) = preferred_uuid {
+        if host.is_some_and(|v| v.uuid == uuid && eligible(v)) {
+            return (None, false);
+        }
+        if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == uuid && eligible(v)) {
+            return (Some(*conn), false);
+        }
+    }
     if aimed {
         match bound {
             Some(conn) if guests.iter().any(|(c, _)| *c == conn) => return (Some(conn), true),
@@ -218,8 +309,8 @@ pub fn choose(
     }
     let d = |v: &PlayerView| at.distance_squared(v.position);
     let nearest = |ok: &dyn Fn(&PlayerView) -> bool| {
-        let mut best = host.filter(|v| ok(v)).map(|v| (None, d(v)));
-        for (conn, v) in guests.iter().filter(|(_, v)| ok(v)) {
+        let mut best = host.filter(|v| eligible(v) && ok(v)).map(|v| (None, d(v)));
+        for (conn, v) in guests.iter().filter(|(_, v)| eligible(v) && ok(v)) {
             if best.is_none_or(|(_, b)| d(v) < b) {
                 best = Some((Some(*conn), d(v)));
             }
