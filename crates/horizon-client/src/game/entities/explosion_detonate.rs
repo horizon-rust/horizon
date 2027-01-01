@@ -386,6 +386,52 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_creeper_detonated_inside_a_tnt_blast_has_its_own_source() {
+        struct Chain(Arc<Mutex<Vec<Option<u32>>>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for Chain {
+            fn explosion_detonate(
+                &self,
+                host: &mut dyn ServerHost,
+                _: &mut ExplosionDetonateEvent<'_>,
+            ) {
+                let source = host.detonating_entity();
+                self.0.lock().unwrap().push(source.map(|e| e.id()));
+                if let Some(tnt) = source.filter(|e| e.id() == 900) {
+                    let creeper = EntityRef::new(tnt.epoch(), 901);
+                    if host.entity_detonate(creeper) {
+                        self.0
+                            .lock()
+                            .unwrap()
+                            .push(host.detonating_entity().map(|e| e.id()));
+                    }
+                }
+            }
+        }
+
+        let sources = Arc::new(Mutex::new(Vec::new()));
+        let chain = mod_api::ModEntry::new("chain", Box::new(Chain(sources.clone())));
+        mod_platform::testing::with_mods(vec![chain].into(), || {
+            with_game(|game| {
+                game.options.dedicated = Some(Vec::new());
+                let (tnt, _) = super::super::tnt::PrimedTnt::new_with_uuid(900, Vec3::ZERO);
+                game.tnts.push(tnt);
+                let kind = game
+                    .res
+                    .mob_types()
+                    .get("minecraft:creeper")
+                    .unwrap()
+                    .clone();
+                game.mobs.push(Mob::new(901, kind, Vec3::ZERO, 0.0));
+                game.explode_primed_tnt(0).unwrap();
+                assert_eq!(game.detonating_entity(), None);
+            });
+        });
+        assert_eq!(*sources.lock().unwrap(), [Some(900), Some(901), Some(900)]);
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn nested_blast_at_the_same_center_keeps_its_own_source() {
         use mod_api::{ExplosionInteraction, ExplosionStartEvent, Flow, ModEntry};
 
