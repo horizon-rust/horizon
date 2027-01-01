@@ -87,6 +87,9 @@ impl Game<'_> {
         in_lava: bool,
     ) {
         let original = horizon_client::entities::move_applies(wanted, moved).then_some(wanted);
+        if r.on_ground {
+            self.body_steps_on_ore(r.position, r.support.supporting_block);
+        }
         let (world, facts) = (&self.world, self.res.facts());
         let (registry, collision) = (&self.pack.assets.registry, self.collision);
         let mut tops = Vec::new();
@@ -298,7 +301,7 @@ impl Game<'_> {
         // getLookAngle reads Mth's float sine table, as the server does; the
         // f64 sin/cos of super::view_vector drift the boost off the server's
         // path and trip the movement check while gliding under a rocket.
-        let look = horizon_world::view_direction::view_vector(self.pitch, self.yaw);
+        let look = self.movement_trig().view_vector(self.pitch, self.yaw);
         let Some(p) = self.player.as_mut() else {
             return;
         };
@@ -488,6 +491,11 @@ impl Game<'_> {
                 r.velocity,
                 false,
             );
+            // One that can go off below may be gone before the entities'
+            // contacts run.
+            if !r.attached && (!matches!(hit, ProjectileHit::None) || r.life >= r.lifetime) {
+                self.leaving_body_contacts(super::block_ticks::BodyContact::of(&r));
+            }
             // hitTargetOrDeflectSelf on an entity: a breeze turns it back
             // (ProjectileDeflection.REVERSE), anything else sets it off.
             // onHitBlock: only a rocket with explosions (hasExplosion) goes

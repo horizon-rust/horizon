@@ -756,25 +756,6 @@ fn bounds(at: Vec3) -> Aabb {
 pub fn arrow_bounds(at: Vec3) -> Aabb {
     bounds(at)
 }
-/// The blocks an arrow that moved from `from` to `to` was inside
-/// (`Entity.checkInsideBlocks`: the sweep of its box, 16 steps at most), for
-/// the blocks that react to it (`entityInside`).
-pub fn blocks_inside(from: Vec3, to: Vec3) -> Vec<BlockPos> {
-    let deflated = bounds(to).deflate(Vec3::new(
-        f64::from(1.0e-5f32),
-        f64::from(1.0e-5f32),
-        f64::from(1.0e-5f32),
-    ));
-    let mut inside = Vec::new();
-    let _ = sweep_intersected_blocks(from, to, deflated, 1_000_000, |p, iteration| {
-        if iteration >= 16 {
-            return false;
-        }
-        inside.push(p);
-        true
-    });
-    inside
-}
 /// `Projectile.lerpRotation`.
 pub fn lerp_rotation(mut old: f32, new: f32) -> f32 {
     while new - old < -180.0 {
@@ -1656,7 +1637,7 @@ impl ArrowScene<'_> {
         );
         for x in (low.x - 1) >> 4..=(high.x + 1) >> 4 {
             for z in (low.z - 1) >> 4..=(high.z + 1) >> 4 {
-                if !self.world.chunks.contains_key(&(x, z)) {
+                if self.world.visible_chunk(x, z).is_none() {
                     return false;
                 }
             }
@@ -1986,7 +1967,7 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_> {
         ))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
-        Ok(self.scene.world.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.scene.world.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>, Error> {
         let layout = self.scene.world.layout();
