@@ -118,7 +118,8 @@ code. The author's account cannot grant its own approval, even with a separate a
 3. The plan is approved once: pushes to the PR keep that approval, and the normal reviewer also checks that the
    PR stays within the plan. Changing the issue's title or text cancels it.
    A PR that may change what published mods rely on also needs the **PR's** approval command after each push.
-   The bot decides that from the diff. It also asks when GitHub doesn't show the whole diff.
+   The bot decides that from the diff, and asks when it can't read all of it. If only the SDK comparison in
+   `verify` finds the addition, the failed check shows the command.
    For SDK changes, check the [published mod comparison](../nightly-mod-check.md#before-merge) for
    affected packages, their dependents and gaps in coverage.
    The same independent reviewer can do both checks. After an issue decision, comment `/design check` on
