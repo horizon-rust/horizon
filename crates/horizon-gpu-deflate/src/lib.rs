@@ -174,10 +174,31 @@ pub fn inflates_to(input: &[u8], stream: &[u8]) -> bool {
     SCRATCH.with_borrow_mut(|(decoder, read)| matches_input(input, stream, decoder, read))
 }
 
-pub struct Deflater {
-    kit: Kit,
+/// Whether a [`Deflater`] has stopped, and why it matters to the driver's folder.
+#[derive(Default)]
+struct State {
     /// After a GPU error or a wrong result, the CPU does everything.
     closed: bool,
+    /// A stream was not its input.
+    wrong: bool,
+}
+impl State {
+    /// What the checks so far say of the program, if anything: true that it is proven, false that it is
+    /// refused. A wrong stream counts also after a GPU error has stopped the rest.
+    fn checked(&mut self, proven: bool, right: u64, wrong: bool) -> Option<bool> {
+        if wrong {
+            let first = !self.wrong;
+            (self.closed, self.wrong) = (true, true);
+            first.then_some(false)
+        } else {
+            (!self.closed && !proven && right >= PROOF).then_some(true)
+        }
+    }
+}
+
+pub struct Deflater {
+    kit: Kit,
+    state: State,
     totals: Totals,
 }
 
@@ -191,7 +212,7 @@ impl Deflater {
     pub fn open(gpu: &Arc<Gpu>) -> Result<Self, Error> {
         Ok(Self {
             kit: Kit::open(gpu, program()?)?,
-            closed: false,
+            state: State::default(),
             totals: Totals::default(),
         })
     }
@@ -203,7 +224,7 @@ impl Deflater {
         let mut out = vec![None; streams.len()];
         let fits = |s: &[u8]| !s.is_empty() && s.len() <= Self::LARGEST;
         let mut at = 0;
-        while at < streams.len() && !self.closed {
+        while at < streams.len() && !self.state.closed {
             let (mut round, mut bytes) = (Vec::new(), 0);
             while at < streams.len() && round.len() < Self::BATCH {
                 if fits(streams[at]) {
@@ -228,7 +249,7 @@ impl Deflater {
                 }
                 Err(why) => {
                     log::warn!("Horizon: no more compression on the GPU: {why}");
-                    self.closed = true;
+                    self.state.closed = true;
                 }
             }
         }
@@ -237,17 +258,16 @@ impl Deflater {
 
     /// Whether it makes no more streams, after a GPU error or a wrong result.
     pub fn closed(&self) -> bool {
-        self.closed
+        self.state.closed
     }
 
     /// How the checks of this deflater's streams went: `right` were their input, and `wrong` says that one
     /// was not, after which it makes no more.
     pub fn checked(&mut self, right: u64, wrong: bool) {
-        if wrong && !self.closed {
-            self.kit.refuse();
-            self.closed = true;
-        } else if !self.closed && !self.kit.proven() && right >= PROOF {
-            self.kit.prove();
+        match self.state.checked(self.kit.proven(), right, wrong) {
+            Some(true) => self.kit.prove(),
+            Some(false) => self.kit.refuse(),
+            None => {}
         }
     }
 
@@ -444,7 +464,25 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::inflates_to;
+    use super::{State, inflates_to};
+
+    #[test]
+    fn a_wrong_stream_refuses_once_also_after_a_gpu_error() {
+        // A later batch's GPU error stopped it before this batch's check came back.
+        let mut state = State {
+            closed: true,
+            wrong: false,
+        };
+        assert_eq!(state.checked(false, 512, false), None);
+        assert_eq!(state.checked(false, 512, true), Some(false));
+        assert_eq!(state.checked(false, 512, true), None);
+        let mut state = State::default();
+        assert_eq!(state.checked(false, 511, false), None);
+        assert_eq!(state.checked(false, 512, false), Some(true));
+        assert_eq!(state.checked(true, 600, true), Some(false));
+        assert!(state.closed);
+        assert_eq!(state.checked(false, 600, false), None);
+    }
 
     #[test]
     fn only_a_complete_zlib_stream_of_the_saved_bytes_is_accepted() {
