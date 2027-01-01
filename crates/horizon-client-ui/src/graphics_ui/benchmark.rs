@@ -1,4 +1,4 @@
-use super::{Group, Item, Page, Row, Sheet, Value, lang};
+use super::{Group, H, Item, Page, Row, Sheet, Value, lang};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,13 +19,13 @@ pub enum BenchmarkAction {
     TestApis,
     /// Switches a suggestion on, or back to what it was.
     Toggle(usize),
-    /// Shows a suggestion's before and after pictures.
-    Compare(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BenchmarkRow {
     Action(BenchmarkAction),
+    /// The way to the Resource Packs screen, among the settings to check.
+    ResourcePacks,
     Status,
     /// A line of the measurement.
     Summary(usize),
@@ -80,8 +80,8 @@ pub struct BenchmarkSuggestion {
     /// The setting's key and the suggested value, as `options-set` takes them.
     pub key: String,
     pub value: String,
-    /// Percent more frames a second, measured on its own.
-    pub gain: u32,
+    /// Percent more frames a second, measured on its own; negative when slower.
+    pub gain: i32,
     /// The setting has the suggested value now.
     pub on: bool,
     /// The scene without and with it.
@@ -99,9 +99,10 @@ pub fn change_name(key: &str, value: &str) -> String {
     let within = |name: &str| lang::tr(name, &[&value]);
     match key {
         "simpleDistantChunks" => within("Simple distant chunks past %s chunks"),
+        "simpleDistantLighting" => within("Simple distant lighting past %s chunks"),
         "simpleDistantDecorations" => within("Simple distant decorations past %s blocks"),
         "simpleDistantMobs" => within("Simple distant mobs past %s blocks"),
-        "opaqueIce" => text("Opaque ice"),
+        "improvedTransparency" => text("Improved transparency off"),
         "renderClouds" => text("Clouds off"),
         "particles" => text("Minimal particles"),
         "entityShadows" => text("Entity shadows off"),
@@ -160,6 +161,22 @@ fn button(action: BenchmarkAction, name: &str, agent_id: &'static str) -> Row<It
     row
 }
 
+/// The settings to check, with Resource Packs above Shader Packs.
+fn with_resource_packs(mut rows: Vec<Row<Item>>) -> Vec<Row<Item>> {
+    let at = rows
+        .iter()
+        .position(|r| r.id == Item::Horizon(H::ShaderPacks))
+        .unwrap_or(rows.len());
+    let mut packs = Row::new(
+        Item::Benchmark(BenchmarkRow::ResourcePacks),
+        lang::get("options.resourcepack"),
+        Value::Press,
+    );
+    packs.agent_id = Some("graphics-benchmark-resource-packs");
+    rows.insert(at, packs);
+    rows
+}
+
 /// The sheet; with `setup`, the player's settings as rows, to check before starting.
 pub(super) fn sheet(view: &Arc<BenchmarkView>, setup: Option<Vec<Row<Item>>>) -> Sheet<Page, Item> {
     let item = |row| Item::Benchmark(row);
@@ -184,7 +201,7 @@ pub(super) fn sheet(view: &Arc<BenchmarkView>, setup: Option<Vec<Row<Item>>>) ->
         return page(vec![
             Group {
                 name: "Set these how you want to play",
-                rows,
+                rows: with_resource_packs(rows),
             },
             Group {
                 name: "Then start",
@@ -299,35 +316,34 @@ pub(super) fn sheet(view: &Arc<BenchmarkView>, setup: Option<Vec<Row<Item>>>) ->
             rows: rows.collect(),
         });
     }
-    let mut rows = Vec::new();
-    for (i, suggestion) in view.suggestions.iter().enumerate() {
-        let name = lang::tr(
-            "%s: +%s%% FPS",
-            &[&suggestion_name(suggestion), &suggestion.gain.to_string()],
-        );
-        let toggle = Row::new(
+    let rows = view.suggestions.iter().enumerate().map(|(i, suggestion)| {
+        let figure = match suggestion.gain {
+            1.. => lang::tr("%s%% FPS", &[&format!("+{}", suggestion.gain)]),
+            0 => lang::get("no change"),
+            _ => lang::tr("%s%% FPS", &[&suggestion.gain.to_string()]),
+        };
+        let name = format!("{}: {figure}", suggestion_name(suggestion));
+        let mut about =
+            lang::get("Measured on its own: several together may gain less than their sum.");
+        if suggestion.pictures.is_some() {
+            about = format!("{} {about}", lang::get("Middle click to compare pictures."));
+        }
+        let row = Row::new(
             item(BenchmarkRow::Action(BenchmarkAction::Toggle(i))),
             name,
             Value::Switch(suggestion.on),
         )
-        .about(lang::get(
-            "Measured on its own: several together may gain less than their sum.",
-        ));
-        rows.push(toggle);
-        if suggestion.pictures.is_some() {
-            rows.push(
-                Row::new(
-                    item(BenchmarkRow::Action(BenchmarkAction::Compare(i))),
-                    lang::tr("Compare pictures: %s", &[&suggestion_name(suggestion)]),
-                    Value::Press,
-                )
-                .about(lang::get("Drag across the picture to see what changes.")),
-            );
+        .about(about);
+        match suggestion.gain {
+            1.. => row.highlight(figure, crate::text::GREEN),
+            0 => row,
+            _ => row.highlight(figure, crate::text::RED),
         }
-    }
+    });
+    let rows: Vec<_> = rows.collect();
     if !rows.is_empty() {
         groups.push(Group {
-            name: "Changes that would help",
+            name: "Changes",
             rows,
         });
     }
@@ -386,36 +402,37 @@ mod tests {
     }
 
     #[test]
-    fn a_suggestion_is_a_switch_with_its_gain_and_a_comparison_only_with_pictures() {
-        let suggestion = |key: &str, pictures| BenchmarkSuggestion {
-            key: key.into(),
+    fn every_change_is_a_switch_with_its_gain_or_loss_in_colour() {
+        let suggestion = |gain| BenchmarkSuggestion {
+            key: "simpleDistantChunks".into(),
             value: "8".into(),
-            gain: 20,
+            gain,
             on: true,
-            pictures,
+            pictures: Some(Default::default()),
         };
         let view = Arc::new(BenchmarkView {
-            suggestions: vec![
-                suggestion("simpleDistantChunks", Some(Default::default())),
-                suggestion("graphicsApi", None),
-            ],
+            suggestions: vec![suggestion(20), suggestion(0), suggestion(-12)],
             ..BenchmarkView::default()
         });
         let sheet = sheet(&view, None);
         let rows = &sheet.groups.last().unwrap().rows;
-        let actions: Vec<_> = rows.iter().map(|r| r.id).collect();
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.highlight.as_ref().map(|h| h.1)))
+            .collect();
         assert_eq!(
-            actions,
+            shown,
             [
-                BenchmarkAction::Toggle(0),
-                BenchmarkAction::Compare(0),
-                BenchmarkAction::Toggle(1)
+                (
+                    "Simple distant chunks past 8 chunks: +20% FPS",
+                    Some(crate::text::GREEN)
+                ),
+                ("Simple distant chunks past 8 chunks: no change", None),
+                (
+                    "Simple distant chunks past 8 chunks: -12% FPS",
+                    Some(crate::text::RED)
+                ),
             ]
-            .map(|a| Item::Benchmark(BenchmarkRow::Action(a)))
-        );
-        assert_eq!(
-            rows[0].name,
-            "Simple distant chunks past 8 chunks: +20% FPS"
         );
         assert_eq!(rows[0].value, Value::Switch(true));
     }

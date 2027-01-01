@@ -403,6 +403,7 @@ fn test_apis(
                         },
                         gain,
                         screenshot: String::new(),
+                        reference: None,
                     });
                 }
             }
@@ -541,7 +542,7 @@ impl Tuning {
             if !results.tested {
                 "Done."
             } else if results.suggestions.is_empty() {
-                "Done. No change made a measurable difference."
+                "Done. There was no extra setting to try."
             } else {
                 "Done. Each gain is measured on its own."
             }
@@ -597,10 +598,12 @@ impl Tuning {
                 .map(|(i, (r, s))| BenchmarkSuggestion {
                     key: s.change.key.clone(),
                     value: s.change.value.clone(),
-                    gain: (s.gain * 100.0).round() as u32,
+                    gain: (s.gain * 100.0).round() as i32,
                     on: self.current.get(i).and_then(Option::as_ref) == Some(&s.change.value),
-                    pictures: (!s.screenshot.is_empty())
-                        .then(|| [shots.join(&r.screenshot), shots.join(&s.screenshot)]),
+                    pictures: (!s.screenshot.is_empty()).then(|| {
+                        let before = s.reference.as_ref().unwrap_or(&r.screenshot);
+                        [shots.join(before), shots.join(&s.screenshot)]
+                    }),
                 })
                 .collect(),
         });

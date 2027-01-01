@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use horizon_bench::Frames;
-use horizon_bench::suggest::{CANDIDATES, NOISE, Plan, Results, Sample, Suggestion, gain};
+use horizon_bench::suggest::{NOISE, Plan, Results, Sample, Suggestion, difference};
 
 use crate::graphics_ui::change_name;
 use crate::lang;
@@ -30,6 +30,8 @@ pub const RESULTS_FILE: &str = "results.json";
 /// In the benchmark world's folder once the scene's mobs and blocks are in it.
 const FIXTURES_MARK: &str = "horizon-benchmark.fixtures";
 const BASELINE_SHOT: &str = "baseline.png";
+/// The same in the rain, for the change that only rain shows.
+const RAIN_SHOT: &str = "rain.png";
 /// The scene's commands placed in one go.
 const FIXTURE_BATCH: usize = 25;
 /// Each measured flight.
@@ -347,18 +349,39 @@ pub fn drop_picture() {
     CANCEL.store(true, Ordering::Relaxed);
 }
 
-/// A frozen picture from one place, so two differ only by the setting between them.
-fn screenshot(control: &Control, path: &std::path::Path) -> Result<(), String> {
+/// Puts the camera where every picture is taken from.
+fn frame_scene(control: &Control) -> Result<(), String> {
     let (_, [x, _, z], end, _) = SCENES[1];
     let at = [x, 112.0, z + 55.0];
     hold_scene(control, at, end, 14.0)?;
     control.call(&format!("look {:.3} 14", yaw(at, end)))?;
-    wait_scene(control, near(at))?;
+    wait_scene(control, near(at))
+}
+
+/// Stops the world in rain or clear weather, so that clouds, rain and mobs are in the same
+/// place in every picture taken until it runs again.
+fn freeze_weather(control: &Control, rain: bool) -> Result<(), String> {
+    control.call("command tick unfreeze")?;
+    control.call(if rain {
+        "command weather rain"
+    } else {
+        "command weather clear"
+    })?;
+    let full = if rain { 1.0 } else { 0.0 };
+    let began = Instant::now();
+    // The rain fades in and out over a few seconds.
+    while control.call("benchmark-fixture weather")?["rain_level"].as_f64() != Some(full) {
+        if cancelled() {
+            return Err("stopped".to_owned());
+        }
+        if began.elapsed() >= super::LOAD_LIMIT {
+            return Err("the weather did not change".to_owned());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
     control.call("command tick freeze")?;
     thread::sleep(Duration::from_millis(500));
-    let shot = control.call(&format!("screenshot {}", path.display()));
-    control.call("command tick unfreeze")?;
-    shot.map(drop)
+    Ok(())
 }
 
 fn apply(control: &Control, key: &str, value: &str) -> Result<(), String> {
@@ -403,20 +426,8 @@ pub(super) fn measure(
     // Thrown away: pipelines, caches and the first load of the scene's assets.
     sample(control, &mut steady)?;
     let start = sample(control, &mut steady)?;
-    let limit = start.limit();
-    let changes: Vec<_> = plan
-        .changes
-        .into_iter()
-        .filter(|change| {
-            CANDIDATES
-                .iter()
-                .any(|c| c.key == change.key && c.helps(limit))
-        })
-        .collect();
+    let changes = plan.changes;
     let mut measured = Vec::new();
-    if !changes.is_empty() {
-        screenshot(control, &dir.join(BASELINE_SHOT))?;
-    }
     for (index, change) in changes.iter().enumerate() {
         set_step(lang::tr(
             "Testing: %s (%s of %s)",
@@ -436,20 +447,50 @@ pub(super) fn measure(
         set_step(lang::get("Measuring your settings"));
         let end = sample(control, &mut steady)?;
         baselines.push(end);
-        for (index, (change, with)) in changes.iter().zip(&measured).enumerate() {
-            let Some(gain) = gain(&start, with, &end, NOISE) else {
+        // The flight left the camera elsewhere: back to where the pictures are from, once
+        // for all of them.
+        frame_scene(control)?;
+        // Chunks a change rebuilds would still be fading in when their picture is taken, and
+        // the vignette eases even in a frozen world. The run's end puts both back.
+        control.call("options-set chunkSectionFadeInTime 0")?;
+        control.call("options-set vignette false")?;
+        // The rain's pictures first: the others are taken in clear weather.
+        let rain = |index: &usize| changes[*index].key == "weatherRadius";
+        let mut order: Vec<usize> = (0..changes.len()).collect();
+        order.sort_by_key(|index| !rain(index));
+        let mut weather = None;
+        for (taken, index) in order.into_iter().enumerate() {
+            set_step(lang::tr(
+                "Taking pictures (%s of %s)",
+                &[&(taken + 1).to_string(), &changes.len().to_string()],
+            ));
+            let (change, with) = (&changes[index], &measured[index]);
+            let Some(gain) = difference(&start, with, &end, NOISE) else {
                 continue;
             };
+            let raining = rain(&index);
+            let reference = if raining { RAIN_SHOT } else { BASELINE_SHOT };
+            if weather != Some(raining) {
+                freeze_weather(control, raining)?;
+                control.call(&format!("screenshot {}", dir.join(reference).display()))?;
+                weather = Some(raining);
+            }
             let shot = format!("{index}.png");
-            apply(control, &change.key, &change.value)?;
-            screenshot(control, &dir.join(&shot))?;
-            apply(control, &change.key, &change.before)?;
+            // Not [`apply`]: the wait is for the redraw, not a fixed time before a flight.
+            control.call(&format!("options-set {} {}", change.key, change.value))?;
+            wait_preview(control, Wait::Redraw)?;
+            control.call(&format!("screenshot {}", dir.join(&shot).display()))?;
+            control.call(&format!("options-set {} {}", change.key, change.before))?;
             suggestions.push(Suggestion {
                 change: change.clone(),
                 gain,
                 screenshot: shot,
+                reference: raining.then(|| reference.to_owned()),
             });
         }
+        control.call("command tick unfreeze")?;
+        // As the world is kept for the next run.
+        control.call("command weather rain")?;
     }
     suggestions.sort_by(|a, b| b.gain.total_cmp(&a.gain));
     let results = Results {

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use horizon_client::benchmark_compare::{Compare, Picture};
-use horizon_client::graphics_ui::Item;
+use horizon_client::graphics_ui::{BenchmarkAction, BenchmarkRow, Item};
 use horizon_client::options_ui::Event;
 use horizon_client::settings::Settings;
 use horizon_client::text::Text;
@@ -76,6 +76,15 @@ impl super::Game<'_> {
         let Some(item) = self.ui.options.setting_at(&self.settings, size, cursor) else {
             return;
         };
+        // A benchmark result compares the pictures its run took.
+        if let Item::Benchmark(BenchmarkRow::Action(BenchmarkAction::Toggle(index))) = item
+            && self.ui.options.benchmark_pictured(index)
+        {
+            if let Err(error) = self.compare_benchmark_pictures(index) {
+                log::warn!("Horizon graphics benchmark: couldn't compare the pictures: {error}");
+            }
+            return;
+        }
         if !item.pictured() {
             return self.preview_note("No picture difference");
         }
@@ -188,6 +197,8 @@ impl super::Game<'_> {
         };
         worn.hold_saves = true;
         worn.horizon.dynamic_resolution = false;
+        // Rebuilt chunks would still be fading in when their picture is taken.
+        worn.chunk_fade = 0.0;
         let window = self.window.as_ref().map_or(0, |w| w.inner_size().width);
         worn.horizon.screenshot_quality = super::graphics_tuning::picture_quality(window);
         self.ui.hide_gui = true;

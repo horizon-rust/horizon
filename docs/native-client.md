@@ -43,15 +43,15 @@ they don't hide a gain). It flies one scene with a long view, 200 mobs and armor
 chests, signs, bells and banners, rain and smoke. Each measured flight waits for the chunks
 and distant terrain to finish loading.
 
-**Test other graphic settings** then tries extra settings one at a time, only those that can
-help the side holding you back and would draw less than you do now: simple distant chunks,
-decorations and mobs, opaque ice, clouds, particles, entity shadows, mipmaps, biome blend,
-entity distance, weather radius and leaves. A change that looks faster is flown a second time
-against your settings to confirm it. Only changes that gain more than the noise of the machine
-are listed, each with its gain and a switch. **Compare pictures** shows the scene without and
-with it, taken at up to eight times the window's size: drag across the picture or use the
-slider, and scroll to zoom in. Every gain is measured on its own, so several together may gain
-less than their sum; run the benchmark again to see where you are.
+**Test other graphic settings** then tries extra settings one at a time, each that would draw
+less than you do now: simple distant chunks,
+lighting, decorations and mobs, improved transparency, clouds, particles, entity shadows,
+mipmaps, biome blend, entity distance, weather radius and leaves. Every change tried is listed
+under **Changes** with its gain or loss and a switch; a difference no bigger than the
+machine's own noise reads "no change". Middle click one to see the scene without and with
+it, taken at up to twice the window's size, in clear weather except for weather radius:
+drag across the picture or use the slider, and scroll to zoom in. Every gain is measured on its own, so several
+together may gain less than their sum; run the benchmark again to see where you are.
 
 **Test other graphics APIs** measures each API in a game of its own on a copy of your
 settings, since changing API needs a restart. It lists every API's FPS against the one in

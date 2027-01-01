@@ -135,7 +135,8 @@ fn begin(game: &mut super::Game, tuning: &Tuning, tests: bool) -> io::Result<Ses
     game.settings.horizon.present_mode = PresentMode::Auto;
     game.settings.horizon.dynamic_resolution = false;
     let window = game.window.as_ref().map_or(0, |w| w.inner_size().width);
-    game.settings.horizon.screenshot_quality = picture_quality(window);
+    // Half a preview's width: a run keeps a picture of every change on disk.
+    game.settings.horizon.screenshot_quality = (picture_quality(window) / 2).max(1);
     game.apply_settings();
     // Locks the person's input out and shows the panel.
     game.options.benchmark = Some(SUGGEST_SCENARIO.into());

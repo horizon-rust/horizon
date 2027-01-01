@@ -1045,6 +1045,12 @@ impl OptionsUi {
         Self::graphics_page(self.page())?;
         self.graphics.row_under(s, size, at)
     }
+    /// Whether the benchmark's suggestion `index` has pictures to compare.
+    pub fn benchmark_pictured(&self, index: usize) -> bool {
+        let view = self.graphics.screen.benchmark.as_ref();
+        view.and_then(|v| v.suggestions.get(index))
+            .is_some_and(|s| s.pictures.is_some())
+    }
     /// `s` with `item` one value on (`back`: one back), passing over the one it has in `not`;
     /// `None` when it has no other value to take now.
     pub fn stepped_setting(

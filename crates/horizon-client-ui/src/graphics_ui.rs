@@ -442,6 +442,9 @@ impl Screen for GraphicsScreen {
                 self.benchmark_setup = action == BenchmarkAction::Run;
                 Vec::new()
             }
+            Item::Benchmark(BenchmarkRow::ResourcePacks) => {
+                vec![Output::Push(OptionsPage::Packs)]
+            }
             Item::Benchmark(BenchmarkRow::Action(action)) => {
                 self.benchmark_setup = false;
                 vec![Output::Event(Event::GraphicsBenchmark(action))]

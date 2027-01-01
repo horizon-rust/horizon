@@ -907,6 +907,7 @@ impl<S: Screen> Shell<S> {
             agent_id: row.agent_id,
             label: &label,
             name: &row.name,
+            highlight: row.highlight.as_ref().map(|(end, c)| (end.as_str(), *c)),
             value: value.as_deref(),
             switch: match row.value {
                 Value::Switch(on) => Some(on),

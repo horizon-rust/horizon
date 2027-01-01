@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Frames, Gpu, HISTOGRAM_EDGES_MS};
 
-pub const RESULTS_VERSION: u32 = 1;
-/// A gain under this is not told apart from noise.
+pub const RESULTS_VERSION: u32 = 2;
+/// A difference in FPS under this is not told apart from noise.
 pub const NOISE: f64 = 0.03;
 /// Another graphics API is measured in a game of its own, which is noisier.
 pub const API_NOISE: f64 = 0.05;
@@ -36,14 +36,6 @@ impl Limit {
     }
 }
 
-/// The side a change takes work from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Cpu,
-    Gpu,
-    Both,
-}
-
 /// Which values of a setting a candidate is a cut from.
 #[derive(Clone, Copy, Debug)]
 enum From {
@@ -60,32 +52,27 @@ pub struct Candidate {
     /// The setting's key in `options.txt` or `horizon-graphics.txt`.
     pub key: &'static str,
     pub value: &'static str,
-    pub side: Side,
     from: From,
 }
 
-const fn candidate(key: &'static str, value: &'static str, side: Side, from: From) -> Candidate {
-    Candidate {
-        key,
-        value,
-        side,
-        from,
-    }
+const fn candidate(key: &'static str, value: &'static str, from: From) -> Candidate {
+    Candidate { key, value, from }
 }
 
-pub const CANDIDATES: [Candidate; 12] = [
-    candidate("simpleDistantChunks", "8", Side::Both, From::Beyond),
-    candidate("simpleDistantDecorations", "16", Side::Both, From::Beyond),
-    candidate("simpleDistantMobs", "24", Side::Both, From::Beyond),
-    candidate("opaqueIce", "true", Side::Gpu, From::Other),
-    candidate("renderClouds", "false", Side::Gpu, From::Other),
-    candidate("particles", "2", Side::Both, From::Other),
-    candidate("entityShadows", "false", Side::Both, From::Other),
-    candidate("mipmapLevels", "0", Side::Gpu, From::Above),
-    candidate("biomeBlendRadius", "0", Side::Cpu, From::Above),
-    candidate("entityDistanceScaling", "0.5", Side::Cpu, From::Above),
-    candidate("weatherRadius", "5", Side::Both, From::Above),
-    candidate("cutoutLeaves", "false", Side::Gpu, From::Other),
+pub const CANDIDATES: [Candidate; 13] = [
+    candidate("simpleDistantChunks", "8", From::Beyond),
+    candidate("simpleDistantLighting", "8", From::Beyond),
+    candidate("simpleDistantDecorations", "16", From::Beyond),
+    candidate("simpleDistantMobs", "24", From::Beyond),
+    candidate("improvedTransparency", "false", From::Other),
+    candidate("renderClouds", "false", From::Other),
+    candidate("particles", "2", From::Other),
+    candidate("entityShadows", "false", From::Other),
+    candidate("mipmapLevels", "0", From::Above),
+    candidate("biomeBlendRadius", "0", From::Above),
+    candidate("entityDistanceScaling", "0.5", From::Above),
+    candidate("weatherRadius", "5", From::Above),
+    candidate("cutoutLeaves", "false", From::Other),
 ];
 
 impl Candidate {
@@ -102,14 +89,6 @@ impl Candidate {
             From::Above => numbers().is_some_and(|(now, to)| now > to),
             From::Other => current != self.value,
         }
-    }
-
-    /// Whether it can help when `limit` is what holds the frame up.
-    pub fn helps(&self, limit: Limit) -> bool {
-        !matches!(
-            (self.side, limit),
-            (Side::Cpu, Limit::Gpu) | (Side::Gpu, Limit::Cpu)
-        )
     }
 }
 
@@ -174,28 +153,41 @@ impl Sample {
     }
 }
 
-/// The average FPS a change gained over the baseline runs before and after it, as a
-/// fraction; `None` when it is within the noise, which those two runs' spread may widen.
-pub fn gain(before: &Sample, with: &Sample, after: &Sample, noise: f64) -> Option<f64> {
+/// The average FPS a change made over the baseline runs before and after it, as a
+/// fraction; negative when it was slower, and 0 within `noise`, which those two runs'
+/// spread may widen.
+pub fn difference(before: &Sample, with: &Sample, after: &Sample, noise: f64) -> Option<f64> {
     let base = (before.avg_fps + after.avg_fps) / 2.0;
     if !(base > 0.0 && with.avg_fps.is_finite()) {
         return None;
     }
     let noise = noise.max((before.avg_fps - after.avg_fps).abs() / base);
-    let gain = with.avg_fps / base - 1.0;
-    (gain > noise).then_some(gain)
+    let difference = with.avg_fps / base - 1.0;
+    Some(if difference.abs() > noise {
+        difference
+    } else {
+        0.0
+    })
 }
 
-/// A change worth making.
+/// [`difference`] where it is a gain.
+pub fn gain(before: &Sample, with: &Sample, after: &Sample, noise: f64) -> Option<f64> {
+    difference(before, with, after, noise).filter(|&gain| gain > 0.0)
+}
+
+/// A measured change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
     #[serde(flatten)]
     pub change: Change,
-    /// The average FPS it gained on its own, as a fraction.
+    /// The average FPS it gained on its own, as a fraction; negative when it lost.
     pub gain: f64,
     /// A screenshot of the scene with it, next to [`Results::screenshot`]; empty when it
     /// changes nothing a picture shows.
     pub screenshot: String,
+    /// What `screenshot` is compared with, where that isn't [`Results::screenshot`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }
 
 /// One graphics API's measurement.
@@ -261,11 +253,15 @@ mod tests {
     #[test]
     fn a_gain_counts_only_beyond_the_noise_between_baselines() {
         // 100 and 100 around 120: a fifth faster.
-        let steady = gain(&fps(100.0), &fps(120.0), &fps(100.0), NOISE).unwrap();
+        let steady = gain(&fps(100.0), &fps(120.0), &fps(100.0), API_NOISE).unwrap();
         assert!((steady - 0.2).abs() < 1e-9);
         // 2% is under the floor; 20% is under baselines that themselves moved 40%.
-        assert_eq!(gain(&fps(100.0), &fps(102.0), &fps(100.0), NOISE), None);
-        assert_eq!(gain(&fps(80.0), &fps(120.0), &fps(120.0), NOISE), None);
+        assert_eq!(gain(&fps(100.0), &fps(102.0), &fps(100.0), API_NOISE), None);
+        assert_eq!(gain(&fps(80.0), &fps(120.0), &fps(120.0), API_NOISE), None);
+        // A loss is reported as one, and as nothing within the noise.
+        let loss = |with| difference(&fps(100.0), &fps(with), &fps(100.0), NOISE).unwrap();
+        assert!((loss(80.0) + 0.2).abs() < 1e-9);
+        assert_eq!(loss(98.0), 0.0);
     }
 
     #[test]
@@ -276,7 +272,5 @@ mod tests {
         assert!(!distant.cuts("8"));
         assert!(!of("mipmapLevels").cuts("0"));
         assert!(of("renderClouds").cuts("true") && !of("renderClouds").cuts("false"));
-        assert!(!of("biomeBlendRadius").helps(Limit::Gpu));
-        assert!(of("biomeBlendRadius").helps(Limit::Even));
     }
 }

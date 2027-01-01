@@ -291,17 +291,12 @@ impl Game<'_> {
             BenchmarkAction::Stop => super::graphics_tuning::stop(),
             // Handled by the screen itself.
             BenchmarkAction::Back | BenchmarkAction::Run => {}
-            BenchmarkAction::Compare(index) => {
-                if let Err(error) = self.compare_benchmark_pictures(index) {
-                    log::warn!("Horizon graphics benchmark: couldn't show the pictures: {error}");
-                }
-            }
         }
         Ok(())
     }
 
     /// Loads a suggestion's two pictures and shows them.
-    fn compare_benchmark_pictures(&mut self, index: usize) -> Result<()> {
+    pub(in crate::game) fn compare_benchmark_pictures(&mut self, index: usize) -> Result<()> {
         let view = super::graphics_tuning::shown().ok_or("no benchmark")?;
         let suggestion = view.suggestions.get(index).ok_or("no such suggestion")?;
         let [before, after] = suggestion.pictures.as_ref().ok_or("no pictures")?;
