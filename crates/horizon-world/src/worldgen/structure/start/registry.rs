@@ -26,7 +26,14 @@ impl StructureRegistry {
         mod_types: &ModStructureTypes,
     ) -> Result<Self, DecodeError> {
         let mut defs = Vec::new();
-        for (name, json) in structures {
+        // Registration order, which decoration seeds count in: vanilla sorts a
+        // registry's files by `Identifier`, path first and then namespace.
+        let mut ordered: Vec<_> = structures.iter().collect();
+        ordered.sort_by_key(|(name, _)| {
+            let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+            (path, namespace)
+        });
+        for (name, json) in ordered {
             let v: Value = serde_json::from_str(json)?;
             let draws = match v["type"].as_str() {
                 Some("yungsapi:yung_jigsaw") => super::super::jigsaw::Draws::Yung,

@@ -235,6 +235,28 @@ mod tests {
         ));
     }
 
+    /// `Identifier.compareTo`: a pack's `a:zzz` comes after the game's
+    /// structures, so their decoration seeds keep their indices.
+    #[test]
+    fn structures_register_by_path_then_namespace() {
+        use super::super::start::StructureRegistry;
+        let definition = json!({"type": "testmod:gone", "biomes": "#minecraft:is_forest"});
+        let structures = BTreeMap::from(
+            ["a:zzz", "minecraft:end_city", "z:end_city"]
+                .map(|id| (id.to_owned(), definition.to_string())),
+        );
+        let registry = StructureRegistry::new(
+            &structures,
+            &BTreeMap::new(),
+            BTreeMap::new(),
+            &|_| Ok(BTreeSet::new()),
+            &ModStructureTypes::new(),
+        )
+        .unwrap();
+        let names: Vec<_> = registry.structures.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["minecraft:end_city", "z:end_city", "a:zzz"]);
+    }
+
     /// An unknown `"type"` stays `Unsupported`, placed by no one.
     #[test]
     fn unknown_type_stays_unsupported() {
