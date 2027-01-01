@@ -90,10 +90,12 @@ impl DecorationWait<'_> {
                     if self.world.chunks.contains_key(&n) {
                         self.saves_beside_final
                     } else {
-                        !self.failed.contains(&n)
-                            && (self.protos.contains_key(&n)
-                                || self.generating.contains(&n)
-                                || self.ranges.requested(n.0, n.1, true))
+                        // A column that failed to decorate has its terrain: others decorate
+                        // over it.
+                        self.protos.contains_key(&n)
+                            || !self.failed.contains(&n)
+                                && (self.generating.contains(&n)
+                                    || self.ranges.requested(n.0, n.1, true))
                     }
                 })
             })
