@@ -508,7 +508,16 @@ impl Game<'_> {
                     .push(super::dragon::Crystal::new(id, at, true, time));
             }
             _ => {
-                let Some(k) = projectile_kind(kind) else {
+                let content = horizon_client::projectiles::arrow_type(kind);
+                let k = if let Some(t) = content {
+                    ProjectileKind::Arrow {
+                        base_damage: t.damage,
+                        critical: false,
+                        effect: None,
+                    }
+                } else if let Some(k) = projectile_kind(kind) {
+                    k
+                } else {
                     return false;
                 };
                 if k == ProjectileKind::LlamaSpit {
@@ -516,11 +525,15 @@ impl Game<'_> {
                         .llama_spit_burst(position, [velocity.x, velocity.y, velocity.z]);
                 }
                 let mut p = Projectile::new(k, at, None);
-                // SpectralArrow: its own type; its pickup item says so.
-                if kind == "minecraft:spectral_arrow"
-                    && let Some(a) = p.arrow.as_mut()
-                {
-                    a.pickup_item = ItemStack::new("minecraft:spectral_arrow", 1);
+                // AddEntity carries the type, not an arrow's pickup slot.
+                if let Some(a) = p.arrow.as_mut() {
+                    if let Some(t) = content {
+                        a.content_type = Some(t);
+                        a.pickup_item = ItemStack::new(t.item.as_str(), 1);
+                    } else if kind == "minecraft:spectral_arrow" {
+                        a.spectral = true;
+                        a.pickup_item = ItemStack::new("minecraft:spectral_arrow", 1);
+                    }
                 }
                 p.id = id;
                 p.velocity = velocity;
@@ -712,6 +725,11 @@ impl Game<'_> {
                             *critical = flags & 1 != 0;
                             if let Some(a) = p.arrow.as_mut() {
                                 a.no_physics = flags & 2 != 0;
+                            }
+                        }
+                        (ProjectileKind::Arrow { .. }, 9, Value::Byte(level)) => {
+                            if let Some(a) = p.arrow.as_mut() {
+                                a.pierce = *level as u8;
                             }
                         }
                         (ProjectileKind::Arrow { .. }, 5, Value::Bool(no_gravity)) => {
@@ -1104,7 +1122,7 @@ impl Game<'_> {
             out.push(json!({"id": r.id, "kind": "minecraft:firework_rocket", "position": at(r.position), "velocity": at(r.velocity)}));
         }
         for p in &self.creatures.projectiles {
-            out.push(json!({"id": p.id, "kind": format!("{:?}", p.kind).split([' ', '{']).next().unwrap_or(""), "position": at(p.position), "velocity": at(p.velocity),
+            out.push(json!({"id": p.id, "kind": format!("{:?}", p.kind).split([' ', '{']).next().unwrap_or(""), "entity_type": p.entity_type(), "position": at(p.position), "velocity": at(p.velocity),
                 "player_owned": p.owner == Some(horizon_client::mobs::Who::Player),
                 "on_fire": p.arrow.as_ref().is_some_and(|a| a.on_fire())}));
         }

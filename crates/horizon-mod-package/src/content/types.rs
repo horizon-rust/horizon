@@ -453,11 +453,11 @@ pub const DYE_COLORS: [&str; 16] = [
     "black",
 ];
 
-/// the vanilla entity types a mod's type may copy: thrown item
-/// projectiles (`ThrowableItemProjectile`), then living mobs
-/// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 47] = [
+/// The vanilla types a mod's type may copy: projectiles, then living
+/// mobs ([`LIVING_TEMPLATES`]).
+pub const ENTITY_TEMPLATES: [&str; 48] = [
     "minecraft:snowball",
+    "minecraft:arrow",
     "minecraft:blaze",
     "minecraft:bogged",
     "minecraft:breeze",

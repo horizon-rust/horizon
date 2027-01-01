@@ -429,6 +429,10 @@ fn in_scene(test: &str, check: impl FnOnce(&mut Game<'_>, &Scene)) {
         ("ruby:dart".into(), "minecraft:snowball".into(), 0.0),
         ("ruby:spike".into(), "minecraft:snowball".into(), 0.0),
     ]));
+    assert!(horizon_client::projectiles::register_arrow_types([
+        ("ruby:barb".into(), "ruby:shaft".into(), 3.5),
+        ("ruby:plain".into(), "ruby:reed".into(), 2.0),
+    ]));
     let scene = Scene {
         first: Raised::new(100.0),
         second: Raised::new(200.0),
@@ -456,6 +460,7 @@ fn in_scene(test: &str, check: impl FnOnce(&mut Game<'_>, &Scene)) {
         ) {
             event.renderers.register("ruby:bolt".into(), self.0.clone());
             event.renderers.register("ruby:bolt".into(), self.1.clone());
+            event.renderers.register("ruby:barb".into(), self.0.clone());
             event
                 .renderers
                 .register("minecraft:oak_boat".into(), self.2.clone());
@@ -503,6 +508,70 @@ fn a_registered_thrown_type_draws_the_later_renderer_and_no_item() {
             assert!(bolt.iter().all(|v| (200.0..=201.0).contains(&above(v))));
             assert!(scene.second.drew());
             assert!(!scene.first.drew(), "the replaced registration never draws");
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_tracked_content_arrow_draws_its_renderer_or_the_arrow_model() {
+    use horizon_protocol::{entity_data::Value, packets::play::AddEntity};
+    in_scene(
+        "a_tracked_content_arrow_draws_its_renderer_or_the_arrow_model",
+        |game, scene| {
+            let frame = |game: &mut Game<'_>, kind: &str| {
+                let packet = AddEntity {
+                    id: 90,
+                    uuid: 90,
+                    kind: 0,
+                    position: FEET,
+                    velocity: [0.0, 0.0, 1.0],
+                    pitch: 0,
+                    yaw: 0,
+                    head_yaw: 0,
+                    data: 0,
+                };
+                assert!(game.spawn_remote_projectile(kind, &packet, (0.0, 0.0)));
+                game.remote_projectile_data(
+                    packet.id,
+                    &[
+                        (8, 0, Value::Byte(1)),
+                        (9, 0, Value::Byte(2)),
+                        (10, 0, Value::Bool(true)),
+                        (11, 0, Value::Int(0x123456)),
+                    ],
+                );
+                let p = game.creatures.projectiles.last().unwrap();
+                assert_eq!(p.entity_type(), kind);
+                let a = p.arrow.as_ref().unwrap();
+                assert!(p.critical() && a.in_ground);
+                assert_eq!((a.pierce, a.effect_color), (2, 0x123456));
+                if kind == "ruby:barb" {
+                    assert_eq!(&*a.pickup_item.item, "ruby:shaft");
+                }
+                let mut out = Vec::new();
+                game.joined_geometry(CAMERA, 1.0, None, &mut out, &mut Vec::new());
+                out
+            };
+            let model = frame(game, "minecraft:arrow");
+            assert!(!model.is_empty());
+            let fallback = frame(game, "ruby:plain");
+            assert_eq!(fallback.len(), model.len());
+            assert!(
+                fallback
+                    .iter()
+                    .zip(&model)
+                    .all(|(a, b)| a.pos == b.pos && a.uv == b.uv)
+            );
+            assert!(!scene.first.drew());
+            let drawn = frame(game, "ruby:barb");
+            assert!(scene.first.drew());
+            assert_eq!(drawn.len(), 4, "renderer replaces the whole arrow model");
+            assert!(drawn.iter().all(|v| (100.0..=101.0).contains(&above(v))));
+            assert!(
+                !scene.second.drew(),
+                "the snowball renderer has its own slot"
+            );
         },
     );
 }

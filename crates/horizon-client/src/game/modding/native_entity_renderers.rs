@@ -5,8 +5,8 @@
 //! The renderer draws through the shared drawing boundary (`BlockEntityDrawContext`) for native and
 //! wasm mods alike.
 //!
-//! The routes that read the table so far: the content mods' thrown types
-//! (`ProjectileKind::Thrown`, by [`ThrownType::slot`]), the living types drawn as mobs (by
+//! The routes that read the table so far: the content mods' thrown and arrow types
+//! (by [`ThrownType::slot`] and [`ArrowType::slot`]), the living types drawn as mobs (by
 //! their shared `MobType`, which the game's types never replace while it runs), item frames
 //! (`minecraft:item_frame` and `minecraft:glow_item_frame`), whose renderer draws in place of the
 //! built-in model and layers, primed TNT (`minecraft:tnt`), experience orbs
@@ -26,7 +26,7 @@ use horizon_client::{
     fast_hash::FxHashMap,
     mesher::Vertex,
     mobs::{Mob, MobType},
-    projectiles::ThrownType,
+    projectiles::{ArrowType, ThrownType, arrow_types},
 };
 use horizon_core::geometry::{Aabb, Vec3};
 use mod_api::{BlockEntityDrawContext, EntityRenderState, EntityRenderer, EntityTransform};
@@ -107,6 +107,8 @@ impl<T: ?Sized> Resolved<T> {
 pub(super) struct EntityRendererTable {
     /// By [`ThrownType::slot`].
     thrown: Vec<Option<Arc<Resolved<dyn EntityRenderer>>>>,
+    /// By [`ArrowType::slot`].
+    arrows: Vec<Option<Arc<Resolved<dyn EntityRenderer>>>>,
     /// By the address of the mob type the game shares with every mob of the type.
     living: FxHashMap<usize, Arc<Resolved<dyn EntityRenderer>>>,
     /// Registered renderer for `minecraft:item_frame`.
@@ -138,6 +140,7 @@ impl EntityRendererTable {
     ) -> (Self, Vec<String>) {
         let mut table = Self {
             thrown: thrown.iter().map(|_| None).collect(),
+            arrows: vec![None; arrow_types().len()],
             living: FxHashMap::default(),
             item_frame: None,
             glow_item_frame: None,
@@ -151,6 +154,8 @@ impl EntityRendererTable {
             let resolved = || Arc::new(Resolved::new(renderer.clone()));
             if let Some(t) = thrown.iter().find(|t| t.id == id) {
                 table.thrown[t.slot] = Some(resolved());
+            } else if let Some(t) = horizon_client::projectiles::arrow_type(id) {
+                table.arrows[t.slot] = Some(resolved());
             } else if let Some(slot) = general.slot(id) {
                 table.general[slot] = Some(resolved());
             } else if id == ITEM_FRAME {
@@ -219,6 +224,12 @@ pub(in crate::game) fn thrown_renderer(
 ) -> Option<Arc<Resolved<dyn EntityRenderer>>> {
     let table = TABLE.read().unwrap_or_else(PoisonError::into_inner);
     table.as_ref()?.thrown(t).cloned()
+}
+
+/// Only content arrows have a slot. Vanilla arrows never touch this table.
+pub(in crate::game) fn arrow_renderer(t: &ArrowType) -> Option<Arc<Resolved<dyn EntityRenderer>>> {
+    let table = TABLE.read().unwrap_or_else(PoisonError::into_inner);
+    table.as_ref()?.arrows.get(t.slot)?.clone()
 }
 
 /// The renderer the last resource load resolved for `mob`'s type, when a mod registered one: with

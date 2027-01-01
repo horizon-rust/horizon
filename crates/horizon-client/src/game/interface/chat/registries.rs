@@ -286,9 +286,14 @@ pub(super) fn summonable_entities(
         );
         list
     };
-    // content mods' thrown types.
+    // Content mods' projectiles.
     let thrown = horizon_client::projectiles::thrown_types().iter();
     summonable.extend(thrown.map(|t| t.id.to_owned()));
+    summonable.extend(
+        horizon_client::projectiles::arrow_types()
+            .iter()
+            .map(|t| t.id.clone()),
+    );
     summonable.sort();
     summonable.dedup();
     summonable

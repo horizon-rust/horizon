@@ -64,6 +64,19 @@ fn is_arrow(items: &Items, stack: &ItemStack) -> bool {
     items.item_in_tag("minecraft:arrows", &stack.item)
 }
 
+/// `ProjectileWeaponItem.createProjectile`: arrow ammunition shares the
+/// vanilla flight kind. `set_arrow_item` binds its entity type at creation.
+pub(super) fn arrow_kind(ammo: &ItemStack, critical: bool) -> ProjectileKind {
+    let effect = super::dispenser::tipped_effect(ammo).or_else(|| {
+        (&*ammo.item == "minecraft:spectral_arrow").then_some(("minecraft:glowing", 200))
+    });
+    ProjectileKind::Arrow {
+        base_damage: 2.0,
+        critical,
+        effect,
+    }
+}
+
 /// `Player.getProjectile`: what `weapon` supports in the off hand, then in
 /// the main hand (`getHeldProjectile`; crossbows also take firework rockets
 /// there), else the first arrows in the inventory. The slot of the stack.
@@ -215,26 +228,37 @@ impl Game<'_> {
         let Some(shooter) = self.mobs.iter().find(|m| m.id == mob) else {
             return;
         };
-        let kind = shooter.kind.id.clone();
         let vanilla = Self::mob_vanilla_ammo(&shooter.extra, weapon, world_items!(self));
-        // `ProjectileUtil.getMobArrow` builds the arrow from the held stack
-        // (`AbstractArrow`'s pickup constructor), so the vanilla ammo's
-        // CAN_BREAK component is the shot's predicate even when no mod
-        // replaces the ammunition. Only the predicate is adopted here:
-        // the synthetic mob arrow's item and species effects keep their
-        // existing handling, and a replacement below overwrites this.
-        arrow.apply_can_break_from_stack(&vanilla);
-        if !mod_api::__private::listened(mod_api::HookId::LivingGetProjectile) {
+        let replacement = if mod_api::__private::listened(mod_api::HookId::LivingGetProjectile) {
+            let kind = shooter.kind.id.clone();
+            let mut projectile = Some(vanilla.clone());
+            self.native_living_get_projectile(None, "", Some(mob), &kind, weapon, &mut projectile);
+            projectile.filter(|ammo| *ammo != vanilla && is_arrow(world_items!(self), ammo))
+        } else {
+            None
+        };
+        if replacement.is_none()
+            && horizon_client::projectiles::arrow_by_item(&vanilla.item).is_none()
+        {
+            // Keep the synthetic arrow's species effects and pickup. Even
+            // an unreplaced held arrow supplies its CAN_BREAK component.
+            arrow.apply_can_break_from_stack(&vanilla);
             return;
         }
-        let mut projectile = Some(vanilla.clone());
-        self.native_living_get_projectile(None, "", Some(mob), &kind, weapon, &mut projectile);
-        let Some(ammo) =
-            projectile.filter(|ammo| *ammo != vanilla && is_arrow(world_items!(self), ammo))
+        // `ProjectileUtil.getMobArrow` applies setBaseDamageFromMob *after*
+        // the item creates the arrow. The skeleton has already drawn that
+        // value from this arrow's random, before its shooting spread.
+        let ProjectileKind::Arrow {
+            base_damage: mob_damage,
+            ..
+        } = arrow.kind
         else {
             return;
         };
-        Self::arrow_from_ammo(&ammo, arrow);
+        Self::arrow_from_ammo(replacement.as_ref().unwrap_or(&vanilla), arrow);
+        if let ProjectileKind::Arrow { base_damage, .. } = &mut arrow.kind {
+            *base_damage = mob_damage;
+        }
     }
     /// `Monster.getProjectile`: the projectile `weapon` supports in the off
     /// hand, then the main hand (`getHeldProjectile`), else a new arrow.
@@ -266,12 +290,7 @@ impl Game<'_> {
                 *effect = Some(tipped);
             }
         }
-        if let Some(a) = arrow.arrow.as_mut() {
-            a.set_item(&horizon_client::arrows::drawn_ammo(ammo, false));
-        }
-        // AbstractArrow's pickup constructor: the ammo's CAN_BREAK
-        // component becomes the arrow's break predicate.
-        arrow.apply_can_break_from_stack(ammo);
+        arrow.set_arrow_item(&horizon_client::arrows::drawn_ammo(ammo, false));
     }
     /// `CrossbowItem.onUseTick`'s `getProjectile` for a mob that finished
     /// charging `weapon` (pillagers and piglins: `Monster.getProjectile`). The
@@ -527,17 +546,8 @@ impl Game<'_> {
                         0.0,
                     )
                     .clamp(0.0, 127.0) as u8;
-                let effect = super::dispenser::tipped_effect(ammo).or_else(|| {
-                    (&*ammo.item == "minecraft:spectral_arrow")
-                        .then_some(("minecraft:glowing", 200))
-                });
-                let kind = ProjectileKind::Arrow {
-                    base_damage: 2.0,
-                    critical: true,
-                    effect,
-                };
                 let mut arrow = Projectile::new(
-                    kind,
+                    arrow_kind(ammo, true),
                     // AbstractArrow(type, owner, level, ...): getEyeY() - 0.1F.
                     Vec3::new(eye[0], eye[1] - f64::from(0.1_f32), eye[2]),
                     Some(Who::Player),
@@ -700,6 +710,180 @@ mod tests {
         let p = game.player.as_ref().expect("a player").position;
         game.audio.capture = Some(Vec::new());
         (game, [p.x, p.y, p.z])
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn content_arrow_ammunition_keeps_its_type_through_both_weapons_and_dispensing() {
+        use crate::game::{mods, native_entity_refs::tests::run_fresh_cases};
+        use horizon_client::{arrows::Pickup, mobs::Mob};
+        use horizon_core::{geometry::Direction, nbt::Tag};
+        if run_fresh_cases(
+            "game::crossbow::tests::content_arrow_ammunition_keeps_its_type_through_both_weapons_and_dispensing",
+            "HORIZON_CONTENT_ARROW_CASE",
+            &["quiver"],
+        ) {
+            return;
+        }
+        let base = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let scratch = tempfile::tempdir().unwrap();
+        let package = scratch.path().join("quiver");
+        for (path, file) in [
+            (
+                "horizon-mod.toml",
+                "id='quiver'\nname='Quiver'\nversion='1.0.0'\napi='0.2'\nside='both'\ncapabilities=['registries']\n",
+            ),
+            (
+                "data/quiver/horizon/item/shaft.json",
+                r#"{"template":"minecraft:arrow"}"#,
+            ),
+            (
+                "data/quiver/horizon/entity_type/dart.json",
+                r#"{"template":"minecraft:arrow","item":"quiver:shaft","damage":3.5}"#,
+            ),
+            (
+                "data/quiver/horizon/item/reed.json",
+                r#"{"template":"minecraft:stick"}"#,
+            ),
+            (
+                "data/quiver/horizon/entity_type/bolt.json",
+                r#"{"template":"minecraft:arrow","item":"quiver:reed"}"#,
+            ),
+            (
+                "data/minecraft/tags/item/arrows.json",
+                r#"{"values":["quiver:shaft","quiver:reed"]}"#,
+            ),
+        ] {
+            let path = package.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file).unwrap();
+        }
+        let mut sources = mods::ModsState::default();
+        sources.dev.push(package);
+        sources.select(scratch.path(), &Default::default());
+        let root = mods::content_root(&base, &sources).unwrap();
+        let mut resources = None;
+        let (mut game, _) = game_with_player(&mut resources, root.prepared());
+        game.creative = false;
+        let mut ammo = ItemStack::new("quiver:shaft", 3);
+        ammo.data_mut()
+            .potion_extra
+            .push(("custom_color".into(), Tag::Int(0x123456)));
+        assert!(!game.throw_item(&ammo).unwrap(), "not a snowball");
+        game.inventory[9] = Some(ammo.clone());
+        let mut bow = ItemStack::new("minecraft:bow", 1);
+        bow.enchant("minecraft:flame", 1);
+        *game.held_mut() = Some(bow.clone());
+        game.release_bow(&bow, 20);
+        let arrow = game.creatures.projectiles.last().unwrap();
+        assert_eq!(arrow.entity_type(), "quiver:dart");
+        assert_eq!(arrow.owner, Some(Who::Player));
+        assert!(matches!(
+            arrow.kind,
+            ProjectileKind::Arrow {
+                base_damage: 3.5,
+                critical: true,
+                ..
+            }
+        ));
+        assert_eq!(arrow.arrow_effect_color(), 0x123456);
+        let state = arrow.arrow.as_ref().unwrap();
+        assert!(state.on_fire());
+        assert_eq!(state.pickup, Pickup::Allowed);
+        assert_eq!(&*state.pickup_item.item, "quiver:shaft");
+        assert_eq!(state.pickup_item.count, 1);
+        assert_eq!(game.inventory[9].as_ref().unwrap().count, 2);
+
+        let mut crossbow = ItemStack::new(CROSSBOW, 1);
+        crossbow.enchant("minecraft:piercing", 2);
+        *game.held_mut() = Some(crossbow.clone());
+        assert!(game.use_crossbow(&crossbow));
+        for tick in 0..25 {
+            game.tick_crossbow(game.selected, tick, &crossbow);
+        }
+        game.release_used_item(game.selected, &crossbow, 25, false);
+        let charged = &game.held().unwrap().data().unwrap().charged;
+        assert_eq!(&*charged[0].item, "quiver:shaft");
+        assert_eq!(game.inventory[9].as_ref().unwrap().count, 1);
+        // Firing must use the charged component, not the current inventory.
+        game.inventory[9] = Some(ItemStack::new("minecraft:spectral_arrow", 3));
+        game.shoot_crossbow();
+        let arrow = game.creatures.projectiles.last().unwrap();
+        assert_eq!(arrow.entity_type(), "quiver:dart");
+        assert!(arrow.critical());
+        assert_eq!(arrow.arrow_effect_color(), 0x123456);
+        let state = arrow.arrow.as_ref().unwrap();
+        assert!(state.crossbow_hit_sound);
+        assert_eq!(state.pierce, 2);
+        assert_eq!(state.pickup, Pickup::Allowed);
+        assert_eq!(&*state.fired_from_weapon.as_ref().unwrap().item, CROSSBOW);
+        assert_eq!(game.inventory[9].as_ref().unwrap().count, 3);
+
+        let left = game
+            .dispense_item((0, 65, 0), Direction::East, ammo.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(left.count, 2);
+        let shot = game.creatures.projectiles.last().unwrap();
+        assert_eq!((shot.entity_type(), shot.owner), ("quiver:dart", None));
+        let state = shot.arrow.as_ref().unwrap();
+        assert_eq!(state.pickup, Pickup::Allowed);
+        assert_eq!(state.pickup_item.count, 1);
+        assert!(!shot.critical());
+        let mut shot = shot.clone();
+        shot.velocity = Vec3::new(0.0, 0.0, 2.0);
+        assert_eq!(shot.arrow_damage(), 7.0);
+        // Ammunition on an item template that does not shoot (a stick) still
+        // dispenses as the vanilla arrow does, and fires its bound entity.
+        let reed = ItemStack::new("quiver:reed", 2);
+        let left = game
+            .dispense_item((0, 65, 0), Direction::East, reed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(left.count, 1);
+        let shot = game.creatures.projectiles.last().unwrap();
+        assert_eq!(shot.entity_type(), "quiver:bolt");
+        let state = shot.arrow.as_ref().unwrap();
+        assert_eq!(&*state.pickup_item.item, "quiver:reed");
+        assert_eq!(state.pickup, Pickup::Allowed);
+        assert!(matches!(
+            shot.kind,
+            ProjectileKind::Arrow {
+                base_damage: 2.0,
+                ..
+            }
+        ));
+
+        let skeleton = game
+            .res
+            .mob_types()
+            .get("minecraft:skeleton")
+            .unwrap()
+            .clone();
+        let mut shooter = Mob::new(42, skeleton, Vec3::ZERO, 0.0);
+        shooter
+            .extra
+            .set_slot_stack(horizon_items::equipment::OFFHAND, Some(ammo));
+        game.mobs.push(shooter);
+        let mut arrow = Projectile::new(
+            ProjectileKind::Arrow {
+                base_damage: 2.25,
+                critical: false,
+                effect: None,
+            },
+            Vec3::ZERO,
+            Some(Who::Mob(42)),
+        );
+        game.mob_bow_ammo(42, &bow, &mut arrow);
+        assert_eq!(arrow.entity_type(), "quiver:dart");
+        assert!(matches!(
+            arrow.kind,
+            ProjectileKind::Arrow {
+                base_damage: 2.25,
+                ..
+            }
+        ));
+        assert_eq!(arrow.arrow.as_ref().unwrap().pickup, Pickup::Disallowed);
     }
 
     /// `BowItem.releaseUsing` and `CrossbowItem.performShooting` play the shot

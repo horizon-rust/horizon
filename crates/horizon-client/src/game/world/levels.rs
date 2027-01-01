@@ -68,7 +68,7 @@ impl EntityCountView<'_> {
             }
         }
         for projectile in self.projectiles {
-            *counts.entry(projectile.kind.id()).or_default() += 1;
+            *counts.entry(projectile.entity_type()).or_default() += 1;
         }
         for mob in self.mobs.iter().filter(|mob| !mob.removed) {
             *counts.entry(&mob.kind.id).or_default() += 1;

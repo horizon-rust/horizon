@@ -3,16 +3,15 @@ use super::entity_sounds::EntitySounds;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-/// an entity type the mod adds: a copy of a vanilla template's. A thrown one
-/// is thrown from `item` and drawn as it; a living one is its template's mob
-/// with other `attributes`.
+/// An entity type the mod adds. A projectile has a matching `item`; a
+/// living type is its template's mob with other `attributes`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct EntityType {
     /// `<mod id>:<path>`.
     #[serde(skip)]
     pub id: String,
-    /// one of [`super::ENTITY_TEMPLATES`]: a thrown projectile or a living
+    /// one of [`super::ENTITY_TEMPLATES`]: a projectile or a living
     /// mob, including every hostile mob template.
     pub template: String,
     /// Renderer shadow overrides; omitted values inherit the template.
@@ -20,12 +19,11 @@ pub struct EntityType {
     pub shadow_radius: Option<f32>,
     #[serde(default, deserialize_with = "deserialize_shadow")]
     pub shadow_strength: Option<f32>,
-    /// a thrown type's: one of the mod's own items, which throws it. A
-    /// living type has none.
+    /// The mod's own throwable item or arrow ammunition. Absent for mobs.
     #[serde(default)]
     pub item: Option<String>,
-    /// a thrown type's: what a hit deals to an entity, as `thrown` damage.
-    #[serde(default)]
+    /// A thrown type's hit damage, or an arrow's base damage before speed and crit.
+    #[serde(default = "missing_damage")]
     pub damage: f32,
     /// a living type's default attribute values that differ from its
     /// template's, by attribute id (`minecraft:max_health`): the template's
@@ -125,6 +123,12 @@ fn deserialize_raid_waves<'de, D: serde::Deserializer<'de>>(
     d.deserialize_map(Waves).map(Some)
 }
 
+// Not a JSON number: distinguish omission from an explicit zero until the
+// template is known. Content admission resolves it before validating damage.
+fn missing_damage() -> f32 {
+    f32::NAN
+}
+
 fn deserialize_passenger_attachments<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Vec<[f32; 3]>, D::Error> {
@@ -197,7 +201,7 @@ impl EntityType {
 }
 
 impl EntityType {
-    pub(super) fn validate_thrown_attachments_and_sounds(&self, name: &str) -> Result<(), String> {
+    pub(super) fn validate_projectile_fields(&self, name: &str) -> Result<(), String> {
         if self.shadow_radius.is_some() || self.shadow_strength.is_some() {
             return Err(format!(
                 "{name}: only a living type has renderer shadow overrides"

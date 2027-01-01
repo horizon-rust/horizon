@@ -1691,12 +1691,12 @@ fn register_potions(
 }
 
 /// the mods' entity types' templates, which the tracker reads their settings
-/// from, and their thrown types, as their mob effects: set once, from the
+/// from, and their projectile bindings, as their mob effects: set once, from the
 /// startup root. Living types are mobs, loaded with vanilla's from the
 /// content root's `entity-types.json`.
 fn register_entity_types(mods: &[horizon_client::mod_content::ContentMod]) {
     use horizon_client::{lan::tracking, projectiles};
-    let mut types = horizon_client::mod_content::entity_types(mods);
+    let types = horizon_client::mod_content::entity_types(mods);
     let templates = types.iter().map(|t| (t.id.clone(), t.template.clone()));
     let templates_set = tracking::register_templates(templates);
     let templates_changed = !templates_set
@@ -1704,18 +1704,27 @@ fn register_entity_types(mods: &[horizon_client::mod_content::ContentMod]) {
             .iter()
             .copied()
             .ne(types.iter().map(|t| (t.id.as_str(), t.template.as_str())));
-    types.retain(|t| t.item.is_some());
-    let set = projectiles::register_thrown_types(
-        types
+    let bindings = |template: &'static str| {
+        types.iter().filter_map(move |t| {
+            if t.template != template {
+                return None;
+            }
+            Some((t.id.as_str(), t.item.as_deref()?, t.damage))
+        })
+    };
+    let owned = |(id, item, damage): (&str, &str, f32)| (id.to_owned(), item.to_owned(), damage);
+    let thrown_changed =
+        !projectiles::register_thrown_types(bindings("minecraft:snowball").map(owned))
+            && projectiles::thrown_types()
+                .iter()
+                .map(|t| (t.id, t.item, t.damage))
+                .ne(bindings("minecraft:snowball"));
+    let arrows_changed = !projectiles::register_arrow_types(bindings("minecraft:arrow").map(owned))
+        && projectiles::arrow_types()
             .iter()
-            .filter_map(|t| Some((t.id.clone(), t.item.clone()?, t.damage))),
-    );
-    let thrown_changed = !set
-        && projectiles::thrown_types()
-            .iter()
-            .map(|t| t.id)
-            .ne(types.iter().map(|t| t.id.as_str()));
-    if templates_changed || thrown_changed {
+            .map(|t| (t.id.as_str(), t.item.as_str(), t.damage as f32))
+            .ne(bindings("minecraft:arrow"));
+    if templates_changed || thrown_changed || arrows_changed {
         log::warn!("Horizon: the mods' entity types changed; restart the game to use them");
     }
 }

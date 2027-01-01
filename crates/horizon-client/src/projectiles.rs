@@ -142,6 +142,55 @@ pub fn register_thrown_types(types: impl IntoIterator<Item = (String, String, f3
 pub fn thrown_types() -> &'static [ThrownType] {
     THROWN_TYPES.get().map_or(&[], Vec::as_slice)
 }
+/// An `ArrowItem` factory and the `Arrow` entity type it creates. Its slot
+/// indexes the client renderer table; the pickup stack can change independently.
+#[derive(Debug, PartialEq)]
+pub struct ArrowType {
+    pub id: String,
+    pub item: String,
+    pub damage: f64,
+    pub slot: usize,
+}
+
+static ARROW_TYPES: std::sync::OnceLock<Vec<ArrowType>> = std::sync::OnceLock::new();
+
+/// The startup root's arrow bindings in registry order, separate from items
+/// that can be thrown by using them in the hand.
+pub fn register_arrow_types(types: impl IntoIterator<Item = (String, String, f32)>) -> bool {
+    if ARROW_TYPES.get().is_some() {
+        return false;
+    }
+    let entries = types
+        .into_iter()
+        .enumerate()
+        .map(|(slot, (id, item, damage))| ArrowType {
+            id,
+            item,
+            damage: f64::from(damage),
+            slot,
+        });
+    ARROW_TYPES.set(entries.collect()).is_ok()
+}
+
+pub fn arrow_types() -> &'static [ArrowType] {
+    ARROW_TYPES.get().map_or(&[], Vec::as_slice)
+}
+
+pub fn arrow_type(id: &str) -> Option<&'static ArrowType> {
+    let types = arrow_types();
+    let slot = types.binary_search_by(|t| t.id.as_str().cmp(id)).ok()?;
+    Some(&types[slot])
+}
+
+pub fn arrow_by_item(item: &str) -> Option<&'static ArrowType> {
+    arrow_types().iter().find(|t| t.item == item)
+}
+
+/// `Arrow` and `SpectralArrow`, excluding `ThrownTrident`.
+pub fn is_arrow_type(id: &str) -> bool {
+    matches!(id, "minecraft:arrow" | "minecraft:spectral_arrow") || arrow_type(id).is_some()
+}
+
 /// the lib's tests' mod types, `ruby:bolt` thrown from `ruby:gem` and the
 /// tameable `ruby:hound`, `ruby:tabby` and `ruby:macaw` (a wolf, a cat and a
 /// parrot): the registries are set once per process, so every test registers
@@ -149,8 +198,10 @@ pub fn thrown_types() -> &'static [ThrownType] {
 #[cfg(test)]
 pub(crate) fn register_test_types() {
     let _ = register_thrown_types([("ruby:bolt".into(), "ruby:gem".into(), 2.0)]);
+    let _ = register_arrow_types([("ruby:dart".into(), "ruby:shaft".into(), 3.5)]);
     let _ = crate::lan::tracking::register_templates([
         ("ruby:bolt".into(), "minecraft:snowball".into()),
+        ("ruby:dart".into(), "minecraft:arrow".into()),
         ("ruby:hound".into(), "minecraft:wolf".into()),
         ("ruby:macaw".into(), "minecraft:parrot".into()),
         ("ruby:tabby".into(), "minecraft:cat".into()),
@@ -878,16 +929,22 @@ impl Projectile {
         let ProjectileKind::Arrow { effect, .. } = &self.kind else {
             return false;
         };
+        if self
+            .arrow
+            .as_ref()
+            .is_some_and(|a| a.content_type.is_some())
+        {
+            return false;
+        }
         effect.is_some_and(|(id, _)| id == "minecraft:glowing")
-            || self
-                .arrow
-                .as_ref()
-                .is_some_and(|a| a.spectral || &*a.pickup_item.item == "minecraft:spectral_arrow")
+            || self.arrow.as_ref().is_some_and(|a| a.is_spectral_type())
     }
-    /// Its entity type id (`minecraft:spectral_arrow` for a spectral arrow,
-    /// else its kind's id).
+    /// Its registered entity type, including arrows whose simulation kind
+    /// is shared with the vanilla arrow.
     pub fn entity_type(&self) -> &'static str {
-        if self.is_spectral_arrow() {
+        if let Some(t) = self.arrow.as_ref().and_then(|a| a.content_type) {
+            &t.id
+        } else if self.is_spectral_arrow() {
             "minecraft:spectral_arrow"
         } else {
             self.kind.id()
@@ -1087,6 +1144,15 @@ impl Projectile {
     pub fn set_arrow_item(&mut self, item: &crate::items::ItemStack) {
         if let Some(a) = self.arrow.as_mut() {
             a.set_item(item);
+            if let ProjectileKind::Arrow { base_damage, .. } = &mut self.kind
+                && let Some(t) = arrow_by_item(&item.item)
+            {
+                // `ArrowItem.createArrow` copies one. The entity type is a
+                // constructor choice, never changed by writing the pickup slot.
+                a.content_type = Some(t);
+                a.pickup_item.count = 1;
+                *base_damage = t.damage;
+            }
             self.can_break = can_break_from_stack(item);
         }
     }
@@ -1211,7 +1277,14 @@ impl Projectile {
             return true;
         }
         let spectral = self.is_spectral_arrow();
-        let stack = stack.unwrap_or_else(|| crate::items::ItemStack::new(self.entity_type(), 1));
+        let stack = stack.unwrap_or_else(|| {
+            let item = self
+                .arrow
+                .as_ref()
+                .and_then(|a| a.content_type)
+                .map_or_else(|| self.entity_type(), |t| t.item.as_str());
+            crate::items::ItemStack::new(item, 1)
+        });
         if let ProjectileKind::Arrow { effect: held, .. } = &mut self.kind {
             *held = effect(&stack);
         }

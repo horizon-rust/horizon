@@ -236,6 +236,8 @@ pub struct ArrowState {
     /// The block it stuck in (`lastState`).
     pub last_state: Option<BlockStateId>,
     pub pickup: Pickup,
+    /// Fixed at creation, not inferred from a later `item` or potion effect.
+    pub content_type: Option<&'static crate::projectiles::ArrowType>,
     /// Its entity type is `SpectralArrow` (the type is its own, not the pickup item's).
     pub spectral: bool,
     /// `SpectralArrow` saved duration; its constructor default is 200.
@@ -391,6 +393,7 @@ impl ArrowState {
             shake: 0,
             last_state: None,
             pickup: Pickup::Disallowed,
+            content_type: None,
             spectral: false,
             spectral_duration: 200,
             pickup_item: crate::items::ItemStack::new("minecraft:arrow", 1),
@@ -428,7 +431,8 @@ impl ArrowState {
     /// Its entity type is `SpectralArrow`: the type it loaded with, or the
     /// item it was fired as (a bow's spectral ammo).
     pub fn is_spectral_type(&self) -> bool {
-        self.spectral || &*self.pickup_item.item == "minecraft:spectral_arrow"
+        self.content_type.is_none()
+            && (self.spectral || &*self.pickup_item.item == "minecraft:spectral_arrow")
     }
     /// `SpectralArrow.readAdditionalSaveData`: the glow `Duration` of the
     /// compound being loaded, 200 when it has none. `getIntOr` is
@@ -1074,7 +1078,8 @@ impl Ticker<'_, '_, '_> {
                     id: self.p.id,
                     color,
                 });
-                self.st.pickup_item = crate::items::ItemStack::new("minecraft:arrow", 1);
+                let item = self.st.content_type.map_or("minecraft:arrow", |t| &t.item);
+                self.st.pickup_item = crate::items::ItemStack::new(item, 1);
                 if let ProjectileKind::Arrow { effect, .. } = &mut self.p.kind {
                     *effect = None;
                 }
@@ -1161,7 +1166,9 @@ impl Ticker<'_, '_, '_> {
                     self.p.id,
                     || {
                         // While ticking, the arrow state is here, outside the projectile.
-                        if self.st.is_spectral_type() {
+                        if let Some(t) = self.st.content_type {
+                            &t.id
+                        } else if self.st.is_spectral_type() {
                             "minecraft:spectral_arrow"
                         } else {
                             self.p.entity_type()
@@ -1466,7 +1473,7 @@ impl Ticker<'_, '_, '_> {
                     pos,
                     location,
                     weapon,
-                    projectile: self.p.kind.id(),
+                    projectile: self.st.content_type.map_or(self.p.kind.id(), |t| &t.id),
                     owner: self.p.owner,
                     guest: self.p.guest,
                 });

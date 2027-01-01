@@ -153,11 +153,14 @@ scan over the mods.
 
 ## What draws through registered renderers
 
-Registered renderers draw two routes:
+Registered renderers can replace these models:
 
 - content-defined thrown types: a `data/<id>/horizon/entity_type/<name>.json` using the
   `minecraft:snowball` template ([content mods](../content-mods.md)) draws the renderer's geometry
   instead of its flying item. Without a renderer, it draws its item;
+- content-defined arrows: for the `minecraft:arrow` template register the **entity type** (for
+  example `ruby:dart`), not the ammunition item (`ruby:shaft`). The renderer replaces the arrow
+  model both in flight and in the ground. With no renderer, or if it fails, the arrow model draws;
 - living types drawn as mobs, vanilla's (`minecraft:zombie`) and the content mods' living types: the
   renderer draws instead of the model and its vanilla layers.
 

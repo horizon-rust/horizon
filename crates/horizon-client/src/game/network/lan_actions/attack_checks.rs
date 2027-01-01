@@ -28,10 +28,9 @@ impl Game<'_> {
                     Target::Item(_) | Target::Orb(_) => true,
                     Target::Projectile(_) | Target::Trident(_) => {
                         let kind = self.target_type(target);
-                        if !matches!(
-                            kind.as_str(),
-                            "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident"
-                        ) {
+                        if kind != "minecraft:trident"
+                            && !horizon_client::projectiles::is_arrow_type(&kind)
+                        {
                             return None;
                         }
                         // `AbstractArrow.isAttackable` over the sent
@@ -83,10 +82,8 @@ impl Game<'_> {
                 if kind == "minecraft:eye_of_ender" {
                     return false;
                 }
-                if matches!(
-                    kind.as_str(),
-                    "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident"
-                ) {
+                if kind == "minecraft:trident" || horizon_client::projectiles::is_arrow_type(&kind)
+                {
                     return self.is_redirectable_type(&kind);
                 }
                 true
