@@ -157,6 +157,8 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
         ])
     };
     let corners = mixed(|block| block & 0x333 == 0);
+    // The middle always agrees with the noise biomes.
+    let middle = mixed(|block| block == 0x888);
     // Only cells above the level, which read its highest block, find the forest.
     let forest_on_top = mixed(|block| block >> 8 != 15);
     let crimson = biomes.saved_id("minecraft:crimson_forest");
@@ -164,8 +166,8 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
     for (case, per_block, top, noise, also) in [
         (
             "both",
-            palette("minecraft:crimson_forest"),
-            palette("minecraft:crimson_forest"),
+            middle.clone(),
+            middle,
             Some("minecraft:soul_sand_valley"),
             nothing,
         ),
@@ -191,12 +193,12 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
             tag: Tag::compound([
                 ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
                 ("status", Tag::String("minecraft:terrain".into())),
-                ("xPos", Tag::Int(1)),
+                ("xPos", Tag::Int(-1)),
                 ("zPos", Tag::Int(0)),
                 ("sections", Tag::List(sections.collect())),
             ]),
         };
-        save.write_records("region", vec![((1, 0), Some(beside))], true)
+        save.write_records("region", vec![((-1, 0), Some(beside))], true)
             .unwrap();
         let chunk = save
             .decode_full_chunk(&record, backend_tests::registry(), &biomes)
