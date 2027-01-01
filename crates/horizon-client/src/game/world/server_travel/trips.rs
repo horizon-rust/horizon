@@ -276,7 +276,7 @@ impl Game<'_> {
 
     /// TeleportTransition.missingRespawnBlock: the world spawn, in its own
     /// level.
-    fn respawn_at_world_spawn(&mut self, conn: u32, missing: RespawnConfig) {
+    fn respawn_at_world_spawn(&mut self, conn: u32, missing: Option<RespawnConfig>) {
         // The world spawn, moved inside the border when it lies outside; with none set, the
         // shared spawn with the End exit's one fallback (`fallback_spawn`): it lands at the same
         // origin column a vehicle out of the End lands at, never a second default of its own.
@@ -322,7 +322,7 @@ impl Game<'_> {
             {
                 host.hub.guests.update(i, |g| g.after_arrival = None);
             }
-            self.world_spawn_trip(conn, Some(missing));
+            self.world_spawn_trip(conn, missing);
         }
     }
 

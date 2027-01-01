@@ -284,7 +284,7 @@ impl Game<'_> {
     pub(super) fn spectator_waits(&self, trip: &Trip) -> bool {
         match trip.with {
             Some(With::Player(conn)) => self.server_trips.iter().any(|t| t.is(conn)),
-            Some(With::Entity(uuid)) => self.arrival_pending(uuid),
+            Some(With::Entity(uuid)) => self.arrival_can_land(uuid),
             _ => false,
         }
     }

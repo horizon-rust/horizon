@@ -262,7 +262,7 @@ pub(super) fn end_arrival_transition(
         .respawn_config
         .filter(|c| own_point && c.dim == game.dim)
     {
-        if !game.respawn_point_fails(c.pos)
+        if !game.respawn_point_fails(c)
             && let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)?
         {
             return Ok(Some(EndArrival {

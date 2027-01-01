@@ -2,7 +2,7 @@
 //! setInitialSpawn walks a chunk spiral around NoiseBasedChunkGenerator.
 //! getOrigin, then PlayerSpawnFinder.findSpawn picks a free column around
 //! the world spawn within the respawn radius.
-use super::Game;
+use super::{Game, respawn_anchor::RespawnConfig};
 use horizon_client::{
     Result,
     assets::Properties,
@@ -652,11 +652,16 @@ impl Game<'_> {
         self.regions.join_failed.contains(&key)
             || self.streaming.never_ready(&self.world, key.0, key.1)
     }
-    /// Whether a player's respawn block at `pos`, or a place beside it where they would stand up, is
-    /// in such a chunk.
-    pub(super) fn respawn_point_fails(&self, [x, _, z]: [i32; 3]) -> bool {
-        let sides = [(-2, -2), (-2, 2), (2, -2), (2, 2)];
-        (sides.iter()).any(|(dx, dz)| self.spawn_chunk_fails(((x + dx) >> 4, (z + dz) >> 4)))
+    /// Whether a player's respawn block, or the place beside it where they would stand up, is in
+    /// such a chunk.
+    pub(super) fn respawn_point_fails(&mut self, config: RespawnConfig) -> bool {
+        let [x, _, z] = config.pos;
+        let fails = |game: &Self, x: i32, z: i32| game.spawn_chunk_fails((x >> 4, z >> 4));
+        let mut sides = [(-2, -2), (-2, 2), (2, -2), (2, 2)].into_iter();
+        fails(self, x, z)
+            || sides.any(|(dx, dz)| fails(self, x + dx, z + dz))
+                && matches!(self.find_respawn_and_use(config, false), Ok(Some((at, ..)))
+                    if fails(self, at.x.floor() as i32, at.z.floor() as i32))
     }
     /// Whether the chunks within `reach` of a place a player is put at are in: lit, or not coming
     /// because of a failure. An error when that is the place's own chunk.

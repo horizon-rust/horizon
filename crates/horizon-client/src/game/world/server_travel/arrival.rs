@@ -51,13 +51,26 @@ impl Game<'_> {
                 continue;
             }
             let mut trip = self.server_trips.remove(k);
-            // A respawn or the way out of the End still chooses its place.
-            let chooses =
-                trip.world_spawn || trip.respawn.is_some() || trip.end && trip.dim != Dim::End;
+            // A respawn or the way out of the End still chooses its place, and a spectator
+            // taken along is where the traveller landed.
+            let chooses = trip.world_spawn
+                || trip.respawn.is_some()
+                || trip.with.is_some() && !trip.placed
+                || trip.end && trip.dim != Dim::End;
             if let Err(SpawnChunkFailed(chunk)) = ground
                 && !chooses
             {
-                self.refuse_without_ground(trip.conn, chunk);
+                let exit = trip.plan.filter(|_| !trip.placed);
+                if let Some(at) = exit.and_then(|plan| self.exit_past(&plan, chunk)) {
+                    // Their own view loads the place.
+                    let host = self.lan.as_mut().unwrap();
+                    (host.hub.guests).update(i, |g| g.position = [at.x, at.y, at.z]);
+                    trip.target = at;
+                    self.server_trips.insert(k, trip);
+                    k += 1;
+                } else {
+                    self.end_trip_without_ground(&trip, chunk);
+                }
                 continue;
             }
             if trip.placed {
@@ -82,7 +95,7 @@ impl Game<'_> {
             } else if let Some(config) = trip.respawn {
                 let (conn, consume) = (trip.conn, trip.consume);
                 // A point whose chunk cannot be generated is gone, like its block.
-                let found = (!self.respawn_point_fails(config.pos))
+                let found = (!self.respawn_point_fails(config))
                     .then(|| self.as_guest(conn, |g| g.resolve_server_respawn(config, consume)))
                     .flatten();
                 match found {
@@ -112,7 +125,7 @@ impl Game<'_> {
                             // gets one credits respawn at the world spawn.
                             self.start_server_trip(trip.conn, Dim::Overworld, None, true);
                         } else {
-                            self.respawn_at_world_spawn(trip.conn, config);
+                            self.respawn_at_world_spawn(trip.conn, Some(config));
                         }
                         // The move to the world spawn ends the player's move
                         // from the level they left.
@@ -263,7 +276,7 @@ impl Game<'_> {
                 }
             };
             if let Err(SpawnChunkFailed(chunk)) = self.ground_ready(Self::chunk_of(position), 0) {
-                self.refuse_without_ground(trip.conn, chunk);
+                self.end_trip_without_ground(&trip, chunk);
                 continue;
             }
             // PlayerRespawnPositionEvent: a deferred respawn's point is found.
@@ -355,6 +368,46 @@ impl Game<'_> {
             self.tell_mods_changed_dimension(trip.conn, trip.left, trip.dim);
         }
         self.release_held_arrivals();
+    }
+
+    /// Where a Nether portal's trip goes on whose exit is in the failed `chunk`: the next portal in
+    /// reach, else where a new one is built. None when that cannot be loaded either.
+    fn exit_past(&mut self, plan: &Plan, chunk: (i32, i32)) -> Option<Vec3> {
+        let at = match self.search_exit_portal(plan) {
+            ExitSearch::Found(at, _) | ExitSearch::Unloaded(at, _) => at,
+            ExitSearch::NoPortal => plan.approximate,
+        };
+        let at = Vec3::new(
+            f64::from(at.x) + 0.5,
+            f64::from(at.y),
+            f64::from(at.z) + 0.5,
+        );
+        let next = Self::chunk_of(at);
+        (next != chunk && !self.streaming.never_ready(&self.world, next.0, next.1)).then_some(at)
+    }
+
+    /// A trip to a place in a chunk that cannot be generated ends at the world spawn, and the player
+    /// is told why. They would be saved at that place and could not join again. From the world spawn
+    /// itself there is no other way than to send them away.
+    fn end_trip_without_ground(&mut self, trip: &Trip, chunk: (i32, i32)) {
+        let host = self.lan.as_ref();
+        let credits = host.and_then(|host| host.hub.guest(trip.conn));
+        if trip.world_spawn || credits.is_none_or(|g| g.credits_pending) {
+            self.refuse_without_ground(trip.conn, chunk);
+            return;
+        }
+        let reason = super::initial_spawn::failed_spawn_chunk(chunk);
+        log::error!("{}", reason.plain());
+        if let Some(host) = self.lan.as_ref() {
+            let content = horizon_client::lan::data::component_nbt(&reason.component());
+            let overlay = false;
+            let line = C::SystemChat(play::SystemChat { content, overlay });
+            host.hub.send_to(trip.conn, &line);
+        }
+        self.respawn_at_world_spawn(trip.conn, None);
+        if let Some(t) = self.server_trips.iter_mut().find(|t| t.is(trip.conn)) {
+            t.left = trip.left.or(t.left);
+        }
     }
 
     /// The vehicle the player rode arrives with it, at the point the player

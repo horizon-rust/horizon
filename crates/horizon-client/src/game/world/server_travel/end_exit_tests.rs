@@ -8,6 +8,7 @@ use crate::game::{
     Dim, Game,
     initial_spawn_tests::{generate_floor_but, until},
     lan::LanSettings,
+    nether_portal::exit_search_tests::plan_at,
     respawn_anchor::RespawnConfig,
 };
 use horizon_client::{
@@ -15,7 +16,7 @@ use horizon_client::{
     lan::{Joined, NetConfig, Out, PlayerSender, guest::Guest, hub::HubConfig},
 };
 use horizon_core::geometry::Vec3;
-use horizon_core::position::ChunkPos;
+use horizon_core::position::{BlockPos, ChunkPos};
 use horizon_protocol::{ids, packets::configuration::ClientInformation};
 use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -253,8 +254,8 @@ fn a_player_with_no_respawn_point_leaves_the_end_facing_the_spawn_angle() {
 }
 
 /// A respawn and the way out of the End to a point whose chunk cannot be generated, or not lit for
-/// a failed one near it, end at the world spawn. With that out of reach too the player is sent
-/// away, as one is on the way to any other such place.
+/// a failed one near it, end at the world spawn, as a trip to any other such place does. With that
+/// out of reach too the player is sent away. Through a Nether portal they get another exit.
 #[test]
 #[ignore = "daily"]
 fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
@@ -263,7 +264,8 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
         WorldSpawn,
         Bed(i32),
         EndExit(i32),
-        Portal(i32),
+        Place(i32),
+        Nether,
     }
     let spawns = [(1016, true), (1000, false)];
     let chosen = [
@@ -274,8 +276,12 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
     ];
     let chosen = chosen.map(|way| spawns.map(|(spawn, lands)| (way, spawn, lands)));
     let direct = [
-        (Way::Portal(1016), 1000, true),
-        (Way::Portal(1000), 1016, false),
+        (Way::Place(1016), 1000, true),
+        (Way::Place(1000), 1016, true),
+        (Way::Place(1000), 1000, false),
+        // The point of a block near the side of a chunk that is there.
+        (Way::Bed(1009), 1016, true),
+        (Way::Nether, 1050, true),
     ];
     for (way, spawn, lands) in chosen.into_iter().flatten().chain(direct) {
         let mut resources = None;
@@ -288,7 +294,30 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
         match way {
             Way::WorldSpawn => game.world_spawn_trip(CONN, None),
             Way::Bed(x) => game.respawn_trip(CONN, bed(x)),
-            Way::EndExit(x) | Way::Portal(x) => {
+            Way::Nether => {
+                // The closest exit portal is in a chunk without light.
+                let plan = plan_at(BlockPos::new(1024, 64, 1000));
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.update_guest(CONN, |g| g.position = [1000.5, 64.0, 1000.5])
+                    .unwrap();
+                until(game, |g| {
+                    g.world.chunks.contains_key(&(62, 62)).then_some(())
+                });
+                let portal = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:nether_portal");
+                for y in 64..67 {
+                    game.world.set(1000, y, 1000, portal.unwrap()).unwrap();
+                }
+                let mut trip = exit_trip(game);
+                (trip.end, trip.respawn, trip.plan) = (false, None, Some(plan));
+                trip.target = game.arrival_centre(&plan);
+                assert_eq!(trip.target.x, 1000.5);
+                game.server_trips.push(trip);
+            }
+            Way::EndExit(x) | Way::Place(x) => {
                 let mut trip = exit_trip(game);
                 trip.target = Vec3::new(f64::from(x) + 0.5, 64.0, 1000.5);
                 trip.respawn = matches!(way, Way::EndExit(_)).then(|| bed(x));
@@ -309,8 +338,13 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
         let case = format!("{way:?}, world spawn {spawn}");
         assert_eq!(guest.is_none_or(|g| g.disconnect_pending), !lands, "{case}");
         if let Some(guest) = guest.filter(|_| lands) {
-            assert_eq!(guest.position, [1016.5, 64.0, 1000.5], "{case}");
-            assert!(game.streaming.is_lit(63, 62), "{case}");
+            let [x, y, z] = guest.position;
+            match way {
+                Way::Nether => assert!((1008.0..1040.0).contains(&x), "{case}: {x} {y} {z}"),
+                Way::Bed(1009) => assert_eq!([x, y, z], [1009.5, 64.1, 1000.5], "{case}"),
+                _ => assert_eq!([x, y, z], [1016.5, 64.0, 1000.5], "{case}"),
+            }
+            assert!(game.streaming.is_lit(x as i32 >> 4, 62), "{case}");
         }
     }
 }

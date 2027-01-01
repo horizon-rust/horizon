@@ -26,7 +26,7 @@ fn temp_save(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-fn plan_at(at: BlockPos) -> Plan {
+pub(in crate::game) fn plan_at(at: BlockPos) -> Plan {
     Plan {
         dim: Dim::Overworld,
         approximate: at,
