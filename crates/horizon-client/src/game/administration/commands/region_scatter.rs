@@ -62,6 +62,8 @@ pub(in crate::game) struct Part {
     /// `root` is the rest of an `execute` chain from a test (`if`, `unless`) on what another game holds
     /// (`test_home`): it runs from there, with the source the chain had at the test.
     from_test: bool,
+    /// It is for a place in its sender's level: a region of another level has nothing to do with it.
+    in_level: bool,
 }
 
 /// Whom a command from another game is for in this one, where some players have had it in another game.
@@ -293,6 +295,7 @@ impl Game<'_> {
             Plan::All => None,
             Plan::Games(ids) => Some(ids.clone()),
         };
+        let in_level = !routed && matches!(plan, Plan::Games(_));
         let spread = Arc::new(Spread::new(origin));
         let selectors = match routed {
             true => Vec::new(),
@@ -300,8 +303,10 @@ impl Game<'_> {
         };
         if !selectors.is_empty() {
             let everybody = match (&to, self.lan.as_ref()) {
-                (Some(ids), _) if ids.is_empty() => Vec::new(),
-                (_, host) => host.map_or_else(Vec::new, |h| h.hub.lan.shared.roster_players()),
+                (Some(ids), _) if ids.is_empty() => None,
+                (_, host) => {
+                    Some(host.map_or_else(Vec::new, |h| h.hub.lan.shared.roster_players()))
+                }
             };
             spread.for_players(self.players_here().collect(), everybody);
         }
@@ -320,22 +325,26 @@ impl Game<'_> {
             pins: self.exec.pins.clone(),
             sums: !routed && self.scatter_sums(root),
             from_test,
+            in_level,
             holders: if routed {
                 horizon_gameplay::commands::region_scatter::holder_pins(self, root)
             } else {
                 self.exec.holder_pins.clone()
             },
         });
-        let again = Arc::downgrade(&part);
-        part.spread.set_again(Box::new(move |player| {
-            let part = again.upgrade()?;
-            let (tx, rx) = std::sync::mpsc::channel();
-            let work: Work = Box::new(move |game| match player {
-                Some(uuid) => game.run_scatter_after(&part, uuid, tx),
-                None => game.run_scatter_part(&part, tx),
-            });
-            Some((work, rx))
-        }));
+        // A routed one is for the game it is given to, and no other.
+        if !routed {
+            let again = Arc::downgrade(&part);
+            part.spread.set_again(Box::new(move |player| {
+                let part = again.upgrade()?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let work: Work = Box::new(move |game| match player {
+                    Some(uuid) => game.run_scatter_after(&part, uuid, tx),
+                    None => game.run_scatter_part(&part, tx),
+                });
+                Some((work, rx))
+            }));
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let abandoned = self.regions.abandoned.as_deref();
         let ids = tasks.spread(&part.spread, to);
@@ -381,10 +390,15 @@ impl Game<'_> {
     /// Runs a command another region sent, as its sender, at the start of this game's tick, and answers what it
     /// did. The command finds targets among what this game holds, in its own level.
     pub(in crate::game) fn run_scatter_part(&mut self, part: &Part, answer: Sender<Outcome>) {
+        // The server's game, where it waited, has made a region of another level since.
+        if part.in_level && self.regions.link.is_some() && self.dim != part.src.dim {
+            let _ = answer.send(Outcome::default());
+            return;
+        }
         // Merged regions hand their queued tasks to the survivor, which may have the command already: then it is for
         // the players alone who came with them.
         let ran = self.regions.ran_scatters.contains(&part.id);
-        let new = part.spread.reach(self.players_here());
+        let new = part.spread.reach(self.players_here(), ran);
         if ran && new.as_ref().is_none_or(Vec::is_empty) {
             let _ = answer.send(Outcome::default());
             return;
@@ -698,6 +712,7 @@ impl Game<'_> {
             holders,
             sums: false,
             from_test: false,
+            in_level: false,
         };
         self.run_scatter_part(&part, p.answer);
     }

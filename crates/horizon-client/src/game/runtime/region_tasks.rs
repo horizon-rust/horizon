@@ -104,8 +104,9 @@ pub(super) struct Spread {
 struct Players {
     /// Those it has reached, or goes after.
     reached: Vec<u128>,
-    /// Those who were on the server when it was sent, if it goes after them.
-    everybody: Vec<u128>,
+    /// Those who were on the server when it was sent. None if it is sent to the players it names: it goes after no
+    /// other.
+    everybody: Option<Vec<u128>>,
 }
 
 type Again =
@@ -126,17 +127,21 @@ impl Spread {
         let _ = self.again.set(again);
     }
     /// It may be for players: those `here` have it from the game that sends it.
-    pub(super) fn for_players(&self, here: Vec<u128>, everybody: Vec<u128>) {
+    pub(super) fn for_players(&self, here: Vec<u128>, everybody: Option<Vec<u128>>) {
         *lock(&self.players) = Some(Players {
             reached: here,
             everybody,
         });
     }
-    /// A game that has the players `here` runs it: those it reaches now. None when it isn't for players.
-    pub(super) fn reach(&self, here: impl Iterator<Item = u128>) -> Option<Vec<u128>> {
+    /// A game that has the players `here` runs it: those it reaches now. None when it isn't for players. In a game that
+    /// `ran` it before, who came to the server later is none of them.
+    pub(super) fn reach(&self, here: impl Iterator<Item = u128>, ran: bool) -> Option<Vec<u128>> {
         let mut players = lock(&self.players);
-        let reached = &mut players.as_mut()?.reached;
-        let new: Vec<u128> = here.filter(|uuid| !reached.contains(uuid)).collect();
+        let Players { reached, everybody } = players.as_mut()?;
+        let late = |uuid: &u128| ran && everybody.as_ref().is_some_and(|all| !all.contains(uuid));
+        let new: Vec<u128> = here
+            .filter(|uuid| !reached.contains(uuid) && !late(uuid))
+            .collect();
         reached.extend(&new);
         Some(new)
     }
@@ -146,7 +151,8 @@ impl Spread {
         let Some(players) = players.as_mut() else {
             return false;
         };
-        let after = players.everybody.contains(&uuid) && !players.reached.contains(&uuid);
+        let after = (players.everybody.iter().flatten()).any(|&all| all == uuid)
+            && !players.reached.contains(&uuid);
         if after {
             players.reached.push(uuid);
         }

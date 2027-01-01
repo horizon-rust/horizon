@@ -8,3 +8,6 @@ horizon-client game::regions::commands_once_tests::a_command_reaches_who_is_logg
 horizon-client game::regions::commands_once_tests::a_command_that_waits_in_a_region_that_splits_runs_in_both_halves lib daily resources
 horizon-client game::regions::commands_once_tests::a_half_that_never_arrives_goes_with_the_region_it_split_off lib daily resources
 horizon-client game::regions::commands_once_tests::a_region_that_was_let_go_adds_no_half lib daily resources
+horizon-client game::regions::commands_once_tests::a_command_given_to_one_region_runs_once_though_it_splits lib daily resources
+horizon-client game::regions::commands_once_tests::a_command_for_a_place_does_not_run_in_another_level lib daily resources
+horizon-client game::regions::commands_once_tests::a_command_does_not_reach_who_joins_after_it lib daily resources
