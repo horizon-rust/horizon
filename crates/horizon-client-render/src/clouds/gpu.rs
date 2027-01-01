@@ -152,7 +152,8 @@ impl Work {
                     mapped_at_creation: false,
                 })
             };
-            let params = buffer("Cloud key", 40, Usage::UNIFORM | Usage::COPY_DST);
+            // `Params` is 40 bytes; OpenGL (std140) rounds the block up to 48.
+            let params = buffer("Cloud key", 48, Usage::UNIFORM | Usage::COPY_DST);
             let cells = buffer("Cloud face masks and offsets", scratch, Usage::STORAGE);
             let draw = Draw {
                 command: buffer(
