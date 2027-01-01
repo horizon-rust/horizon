@@ -88,7 +88,9 @@ impl ContextBoundSampler {
 }
 impl DensitySampler for ContextBoundSampler {
     fn shape(&self) -> Option<SamplerShape<'_>> {
-        Some(SamplerShape::WorldField(self.field))
+        // The shape names the field alone, so another fallback than its own has none.
+        matches!(self.fallback.shape(), Some(SamplerShape::Constant(value)) if value == self.field.fallback())
+            .then_some(SamplerShape::WorldField(self.field))
     }
     fn slab_inputs<'a>(
         &'a self,
@@ -229,5 +231,20 @@ impl DensitySampler for BlendDensitySampler {
             buffer[index] = blender.blend_density(position, buffer[index]);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_with_another_fallback_has_no_shape() {
+        let alpha = WorldField::BlendAlpha;
+        let with =
+            |value| ContextBoundSampler::with_fallback(alpha, Arc::new(ConstantSampler(value)));
+        assert!(ContextBoundSampler::new(alpha).shape().is_some());
+        assert!(with(1.0).shape().is_some());
+        assert!(with(7.0).shape().is_none());
     }
 }

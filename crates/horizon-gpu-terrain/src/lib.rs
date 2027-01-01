@@ -550,7 +550,7 @@ impl GpuTerrain {
         let job = find(&lock(&self.tiles.jobs), pos)?;
         let index = job.index(pos)?;
         let tile = job.tile.get()?;
-        let prepared = lock(&job.prepared[index]).take()?;
+        let prepared = lock(&job.prepared[index]).take();
         let untaken = job.leave(index);
         if untaken == Some(job.chunks()) {
             // Room for another tile. The lock, so that who prepares them doesn't miss it.
@@ -560,6 +560,8 @@ impl GpuTerrain {
         if untaken == Some(1) {
             self.tiles.done(&job);
         }
+        // None where only the CPU can make the chunk, which counts as taken all the same.
+        let prepared = prepared?;
         let tile = tile.as_ref()?;
         tile.index(pos)?;
         let broken = |why: &dyn std::fmt::Display| {

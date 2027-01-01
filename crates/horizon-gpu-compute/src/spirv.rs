@@ -4,7 +4,10 @@
 //!
 //! A body is made of calls to the shader's own functions, a few float operations and branches. Functions
 //! are found by name; those the bodies call take `const` parameters, which are passed by value.
-use std::{collections::HashMap, fmt};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt,
+};
 
 /// The value or type with this number.
 pub type Id = u32;
@@ -111,13 +114,18 @@ struct Signature {
 pub struct Module {
     header: [u32; 5],
     instructions: Vec<Vec<u32>>,
-    names: HashMap<String, Id>,
+    names: HashMap<Id, String>,
     functions: HashMap<String, Signature>,
     /// Types and constants by their words without their own number, to use one again.
     known: HashMap<Vec<u32>, Id>,
     globals: Vec<u32>,
+    /// What is written in the place of a stub's body, by the function's number.
+    bodies: BTreeMap<Id, Written>,
+}
+struct Written {
+    words: Vec<u32>,
+    /// What may not be fused with another operation.
     exact: Vec<Id>,
-    bodies: HashMap<Id, Vec<u32>>,
 }
 
 fn text(words: &[u32]) -> String {
@@ -151,8 +159,7 @@ impl Module {
             functions: HashMap::new(),
             known: HashMap::new(),
             globals: Vec::new(),
-            exact: Vec::new(),
-            bodies: HashMap::new(),
+            bodies: BTreeMap::new(),
         };
         out.index();
         Ok(out)
@@ -162,7 +169,7 @@ impl Module {
         for i in &self.instructions {
             match i[0] & 0xffff {
                 op::NAME => {
-                    self.names.insert(text(&i[2..]), i[1]);
+                    self.names.insert(i[1], text(&i[2..]));
                 }
                 op::TYPE_FUNCTION => {
                     types.insert(i[1], i[3..].to_vec());
@@ -179,10 +186,9 @@ impl Module {
                 _ => {}
             }
         }
-        let named: HashMap<Id, &String> = self.names.iter().map(|(n, id)| (*id, n)).collect();
         for i in &self.instructions {
             if i[0] & 0xffff == op::FUNCTION
-                && let Some(name) = named.get(&i[2])
+                && let Some(name) = self.names.get(&i[2])
                 && let Some((name, _)) = name.split_once('(')
             {
                 let signature = Signature {
@@ -225,13 +231,14 @@ impl Module {
 
     /// Gives the specialization constant `name` its value. Nothing if the shader doesn't have it.
     pub fn set(&mut self, name: &str, value: Value) -> Result<(), Error> {
-        let Some(&id) = self.names.get(name) else {
-            return Ok(());
-        };
-        let of = self.type_of(value);
-        let found = (self.instructions.iter_mut())
-            .find(|i| i.len() > 2 && i[2] == id && matches!(i[0] & 0xffff, 48..=50));
+        // A parameter or a variable may have the same name.
+        let names = &self.names;
+        let found = self.instructions.iter().position(|i| {
+            matches!(i[0] & 0xffff, 48..=50) && names.get(&i[2]).is_some_and(|n| n == name)
+        });
         let Some(found) = found else { return Ok(()) };
+        let of = self.type_of(value);
+        let found = &mut self.instructions[found];
         if found[1] != of {
             return error(format!("{name} is of another type"));
         }
@@ -277,6 +284,7 @@ impl Module {
         let mut body = Body {
             module: self,
             words,
+            exact: Vec::new(),
             block,
             open: true,
         };
@@ -290,8 +298,8 @@ impl Module {
                 None => put(&mut body.words, op::UNREACHABLE, &[]),
             }
         }
-        let words = body.words;
-        self.bodies.insert(signature.id, words);
+        let Body { words, exact, .. } = body;
+        self.bodies.insert(signature.id, Written { words, exact });
         Ok(())
     }
 
@@ -308,6 +316,10 @@ impl Module {
         }
         if self.functions.get(name).is_none_or(|f| f.result != of) {
             return error(format!("no list {name} of that type"));
+        }
+        let alike = |v: &Value| v.type_words() == first.type_words();
+        if !(entries.iter()).all(|e| e.len() == width && e.iter().all(alike)) {
+            return error(format!("the entries of {name} are not alike"));
         }
         let mut parts = Vec::new();
         for entry in entries {
@@ -337,12 +349,24 @@ impl Module {
     /// The finished shader.
     pub fn finish(&self) -> Vec<u32> {
         let mut out = self.header.to_vec();
+        // The parameters and variables of the stubs, which go with their bodies.
+        let (mut gone, mut replaced) = (HashSet::new(), false);
+        for i in &self.instructions {
+            match i[0] & 0xffff {
+                op::FUNCTION => replaced = self.bodies.contains_key(&i[2]),
+                op::FUNCTION_PARAMETER | op::VARIABLE if replaced => _ = gone.insert(i[2]),
+                _ => {}
+            }
+        }
         let (mut decorated, mut globals, mut skipping) = (false, false, false);
         for i in &self.instructions {
             let code = i[0] & 0xffff;
+            if matches!(code, op::NAME | op::DECORATE) && gone.contains(&i[1]) {
+                continue;
+            }
             if !decorated && (19..=39).contains(&code) {
                 decorated = true;
-                for &id in &self.exact {
+                for &id in self.bodies.values().flat_map(|body| &body.exact) {
                     put(&mut out, op::DECORATE, &[id, NO_CONTRACTION]);
                 }
             }
@@ -353,7 +377,7 @@ impl Module {
                 }
                 if let Some(body) = self.bodies.get(&i[2]) {
                     out.extend(i);
-                    out.extend(body);
+                    out.extend(&body.words);
                     skipping = true;
                 }
             }
@@ -379,6 +403,7 @@ pub struct Choice {
 pub struct Body<'m> {
     module: &'m mut Module,
     words: Vec<u32>,
+    exact: Vec<Id>,
     block: Id,
     /// False after a return, until the next block.
     open: bool,
@@ -425,7 +450,7 @@ impl Body<'_> {
     fn arithmetic(&mut self, code: u32, a: Id, b: Id) -> Id {
         let of = self.module.type_of(Value::Float(0.0));
         let id = self.emit(code, of, &[a, b]);
-        self.module.exact.push(id);
+        self.exact.push(id);
         id
     }
     pub fn add(&mut self, a: Id, b: Id) -> Id {
@@ -470,7 +495,7 @@ impl Body<'_> {
             .global(vec![op::CONSTANT_COMPOSITE, of, a, b], 1)
     }
     /// What follows only runs where `condition` holds, up to [`Self::otherwise`], and what follows that only
-    /// elsewhere, up to [`Self::end`].
+    /// elsewhere, up to [`Self::end`]. Both sides have to give a value: neither may return.
     pub fn choose(&mut self, condition: Id) -> Choice {
         let [first, second, merge] = std::array::from_fn(|_| self.module.next());
         put(&mut self.words, op::SELECTION_MERGE, &[merge, 0]);
@@ -488,12 +513,14 @@ impl Body<'_> {
     }
     /// The first side gives the `float` `value`.
     pub fn otherwise(&mut self, choice: &mut Choice, value: Id) {
+        debug_assert!(self.open, "a side of a choice has returned");
         choice.from = [value, self.block];
         put(&mut self.words, op::BRANCH, &[choice.merge]);
         self.start(choice.second);
     }
     /// The second side gives `value`. What the side that ran gave.
     pub fn end(&mut self, choice: Choice, value: Id) -> Id {
+        debug_assert!(self.open, "a side of a choice has returned");
         let [first, from] = choice.from;
         let block = self.block;
         put(&mut self.words, op::BRANCH, &[choice.merge]);
@@ -552,6 +579,7 @@ mod tests {
         };
         name(&mut words, 3, "size");
         name(&mut words, 5, "value(u1;");
+        name(&mut words, 7, "size");
         for (code, operands) in [
             (op::TYPE_INT, &[1, 32, 0][..]),
             (op::TYPE_FLOAT, &[2, 32]),
@@ -608,6 +636,9 @@ mod tests {
         );
         assert_eq!(sum[3], 6);
         assert_eq!(instructions(&words, op::RETURN_VALUE), [[sum[1]]]);
+        // The stub's parameter is gone, and its name with it.
+        let named = instructions(&words, op::NAME);
+        assert_eq!(named.iter().map(|i| i[0]).collect::<Vec<_>>(), [3, 5]);
         // It is never fused with another operation.
         assert_eq!(
             instructions(&words, op::DECORATE),
@@ -623,5 +654,9 @@ mod tests {
         module.table("value", &[vec![Value::Float(2.0)]]).unwrap();
         assert!(module.table("value", &[vec![Value::Uint(2)]]).is_err());
         assert!(module.table("value", &[]).is_err());
+        let mixed = [vec![Value::Float(2.0)], vec![Value::Uint(3)]];
+        assert!(module.table("value", &mixed).is_err());
+        let uneven = [vec![Value::Float(2.0)], vec![Value::Float(3.0); 2]];
+        assert!(module.table("value", &uneven).is_err());
     }
 }
