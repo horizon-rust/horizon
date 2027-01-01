@@ -32,8 +32,8 @@ fn upgraded(at: (i32, i32), beside: &[Chunk], december: bool) -> Chunk {
             return 0;
         }
         match beside.iter().find(|c| (c.x, c.z) == (x >> 2, z >> 2)) {
-            Some(c) if december => c.biome(x * 4 + 2 & 15, y * 4 + 2, z * 4 + 2 & 15),
-            Some(c) => c.biome(x * 4 & 15, (y * 4).clamp(0, 255), z * 4 & 15),
+            Some(c) if december => c.biome((x * 4 + 2) & 15, y * 4 + 2, (z * 4 + 2) & 15),
+            Some(c) => c.biome((x * 4) & 15, (y * 4).clamp(0, 255), (z * 4) & 15),
             None => {
                 let [x, z] = [(x, at.0), (z, at.1)].map(|(v, c)| v.clamp(c * 4, c * 4 + 3));
                 biomes().saved_id(cell([x, y.clamp(0, 63), z]))
