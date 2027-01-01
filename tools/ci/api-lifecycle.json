@@ -78,6 +78,20 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Entity draw distance and frustum culling",
+      "owner": "Rendering",
+      "design": 31460,
+      "level": "preview",
+      "items": [
+        "method:EntityRenderers::set_frustum_culling",
+        "method:EntityRenderers::set_view_distance"
+      ],
+      "calls": [
+        "EntityRenderers::set_frustum_culling",
+        "EntityRenderers::set_view_distance"
+      ]
     }
   ]
 }
