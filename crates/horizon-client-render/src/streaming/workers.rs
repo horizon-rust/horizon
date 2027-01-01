@@ -171,7 +171,6 @@ pub(super) struct Shared {
     /// The crash stop's abort (`abort_generation_for_a_crash`): the save gives
     /// up on the jobs out too, whose worker may be the one that panicked.
     pub(super) crashed: std::sync::atomic::AtomicBool,
-    pub(super) decoration_log: super::decoration_log::DecorationLog,
     /// The panic hook's emergency signal, set before the server teardown
     /// reaches `abort_generation`. The load and save waits check this so a
     /// worker panic does not leave them blocked until the server notices.
@@ -187,7 +186,6 @@ impl Shared {
             meshes: Mutex::default(),
             aborted: std::sync::atomic::AtomicBool::new(false),
             crashed: std::sync::atomic::AtomicBool::new(false),
-            decoration_log: Default::default(),
             emergency: std::sync::OnceLock::new(),
         }
     }

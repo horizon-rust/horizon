@@ -569,11 +569,6 @@ impl Streaming {
                     decorated.contains(&(x, z)) || chunks.contains_key(&(x, z))
                 });
             self.order_area = area;
-            self.shared.decoration_log.ranked(
-                self.center,
-                self.radius,
-                self.decoration_order.ticket_slots(),
-            );
             // A chunk that was held back may be free to go now.
             self.ready.reset();
             let ranges = Ranges {
