@@ -26,7 +26,7 @@ use horizon_core::geometry::{Aabb, Vec3};
 use std::io::{Read, Write};
 
 /// The layout of the file. A build writes `FORMAT` and reads `LEGACY_FORMAT..=FORMAT`.
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 13;
 const LEGACY_FORMAT: u32 = 7;
 /// Added the fight and its participants; the last format without effects in a status.
 const FIGHT_FORMAT: u32 = 8;
@@ -1244,8 +1244,9 @@ impl Window {
         gz.finish()
     }
 
-    /// Reads formats v7 and v8 (legacy), v9 (launch levels), v10 (launch strengths)
-    /// through v11 (per-turn aligned boxes) and v12 (compound colliders).
+    /// Reads formats v7 and v8 (legacy), v9 (launch levels), v10 (launch strengths),
+    /// v11 (per-turn aligned boxes), v12 (the item use the client was told of),
+    /// and v13 (compound colliders).
     pub fn from_bytes(file: &[u8]) -> Result<Self> {
         let mut bytes = Vec::new();
         flate2::read::GzDecoder::new(file)
