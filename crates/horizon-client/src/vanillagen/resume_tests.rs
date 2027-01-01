@@ -215,7 +215,8 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
             // Builds of December 2026 saved the biomes of a chunk they had loaded too high, and
             // higher again each time: from the level's floor, counted from the column's.
             let moved = (shape.min_y - shape.column().min_y()) as usize / 16;
-            for times in 1..=2 * usize::from(moved > 0) {
+            let all = shape.section_count().checked_div(moved);
+            for times in all.into_iter().flat_map(|all| [1, 2, all]) {
                 let mut saved = save
                     .load_proto(x, z, &assets.registry, &biomes)
                     .expect("saved proto chunk");
@@ -228,6 +229,19 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
                 let repaired = record(&new, &Some(proto));
                 assert_eq!(repaired, stored, "{dimension} {x} {z}, moved {times} times");
             }
+            // Biomes the generator no longer makes stay, over the same filler too.
+            let mut saved = save
+                .load_proto(x, z, &assets.registry, &biomes)
+                .expect("saved proto chunk");
+            let gone = biomes.saved_id("test:gone").into();
+            let noise: Vec<_> = (0..shape.section_count())
+                .map(|i| PalettedContainer::new(BIOME_STRATEGY, if i < moved { 0 } else { gone }))
+                .collect();
+            saved.noise_biomes = Some(noise.clone());
+            let mut proto = new.resume_proto(&mut new_worker, &saved).expect("resumed");
+            new.restore_proto(&mut proto, saved);
+            let kept = new.saved_proto(&proto).expect("saved form").noise_biomes;
+            assert_eq!(kept, Some(noise), "{dimension} {x} {z}");
         }
         for z in 1..side - 1 {
             for x in side / 2..side - 1 {

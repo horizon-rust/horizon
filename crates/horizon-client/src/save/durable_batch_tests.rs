@@ -93,5 +93,18 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
         let mut chunk = Chunk::with_layout(cx, cz, crate::chunk::ColumnLayout::default());
         save.bake_upgraded_biomes(&tag, &mut chunk, &biomes);
     }
+    // The level's lowest and highest biomes reach its ends, whatever the column holds past them.
+    let shape = LevelShape::NETHER;
+    let save = SaveDir::new(dir.clone(), shape);
+    let wastes = biomes.saved_id("minecraft:nether_wastes");
+    let mut chunk = Chunk::with_layout(0, 0, shape.column());
+    let blocks = || (0..256).flat_map(|y| (0..256).map(move |i| (i & 15, y, i >> 4)));
+    for (x, y, z) in blocks() {
+        chunk.set_biome_block(x, y, z, wastes);
+    }
+    save.bake_upgraded_biomes(&tag, &mut chunk, &biomes);
+    for (x, y, z) in blocks() {
+        assert_eq!(chunk.biome(x, y, z), wastes, "{x} {y} {z}");
+    }
     let _ = fs::remove_dir_all(&dir);
 }

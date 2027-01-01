@@ -482,6 +482,8 @@ impl SaveDir {
             .map_or_else(|| horizon_core::biome::obfuscate_seed(0), |c| c.biome_seed);
         let pos = ChunkPos::new(chunk.x, chunk.z);
         let layout = chunk.layout();
+        // `ChunkAccess.getNoiseBiome` clamps to the level's sections; the column may have more.
+        let (floor, top) = (self.shape.min_y, self.shape.min_y + self.shape.height - 1);
         let mut neighbours = HashMap::new();
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -514,7 +516,7 @@ impl SaveDir {
             layout.height(),
             seed,
             |[x, y, z]| {
-                let y = y.clamp(layout.min_y() >> 2, (layout.max_y() - 1) >> 2);
+                let y = y.clamp(floor >> 2, top >> 2);
                 if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 2)) {
                     let index = if palette.strategy().entries() == 64 {
                         (y & 3) << 4 | (z & 3) << 2 | (x & 3)

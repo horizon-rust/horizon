@@ -333,29 +333,38 @@ impl VanillaTerrain {
             .collect()
     }
     /// Whether `saved` was written by a Horizon build of December 2026 that had loaded the chunk
-    /// before. It counted the record's sections from the column's floor and wrote them from the
-    /// level's: in a level with a higher floor than the column's, the biomes moved up by the
-    /// difference and the first biome of the table filled the sections below. The generator's own
-    /// are what the record held before that.
+    /// before. Each time it counted the record's sections from the column's floor and wrote them
+    /// from the level's: in a level with a higher floor than the column's, the biomes moved up by
+    /// the difference and the table's first biome filled the sections below. Only a record whose
+    /// other sections are the generator's own, moved, is taken for one.
     fn noise_biomes_saved_too_high(
         &self,
         saved: &[PalettedContainer],
         chunk: &ProtoChunk,
         column_min_y: i32,
     ) -> bool {
-        let moved = usize::try_from((chunk.terrain.min_y() - column_min_y) >> 4).unwrap_or(0);
-        let filler = |id: &horizon_world::worldgen::biome::BiomeId| {
-            self.biome_map.get(id.0 as usize) == Some(&0)
-        };
-        moved > 0
-            && saved
-                .iter()
-                .take(moved)
-                .all(|section| section.is_uniform(0))
-            && !chunk
-                .noise_biome_sections()
-                .take(moved)
-                .all(|s| s.iter().all(filler))
+        let step = usize::try_from((chunk.terrain.min_y() - column_min_y) >> 4).unwrap_or(0);
+        if step == 0 || !saved.iter().take(step).all(|s| s.is_uniform(0)) {
+            return false;
+        }
+        let generated: Vec<[u32; 64]> = chunk
+            .noise_biome_sections()
+            .map(|section| {
+                let id = |id: horizon_world::worldgen::biome::BiomeId| {
+                    u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0))
+                };
+                section.map(id)
+            })
+            .collect();
+        (1..=saved.len().div_ceil(step)).any(|times| {
+            let (filler, moved) = saved.split_at((times * step).min(saved.len()));
+            filler.iter().all(|section| section.is_uniform(0))
+                && moved.iter().zip(&generated).all(|(section, generated)| {
+                    let mut values = [0u32; 64];
+                    section.unpack(&mut values);
+                    values == *generated
+                })
+        })
     }
     /// Generated native entities use their declared type; undeclared signs
     /// keep their template's vanilla type and start with editable text.
