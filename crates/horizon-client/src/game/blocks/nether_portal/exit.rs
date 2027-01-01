@@ -305,7 +305,7 @@ impl Game<'_> {
         let radius = if to_nether { 16 } else { 128 };
         let mut portals = self.portal_blocks_in(side, plan.approximate, radius, include_saved)?;
         let (min_section, max_section) = if to_nether { (0, 15) } else { (-4, 19) };
-        let found = loop {
+        let (found, chunks) = loop {
             let Some(found) = closest_portal(
                 &portals,
                 plan.approximate,
@@ -320,9 +320,9 @@ impl Game<'_> {
             let chunks = exit_rectangle_chunks(&portals, found);
             let never = |&(x, z): &(i32, i32)| self.streaming.never_ready(&self.world, x, z);
             if !include_saved || !chunks.iter().any(never) {
-                break found;
+                break (found, chunks);
             }
-            portals.retain(|p| !chunks.contains(&(p.x >> 4, p.z >> 4)));
+            portals.retain(|p| *p != found);
         };
         if include_saved {
             // `PoiManager.ensureLoadedAndValid` loads every chunk the search reads,
@@ -331,7 +331,6 @@ impl Game<'_> {
             // the level the world answers air for the others, and the rectangle
             // would be clipped to the loaded part (`getLargestRectangleAround`).
             // Wait for all of them instead.
-            let chunks = exit_rectangle_chunks(&portals, found);
             if chunks
                 .iter()
                 .any(|&(x, z)| !side.world.chunks.contains_key(&(x, z)))

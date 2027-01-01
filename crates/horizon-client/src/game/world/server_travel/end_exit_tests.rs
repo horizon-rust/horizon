@@ -266,6 +266,7 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
         EndExit(i32),
         Place(i32),
         Nether,
+        Reset,
     }
     let spawns = [(1016, true), (1000, false)];
     let chosen = [
@@ -282,6 +283,8 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
         // The point of a block near the side of a chunk that is there.
         (Way::Bed(1009), 1016, true),
         (Way::Nether, 1050, true),
+        // While a level reset looks for the world spawn there is none.
+        (Way::Reset, 1000, false),
     ];
     for (way, spawn, lands) in chosen.into_iter().flatten().chain(direct) {
         let mut resources = None;
@@ -315,6 +318,14 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
                 (trip.end, trip.respawn, trip.plan) = (false, None, Some(plan));
                 trip.target = game.arrival_centre(&plan);
                 assert_eq!(trip.target.x, 1000.5);
+                game.server_trips.push(trip);
+            }
+            Way::Reset => {
+                game.level.world_spawn = None;
+                game.spawn = Some(Vec3::new(1000.5, 64.0, 1000.5));
+                let mut trip = exit_trip(game);
+                trip.target = Vec3::new(1000.5, 64.0, 1000.5);
+                (trip.end, trip.respawn) = (false, None);
                 game.server_trips.push(trip);
             }
             Way::EndExit(x) | Way::Place(x) => {

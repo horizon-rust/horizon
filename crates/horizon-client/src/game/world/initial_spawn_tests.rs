@@ -162,15 +162,21 @@ fn a_saved_place_opens_beside_a_failed_chunk_and_not_in_one() {
 #[test]
 #[ignore = "daily"]
 fn a_join_ends_when_chunks_of_its_spawn_fail_to_generate() {
-    for (x, lands) in [(1016.5, true), (1000.5, false), (968.5, false)] {
+    let places = [(1016.5, true), (1000.5, false), (968.5, false)];
+    for (from_nether, (x, lands)) in [false, true].map(|n| places.map(|p| (n, p))).concat() {
         native_guest_turn_tests::with_guests(|game| {
             assert!(game.ui.rules.set_string("respawn_radius", "0"));
             // The chunk of block (968, 1000).
             generate_floor_but(game, |x, z| (x, z) == (60, 62));
             let hub = &mut game.lan.as_mut().unwrap().hub;
             hub.update_guest(13, |g| g.placed = false).unwrap();
+            // The level of somebody else can be in place when the join is read.
+            if from_nether {
+                game.enter_level(crate::game::Dim::Nether).unwrap();
+            }
             game.lan_guest_joined(13, &[], [x, 64.0, 1000.5]);
             assert_eq!(game.pending_spawns.len(), 1);
+            game.enter_level(crate::game::Dim::Overworld).unwrap();
             let mut turns = 0;
             until(game, |game| {
                 // Somebody exploring, whose chunks are in flight meanwhile.

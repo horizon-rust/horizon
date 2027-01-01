@@ -392,7 +392,9 @@ impl Game<'_> {
     fn end_trip_without_ground(&mut self, trip: &Trip, chunk: (i32, i32)) {
         let host = self.lan.as_ref();
         let credits = host.and_then(|host| host.hub.guest(trip.conn));
-        if trip.world_spawn || credits.is_none_or(|g| g.credits_pending) {
+        // A level reset looks for its spawn before there is one to send them to.
+        let nowhere = trip.world_spawn || self.border_adjusted_world_spawn().is_none();
+        if nowhere || credits.is_none_or(|g| g.credits_pending) {
             self.refuse_without_ground(trip.conn, chunk);
             return;
         }

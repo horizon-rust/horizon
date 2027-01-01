@@ -2977,6 +2977,9 @@ fn a_failure_holds_back_every_column_that_needs_it() {
         fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
             unreachable!("nothing runs")
         }
+        fn generated(&self, proto: &Proto) -> bool {
+            *proto.downcast_ref().unwrap()
+        }
         fn finish(&self, _: Proto) -> Chunk {
             unreachable!("nothing runs")
         }
@@ -3020,6 +3023,14 @@ fn a_failure_holds_back_every_column_that_needs_it() {
         assert!(never(decorates, true, (15, 0), &as_is), "one to the west");
         assert!(!never(decorates, true, (11, 0), &as_is), "five to the west");
     }
+    // A failure that only the decoration of (2, 0) finds.
+    let found_late = |s: &mut Streaming, w: &mut World| {
+        s.failed.clear();
+        s.protos.insert((3, 0), None);
+        let region = std::array::from_fn(|i| Box::new(i != 5) as Proto);
+        s.receive_decorated(2, 0, region, Vec::new(), FinalWrites::default(), w);
+    };
+    assert!(never(true, false, (3, 0), &found_late));
     let decorated = |s: &mut Streaming, _: &mut World| s.decorated.extend(row(2));
     assert!(!never(true, false, (3, 0), &decorated));
     let saved = |_: &mut Streaming, w: &mut World| {
