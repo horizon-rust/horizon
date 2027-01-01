@@ -11,47 +11,94 @@ pub fn load_dedicated_lists(
     white: &mut WhiteList,
     warn: impl Fn(&str),
 ) -> Result<(), String> {
-    let save = |what: &str, result: std::io::Result<()>| {
-        if let Err(e) = result {
-            warn(&format!("Failed to save {what}: {e}"));
+    let bans_text = load(bans, "user banlist", &warn)?;
+    let bans_json = pending_save(bans, bans_text.as_deref());
+    let ip_bans_text = load(ip_bans, "ip banlist", &warn)?;
+    let ip_bans_json = pending_save(ip_bans, ip_bans_text.as_deref());
+    let operators = load(ops, "operators list", &warn);
+    let ops_json = match &operators {
+        Ok(text) => pending_save(ops, text.as_deref()),
+        Err(e) => {
+            // Keep the original file for repair instead of overwriting it with an empty or partial list.
+            warn(&format!("{e}. Leaving the operators file unchanged."));
+            None
         }
     };
-    load(bans, "user banlist", &warn)?;
-    save("user banlist", bans.save());
-    load(ip_bans, "ip banlist", &warn)?;
-    save("ip banlist", ip_bans.save());
-    let operators = load(ops, "operators list", &warn);
-    if let Err(e) = &operators {
-        // Keep the original file for repair instead of overwriting it with an empty or partial list.
-        warn(&format!("{e}. Leaving the operators file unchanged."));
-    }
     if let Err(e) = white.load() {
         warn(&format!("Failed to load white-list: {e}"));
     }
-    if operators.is_ok() {
-        save("operators list", ops.save());
-    }
-    if !white.file.exists() {
-        save("white-list", white.save());
+    let white_json = (!white.file.exists()).then(|| white.to_json());
+    // Save any missing or reformatted list files in parallel so each durable
+    // flush doesn't serialize behind the previous one on startup.
+    let mut warnings: [Option<String>; 4] = [None, None, None, None];
+    std::thread::scope(|scope| {
+        let h_bans = bans_json.as_deref().map(|json| {
+            let file = bans.file.as_path();
+            scope.spawn(move || {
+                BanList::write_file(file, json)
+                    .err()
+                    .map(|e| format!("Failed to save user banlist: {e}"))
+            })
+        });
+        let h_ip = ip_bans_json.as_deref().map(|json| {
+            let file = ip_bans.file.as_path();
+            scope.spawn(move || {
+                IpBanList::write_file(file, json)
+                    .err()
+                    .map(|e| format!("Failed to save ip banlist: {e}"))
+            })
+        });
+        let h_ops = ops_json.as_deref().map(|json| {
+            let file = ops.file.as_path();
+            scope.spawn(move || {
+                OpList::write_file(file, json)
+                    .err()
+                    .map(|e| format!("Failed to save operators list: {e}"))
+            })
+        });
+        let h_white = white_json.as_deref().map(|json| {
+            let file = white.file.as_path();
+            scope.spawn(move || {
+                WhiteList::write_file(file, json)
+                    .err()
+                    .map(|e| format!("Failed to save white-list: {e}"))
+            })
+        });
+        warnings[0] = h_bans.and_then(|h| h.join().unwrap());
+        warnings[1] = h_ip.and_then(|h| h.join().unwrap());
+        warnings[2] = h_ops.and_then(|h| h.join().unwrap());
+        warnings[3] = h_white.and_then(|h| h.join().unwrap());
+    });
+    for message in warnings.into_iter().flatten() {
+        warn(&message);
     }
     Ok(())
 }
 
-fn load<E: Entry>(list: &mut UserList<E>, what: &str, warn: &impl Fn(&str)) -> Result<(), String> {
-    match list.load_detailed() {
-        Ok(()) => {}
-        Err(LoadError::Read(e)) => warn(&format!(
-            "Failed to load {what}: {}: {e}",
-            list.file.display()
-        )),
-        Err(LoadError::Parse(e)) => {
-            return Err(format!(
+fn pending_save<E: Entry>(list: &UserList<E>, loaded_text: Option<&str>) -> Option<String> {
+    let json = list.to_json();
+    (loaded_text != Some(json.as_str())).then_some(json)
+}
+
+fn load<E: Entry>(
+    list: &mut UserList<E>,
+    what: &str,
+    warn: &impl Fn(&str),
+) -> Result<Option<String>, String> {
+    match list.load_detailed_with_text() {
+        Ok(text) => Ok(text),
+        Err(LoadError::Read(e)) => {
+            warn(&format!(
                 "Failed to load {what}: {}: {e}",
                 list.file.display()
             ));
+            Ok(None)
         }
+        Err(LoadError::Parse(e)) => Err(format!(
+            "Failed to load {what}: {}: {e}",
+            list.file.display()
+        )),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -127,6 +174,34 @@ mod tests {
         );
         for file in ["banned-ips.json", "ops.json", "whitelist.json"] {
             assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), "[]");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unchanged_lists_are_not_rewritten_on_reopen() {
+        let dir = crate::durable::scratch_dir("unchanged-lists");
+        start(&dir).unwrap();
+        let before: Vec<_> = [
+            "banned-players.json",
+            "banned-ips.json",
+            "ops.json",
+            "whitelist.json",
+        ]
+        .into_iter()
+        .map(|file| {
+            let path = dir.join(file);
+            (file, fs::metadata(&path).unwrap().modified().unwrap())
+        })
+        .collect();
+        // Second startup should leave already-canonical list files untouched.
+        start(&dir).unwrap();
+        for (file, modified) in before {
+            assert_eq!(
+                fs::metadata(dir.join(file)).unwrap().modified().unwrap(),
+                modified,
+                "{file} should not be rewritten when unchanged"
+            );
         }
         fs::remove_dir_all(dir).unwrap();
     }

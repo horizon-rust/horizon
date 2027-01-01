@@ -450,35 +450,59 @@ pub(super) fn gameplay_tables(
     progress: &Progress,
     occlusion: &SharedOcclusion,
 ) -> std::result::Result<GameplayTables, String> {
-    let facts_step = startup::step("core.block_facts");
-    // The game folder's snapshot when it matches this build and these
-    // sources: parsing the two documents below is most of this step.
-    let mut behaviours_read = Some(Vec::new());
-    let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, &assets.registry) {
-        Some(facts) => (facts, None),
-        None => {
-            // Stamps of the sources before they are read, so the background
-            // snapshot store can skip its write if they change under the
-            // load (metadata only; the hash stays on the store's thread).
-            let stamps_before = horizon_world::level::data::snapshots::source_stamps(root).ok();
-            // Read whole, then parsed from the buffer: `serde_json::from_reader`
-            // pulls through a `BufReader` and is measurably slower on a file this
-            // size than one read plus `from_slice`, which is how `BlockFacts` next
-            // door already reads its own. Same value either way.
-            let behaviour_json: serde_json::Value =
-                horizon_world::json_file::read(&root.join("block-behaviours.json"))
+    // Load block-facts-independent motion inputs (`movement-properties.nbt`,
+    // `attributes.json`, `block-tags.json`, landing, health) concurrently with
+    // `BlockFacts` so `core.motion` does not serialize behind `core.block_facts`.
+    let (facts, behaviour_sources, behaviours_read, pre_motion) = std::thread::scope(|scope| {
+        let pre_motion = Step::spawn(scope, parallel, "motion-pre", || {
+            startup::time("core.motion_pre", || {
+                let inventory = horizon_mod_package::enabled::EnabledMods::read(root)
                     .map_err(|e| e.to_string())?;
-            let (facts, gameplay_projection) =
-                BlockFacts::load_with_projection(root, &assets.registry, &behaviour_json, parallel)
+                let conditions =
+                    horizon_world::conditions::LoadConditions::new(inventory.server_ids());
+                MotionResources::load_pre_facts(root, assets, &conditions)
+                    .map_err(|e| e.to_string())
+            })
+        });
+        let facts_step = startup::step("core.block_facts");
+        // The game folder's snapshot when it matches this build and these
+        // sources: parsing the two documents below is most of this step.
+        let mut behaviours_read = Some(Vec::new());
+        let facts_result: std::result::Result<_, String> =
+            match BlockFacts::load_snapshot(root, &assets.registry) {
+                Some(facts) => Ok((facts, None)),
+                None => {
+                    // Stamps of the sources before they are read, so the background
+                    // snapshot store can skip its write if they change under the
+                    // load (metadata only; the hash stays on the store's thread).
+                    let stamps_before =
+                        horizon_world::level::data::snapshots::source_stamps(root).ok();
+                    // Read whole, then parsed from the buffer: `serde_json::from_reader`
+                    // pulls through a `BufReader` and is measurably slower on a file this
+                    // size than one read plus `from_slice`, which is how `BlockFacts` next
+                    // door already reads its own. Same value either way.
+                    let behaviour_json: serde_json::Value =
+                        horizon_world::json_file::read(&root.join("block-behaviours.json"))
+                            .map_err(|e| e.to_string())?;
+                    let (facts, gameplay_projection) = BlockFacts::load_with_projection(
+                        root,
+                        &assets.registry,
+                        &behaviour_json,
+                        parallel,
+                    )
                     .map_err(|e| e.to_string())?;
-            if let Some(stamps_before) = &stamps_before {
-                facts.store_snapshot(root, &assets.registry, stamps_before);
-            }
-            behaviours_read = stamps_before;
-            (facts, Some((behaviour_json, gameplay_projection)))
-        }
-    };
-    drop(facts_step);
+                    if let Some(stamps_before) = &stamps_before {
+                        facts.store_snapshot(root, &assets.registry, stamps_before);
+                    }
+                    behaviours_read = stamps_before;
+                    Ok((facts, Some((behaviour_json, gameplay_projection))))
+                }
+            };
+        drop(facts_step);
+        let pre_motion = pre_motion.join();
+        let (facts, behaviour_sources) = facts_result?;
+        Ok::<_, String>((facts, behaviour_sources, behaviours_read, pre_motion?))
+    })?;
     progress.set(2);
     let (light, motion) = std::thread::scope(|scope| {
         let light = Step::spawn(scope, parallel, "light", || {
@@ -489,10 +513,7 @@ pub(super) fn gameplay_tables(
             .map_err(|e| e.to_string())
         });
         let motion = startup::time("core.motion", || {
-            let inventory = horizon_mod_package::enabled::EnabledMods::read(root)?;
-            let conditions = horizon_world::conditions::LoadConditions::new(inventory.server_ids());
-            let mut motion =
-                MotionResources::load_with_conditions(root, assets, &facts, &conditions)?;
+            let mut motion = MotionResources::finish_with_facts(pre_motion, assets, &facts)?;
             // arismoko/horizon#812: the attribute types mods declare come first, appended
             // after every vanilla attribute in the sorted catalog order, so
             // the rows below may name a mod's own new attribute and the
@@ -988,6 +1009,9 @@ pub(super) fn load_resources_with_source(
         level_mods::set_registry_namespaces(Some(namespaces));
     }
     if let Some(folder) = launch_world {
+        if threads > 1 {
+            super::functions::PreparedFiles::preload(resolved.data().clone());
+        }
         world_loading::preload_launch_world(
             folder,
             &root,
@@ -1036,7 +1060,9 @@ pub(super) fn load_resources_with_source(
     log::info!("load pack tables: {:.2}s", started.elapsed().as_secs_f32());
     progress.set(4);
     if !menu {
-        horizon_client::ui::load_metadata(resolved.source());
+        if !headless {
+            horizon_client::ui::load_metadata(resolved.source());
+        }
         horizon_client::lang::set(horizon_client::lang::Language::load(
             &[&pack.source],
             &settings.language,

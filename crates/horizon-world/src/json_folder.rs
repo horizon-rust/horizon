@@ -64,15 +64,64 @@ pub fn held(dir: &Path) -> Option<Arc<Folder>> {
 fn read_uncached(dir: &Path) -> io::Result<Arc<Folder>> {
     let files = match prepared(dir) {
         Some(files) => files,
-        None => list(dir)?
-            .into_iter()
-            .map(|(name, path)| {
-                let bytes = fs::read(&path)
-                    .map(Vec::into_boxed_slice)
-                    .map_err(|e| (e.kind(), e.to_string()));
-                File { name, path, bytes }
-            })
-            .collect(),
+        None => {
+            let entries = list(dir)?;
+            if entries.len() >= 64 {
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get().min(4))
+                    .unwrap_or(1);
+                if workers > 1 {
+                    let chunk_size = entries.len().div_ceil(workers);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = entries
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                scope.spawn(move || {
+                                    chunk
+                                        .iter()
+                                        .map(|(name, path)| {
+                                            let bytes = fs::read(path)
+                                                .map(Vec::into_boxed_slice)
+                                                .map_err(|e| (e.kind(), e.to_string()));
+                                            File {
+                                                name: name.clone(),
+                                                path: path.clone(),
+                                                bytes,
+                                            }
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                            })
+                            .collect();
+                        let mut out = Vec::with_capacity(entries.len());
+                        for handle in handles {
+                            out.extend(handle.join().unwrap());
+                        }
+                        out
+                    })
+                } else {
+                    entries
+                        .into_iter()
+                        .map(|(name, path)| {
+                            let bytes = fs::read(&path)
+                                .map(Vec::into_boxed_slice)
+                                .map_err(|e| (e.kind(), e.to_string()));
+                            File { name, path, bytes }
+                        })
+                        .collect()
+                }
+            } else {
+                entries
+                    .into_iter()
+                    .map(|(name, path)| {
+                        let bytes = fs::read(&path)
+                            .map(Vec::into_boxed_slice)
+                            .map_err(|e| (e.kind(), e.to_string()));
+                        File { name, path, bytes }
+                    })
+                    .collect()
+            }
+        }
     };
     let folder = Arc::new(Folder { files });
     let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());

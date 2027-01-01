@@ -148,7 +148,8 @@ impl WorldRequest {
             let registry_files = horizon_guest_stack::builder()
                 .spawn_scoped(scope, || {
                     startup::time("world.registry_files", || {
-                        functions::PreparedFiles::read(&pack.data_source)
+                        functions::PreparedFiles::take_preloaded(&pack.data_source)
+                            .unwrap_or_else(|| functions::PreparedFiles::read(&pack.data_source))
                     })
                 })
                 .expect("registry file loader thread");
