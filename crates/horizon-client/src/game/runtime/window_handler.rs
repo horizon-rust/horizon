@@ -103,7 +103,7 @@ impl Game<'_> {
     /// focus stays as the run found it (`held_focus`) and its pointer grab stays inside the game
     /// (`internal_grab`).
     pub(super) fn scripted_run(&self) -> bool {
-        self.options.benchmark.is_some() || self.has_scripted_frames()
+        self.options.benchmark.is_some() || self.preview_capturing() || self.has_scripted_frames()
     }
 
     /// These runs ask for their own frames. Benchmarks use the normal redraw loop.
@@ -324,6 +324,9 @@ impl Game<'_> {
             self.unclaimed_modifiers = Some(modifiers);
         }
         let locked = locks_out(origin, self.scripted_run(), &event);
+        if locked && self.benchmark_overlay_input(&event) {
+            return;
+        }
         if locked {
             if !input_release(&event) {
                 return;
@@ -735,8 +738,10 @@ impl Game<'_> {
             && self.options.benchmark.is_none()
             && !self.options.offscreen
         {
-            super::graphics_tuning::ready_at_title(&self.options.resources, &self.settings);
+            super::graphics_tuning::ready_at_title(&self.options.resources);
         }
+        super::graphics_tuning::tick(self);
+        self.tick_preview();
         horizon_client::spans::time("control", || self.poll_control(event_loop));
         if self.pending_save.is_some() {
             self.pending_dropped_files.clear();

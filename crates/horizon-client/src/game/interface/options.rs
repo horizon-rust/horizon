@@ -3,6 +3,7 @@
 use super::{Game, ResizeState, Screen};
 use horizon_client::{
     Result,
+    graphics_ui::BenchmarkAction,
     hdr_calibration::WindowState,
     hud::HudBatch,
     lang,
@@ -10,8 +11,42 @@ use horizon_client::{
     screen_narrator::InputType,
     window::{FrameContext, InactivityFpsLimit, framerate_limit},
 };
+use mod_api::{DynamicTextureAddress, DynamicTextureFilter, DynamicTextureSampler, Identifier};
 use serde_json::{Value, json};
 use winit::{event::MouseButton, keyboard::KeyCode, window::Fullscreen};
+
+/// A screenshot's size and RGB pixels.
+fn read_picture(path: &std::path::Path) -> Result<([u32; 2], Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let mut data = vec![0; reader.output_buffer_size().ok_or("picture too large")?];
+    let info = reader.next_frame(&mut data)?;
+    let channels = info.color_type.samples();
+    if channels < 3 {
+        return Err("not a colour picture".into());
+    }
+    data.truncate(info.buffer_size());
+    // Alpha goes, in place: a deep picture is large.
+    if channels == 4 {
+        let pixels = data.len() / 4;
+        for i in 0..pixels {
+            data.copy_within(i * 4..i * 4 + 3, i * 3);
+        }
+        data.truncate(pixels * 3);
+        data.shrink_to_fit();
+    }
+    Ok(([info.width, info.height], data))
+}
+
+pub(in crate::game) fn load_picture(
+    path: &std::path::Path,
+) -> Result<horizon_client::benchmark_compare::Picture> {
+    read_picture(path).map(|(size, rgb)| horizon_client::benchmark_compare::Picture::new(size, rgb))
+}
+
+/// The comparison's two textures, before and after.
+const COMPARE_TEXTURES: [&str; 2] = ["horizon:compare_before", "horizon:compare_after"];
 
 /// `CommonLinks.ACCESSIBILITY_HELP`, the Accessibility page's footer link.
 pub(super) const ACCESSIBILITY_HELP_LINK: &str = "https://aka.ms/MinecraftJavaAccessibility";
@@ -236,7 +271,122 @@ impl Game<'_> {
     /// `options-set` for a key options.txt doesn't have: Horizon's own graphics settings
     /// (`horizon-graphics.txt`), routed through the Graphics settings screen's side effects
     /// (`graphics_ui::set_key`) and `Event::Changed`.
-    fn set_graphics_option(&mut self, key: &str, value: &str) -> Result<Value> {
+    fn graphics_benchmark(&mut self, action: BenchmarkAction) -> Result<()> {
+        match action {
+            BenchmarkAction::Start => super::graphics_tuning::start(self, false),
+            BenchmarkAction::TestSettings => super::graphics_tuning::start(self, true),
+            BenchmarkAction::TestApis => {
+                let window = self.window.as_ref().map_or(self.options.window_size, |w| {
+                    w.inner_size().to_logical::<u32>(w.scale_factor()).into()
+                });
+                super::graphics_tuning::start_apis(&self.settings, window);
+            }
+            BenchmarkAction::Toggle(index) => {
+                let Some((key, value)) = super::graphics_tuning::toggle(&self.settings, index)
+                else {
+                    return Ok(());
+                };
+                if horizon_client::options_file::keys().contains(&key.as_str()) {
+                    self.apply_client_option(&key, &value)?;
+                } else {
+                    self.set_graphics_option(&key, &value)?;
+                }
+            }
+            BenchmarkAction::Stop => super::graphics_tuning::stop(),
+            // Handled by the screen itself.
+            BenchmarkAction::Back | BenchmarkAction::Run => {}
+        }
+        Ok(())
+    }
+
+    /// Loads a suggestion's two pictures and shows them.
+    pub(in crate::game) fn compare_benchmark_pictures(&mut self, index: usize) -> Result<()> {
+        let suggestion =
+            super::graphics_tuning::shown_suggestion(index).ok_or("no such suggestion")?;
+        let [before, after] = suggestion.pictures.as_ref().ok_or("no pictures")?;
+        let pictures = [load_picture(before)?, load_picture(after)?];
+        self.show_comparison(
+            pictures,
+            horizon_client::graphics_ui::suggestion_name(&suggestion),
+        )
+    }
+    /// Opens the before and after view on two pictures of one size.
+    pub(in crate::game) fn show_comparison(
+        &mut self,
+        pictures: [horizon_client::benchmark_compare::Picture; 2],
+        title: String,
+    ) -> Result<()> {
+        use horizon_client::benchmark_compare::Compare;
+        // Only the shown part is drawn from, at the window's own size.
+        let [width, height] = pictures[0].size();
+        let across = self
+            .window
+            .as_ref()
+            .map_or(width, |w| w.inner_size().width)
+            .clamp(1, width.min(4096));
+        let size = [
+            across,
+            (u64::from(height) * u64::from(across) / u64::from(width)).max(1) as u32,
+        ];
+        let blank = vec![0; size[0] as usize * size[1] as usize * 4];
+        let mut textures = [0; 2];
+        for (side, name) in COMPARE_TEXTURES.into_iter().enumerate() {
+            let id = Identifier::parse(name).map_err(|_| "bad texture id")?;
+            let owner = Some("horizon");
+            if self.dynamic_textures.lookup(&id.to_string()).is_some() {
+                self.dynamic_textures.update(owner, &id, size, &blank)?;
+            } else {
+                let sampler = DynamicTextureSampler::new(
+                    DynamicTextureFilter::Linear,
+                    DynamicTextureAddress::ClampToEdge,
+                );
+                self.dynamic_textures.create_with_sampler(
+                    &self.gui.atlas,
+                    owner,
+                    &id,
+                    size,
+                    &blank,
+                    sampler,
+                )?;
+            }
+            textures[side] = self
+                .dynamic_textures
+                .lookup(&id.to_string())
+                .ok_or("texture not kept")?
+                .0;
+        }
+        self.ui.options.compare = Some(Compare::new(pictures, textures, size, title));
+        self.refill_benchmark_compare()
+    }
+
+    /// Redraws the comparison's textures after a zoom.
+    pub(in crate::game) fn refill_benchmark_compare(&mut self) -> Result<()> {
+        let Some(compare) = &mut self.ui.options.compare else {
+            // Window sized: not kept once the view is gone. A preview holds on to its view
+            // while it takes another picture.
+            if self.ui.preview.is_none() {
+                for name in COMPARE_TEXTURES {
+                    if self.dynamic_textures.lookup(name).is_some() {
+                        let id = Identifier::parse(name).map_err(|_| "bad texture id")?;
+                        self.dynamic_textures.free(Some("horizon"), &id)?;
+                    }
+                }
+            }
+            return Ok(());
+        };
+        let Some(parts) = compare.refill() else {
+            return Ok(());
+        };
+        let size = compare.size;
+        for (name, part) in COMPARE_TEXTURES.into_iter().zip(&parts) {
+            let id = Identifier::parse(name).map_err(|_| "bad texture id")?;
+            self.dynamic_textures
+                .update(Some("horizon"), &id, size, part)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::game) fn set_graphics_option(&mut self, key: &str, value: &str) -> Result<Value> {
         horizon_client::graphics_ui::set_key(&mut self.settings, key, value)?;
         self.handle_option_events(vec![Event::Changed])?;
         self.ui_wait.clicked();
@@ -352,10 +502,13 @@ impl Game<'_> {
     pub(super) fn draw_options(&mut self, batch: &mut HudBatch) {
         let cursor = self.cursor.pixel();
         self.watch_pack_folder();
-        let tuning =
-            (self.title.is_some() && self.options.benchmark.is_none() && !self.options.offscreen)
-                .then(|| super::graphics_tuning::view(&self.settings))
-                .flatten();
+        let tuning = (self.options.benchmark.is_none() && !self.options.offscreen)
+            .then(|| {
+                // A game started straight into a world has not been to the title.
+                super::graphics_tuning::ready_at_title(&self.options.resources);
+                super::graphics_tuning::view(&self.settings, self.title.is_none())
+            })
+            .flatten();
         self.ui.options.set_graphics_benchmark(tuning);
         let context = self.controller_settings_context();
         if self.ui.options.controller_open() {
@@ -541,6 +694,13 @@ impl Game<'_> {
         handled
     }
     pub(super) fn options_scroll(&mut self, amount: f32) -> Result<()> {
+        // Nothing under the picture comparison moves, the GUI scale included.
+        let size = self.gui_size();
+        let cursor = self.cursor.input();
+        if let Some(compare) = &mut self.ui.options.compare {
+            compare.scroll(cursor, size, amount);
+            return Ok(());
+        }
         let cursor = self.cursor.input();
         if self.pad_stick_scroll() {
             let size = self.gui_size();
@@ -593,13 +753,16 @@ impl Game<'_> {
                     );
                 }
                 Event::ButtonClick => self.audio.play_button_click(),
+                Event::CompareStep => self.step_preview(),
+                Event::CompareSlid { position } => self.slide_preview(position),
+                Event::ComparePicked => self.picture_slid_preview(),
                 Event::GraphicsBenchmark(action) => {
                     // The title remains interactive after resource loading hands it off to Game.
+                    // In a world no run can start, but its results can be switched on or stopped.
                     if self.title.is_some()
-                        && super::graphics_tuning::action(action, &mut self.settings)
+                        || matches!(action, BenchmarkAction::Toggle(_) | BenchmarkAction::Stop)
                     {
-                        self.settings.save(&Self::options_path());
-                        self.apply_settings();
+                        self.graphics_benchmark(action)?;
                     }
                 }
                 Event::DebugEntriesChanged => self.debug_entries.invalidate(),
@@ -824,6 +987,7 @@ impl Game<'_> {
         // driver's is dropped, so HDR output is tried again.
         if let Some(driver) = self.renderer.as_ref().and_then(|r| r.hdr_driver())
             && self.settings.horizon.settle_failed_start(driver)
+            && !self.settings.hold_saves
             && let Some(dir) = Self::options_path().parent()
         {
             self.settings.horizon.save(dir);

@@ -10,6 +10,7 @@ pub mod auth;
 pub mod autotune;
 pub(crate) mod background_free;
 pub mod ban_notice;
+pub mod benchmark_compare;
 mod better_grass;
 pub mod bidi;
 pub mod biome;

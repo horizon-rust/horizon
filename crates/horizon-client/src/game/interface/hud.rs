@@ -53,6 +53,12 @@ impl Game<'_> {
         // What the HUD layers draw now is what mods read from the next frame on
         // (`frame_start` at the top of `render_with`).
         self.hud_layers_drawn.begin_hud();
+        // The world alone, for a setting's before and after pictures.
+        if self.preview_capturing() {
+            batch.reset_with_gui_size(gui.gui);
+            self.draw_preview_note(batch);
+            return;
+        }
         // The pack prompt replaces the connecting screen (setScreen), but
         // in game it opens over the world.
         if (self.server_packs.prompt.is_some()
@@ -88,6 +94,7 @@ impl Game<'_> {
         self.draw_touch_controls(size, batch);
         #[cfg(target_os = "ios")]
         self.draw_touch_over_hud(batch);
+        self.draw_benchmark_overlay(batch);
     }
     #[cfg(test)]
     pub(super) fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {

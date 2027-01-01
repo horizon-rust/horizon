@@ -145,6 +145,56 @@ pub(super) fn max_workers() -> u32 {
 }
 
 impl Item {
+    /// Whether two pictures of the world can differ by this setting: not by what only paces
+    /// frames, sets the window, or changes what a still picture leaves out.
+    pub fn pictured(self) -> bool {
+        use crate::extras::Item as E;
+        self.sampled()
+            || matches!(
+                self,
+                Item::Vanilla(
+                    Opt::RenderDistance
+                        | Opt::EntityDistance
+                        | Opt::Gamma
+                        | Opt::Clouds
+                        | Opt::CloudRange
+                        | Opt::SmoothLighting
+                        | Opt::BiomeBlend
+                        | Opt::EntityShadows
+                        | Opt::CutoutLeaves
+                        | Opt::ImprovedTransparency
+                        | Opt::BetterGrass
+                        | Opt::WeatherRadius
+                ) | Item::Horizon(
+                    H::LodDistance
+                        | H::FarDetail
+                        | H::LeafCulling
+                        | H::OpaqueIce
+                        | H::Sky
+                        | H::Fog
+                        | H::Weather
+                        | H::SimpleDistantChunks
+                        | H::SimpleDistantDecorations
+                        | H::SimpleDistantMobs
+                ) | Item::Extra(E::Fullbright | E::DynamicLights)
+            )
+    }
+    /// Whether this setting is about how the window's own pixels are sampled, which a picture
+    /// drawn finer than the window would smooth away.
+    pub fn sampled(self) -> bool {
+        matches!(
+            self,
+            Item::Vanilla(Opt::Mipmaps | Opt::TextureFiltering | Opt::MaxAnisotropy)
+                | Item::Horizon(
+                    H::Preset
+                        | H::DitherCutoutMips
+                        | H::ResolutionScale
+                        | H::Antialiasing
+                        | H::Upscaling
+                        | H::UpscalingSharpness
+                )
+        )
+    }
     /// False for a setting whose system is not in Horizon yet (`Opt::available`).
     pub(super) fn available(self) -> bool {
         !matches!(self, Item::Vanilla(o) if !o.available())

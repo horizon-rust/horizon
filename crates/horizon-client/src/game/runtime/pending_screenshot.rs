@@ -3,7 +3,7 @@
 
 use horizon_client::gfx::{NotDrawn, ScreenshotRequest};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::Sender,
     time::{Duration, Instant},
 };
@@ -23,6 +23,7 @@ pub(super) fn begin(
     pending: &mut Option<Pending>,
     request: &mut Option<ScreenshotRequest>,
     path: PathBuf,
+    scaled: bool,
     reply: &Sender<String>,
     now: Instant,
 ) -> Result<(), &'static str> {
@@ -32,7 +33,7 @@ pub(super) fn begin(
     *request = Some(ScreenshotRequest {
         path: path.clone(),
         size: None,
-        scaled: false,
+        scaled,
         background: false,
     });
     *pending = Some(Pending {
@@ -41,6 +42,19 @@ pub(super) fn begin(
         since: now,
     });
     Ok(())
+}
+
+/// Takes the screenshot of `path` back, if it is still waiting for a frame.
+pub(super) fn cancel(
+    pending: &mut Option<Pending>,
+    request: Option<&mut Option<ScreenshotRequest>>,
+    path: &Path,
+) {
+    if pending.take_if(|p| p.path == path).is_some()
+        && let Some(request) = request
+    {
+        request.take_if(|r| !r.background && r.path == path);
+    }
 }
 
 /// Fails the pending screenshot once it has waited [`WAIT`], and takes its request back from
@@ -85,9 +99,24 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (mut pending, mut request) = (None, None);
         let start = Instant::now();
-        begin(&mut pending, &mut request, "a.png".into(), &tx, start).unwrap();
+        begin(
+            &mut pending,
+            &mut request,
+            "a.png".into(),
+            false,
+            &tx,
+            start,
+        )
+        .unwrap();
         assert_eq!(
-            begin(&mut pending, &mut request, "b.png".into(), &tx, start),
+            begin(
+                &mut pending,
+                &mut request,
+                "b.png".into(),
+                false,
+                &tx,
+                start
+            ),
             Err("a screenshot is already pending")
         );
 
@@ -105,7 +134,15 @@ mod tests {
         assert!(pending.is_none() && request.is_none());
 
         let later = start + WAIT * 2;
-        begin(&mut pending, &mut request, "c.png".into(), &tx, later).unwrap();
+        begin(
+            &mut pending,
+            &mut request,
+            "c.png".into(),
+            false,
+            &tx,
+            later,
+        )
+        .unwrap();
         assert_eq!(request.as_ref().unwrap().path, PathBuf::from("c.png"));
     }
 
@@ -114,7 +151,15 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let (mut pending, mut request) = (None, None);
         let start = Instant::now();
-        begin(&mut pending, &mut request, "a.png".into(), &tx, start).unwrap();
+        begin(
+            &mut pending,
+            &mut request,
+            "a.png".into(),
+            false,
+            &tx,
+            start,
+        )
+        .unwrap();
         // A background request (F2's, the world icon's) to the same path took the slot meanwhile.
         request = Some(ScreenshotRequest {
             path: "a.png".into(),
@@ -127,5 +172,25 @@ mod tests {
         let kept = request.expect("the background request is still queued");
         assert!(kept.background);
         assert_eq!(kept.path, PathBuf::from("a.png"));
+    }
+
+    #[test]
+    fn a_cancelled_screenshot_frees_the_slot_and_no_other_is_touched() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (mut pending, mut request) = (None, None);
+        let start = Instant::now();
+        begin(
+            &mut pending,
+            &mut request,
+            "a.png".into(),
+            false,
+            &tx,
+            start,
+        )
+        .unwrap();
+        cancel(&mut pending, Some(&mut request), Path::new("b.png"));
+        assert!(pending.is_some() && request.is_some());
+        cancel(&mut pending, Some(&mut request), Path::new("a.png"));
+        assert!(pending.is_none() && request.is_none());
     }
 }

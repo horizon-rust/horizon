@@ -513,6 +513,14 @@ pub enum Event {
     Changed,
     /// A player explicitly requested a local graphics benchmark action.
     GraphicsBenchmark(crate::graphics_ui::BenchmarkAction),
+    /// The before and after view's button was pressed: the setting's next value.
+    CompareStep,
+    /// The view's slider was moved.
+    CompareSlid {
+        position: f32,
+    },
+    /// The view's slider was let go: picture the value it shows.
+    ComparePicked,
     /// The reduced-debug-info option rebuilt the debug entry list.
     DebugEntriesChanged,
     /// A slider is being dragged: apply settings live but defer saving.
@@ -713,6 +721,8 @@ pub struct OptionsUi {
     pub calibration: Option<crate::hdr_calibration::Calibration>,
     /// The window as calibration found it before making it fullscreen (the game keeps it).
     pub calibration_window: Option<crate::hdr_calibration::WindowState>,
+    /// A benchmark suggestion's pictures, shown over the page until closed.
+    pub compare: Option<crate::benchmark_compare::Compare>,
     pub split_setup: crate::split_ui::SplitUi,
     /// The AI Agent page's status lines (set by the game while it shows).
     pub agent_status: Vec<String>,
@@ -821,6 +831,7 @@ impl Default for OptionsUi {
             split_profiles: Default::default(),
             calibration: None,
             calibration_window: None,
+            compare: None,
             split_setup: Default::default(),
             agent_status: Vec::new(),
             agent_recording: false,
@@ -1024,6 +1035,60 @@ impl OptionsUi {
             self.push(page);
         }
     }
+    /// The graphics setting whose row is at `at`, when a video settings screen is open.
+    pub fn setting_at(
+        &mut self,
+        s: &Settings,
+        size: (f32, f32),
+        at: (f32, f32),
+    ) -> Option<crate::graphics_ui::Item> {
+        Self::graphics_page(self.page())?;
+        self.graphics.row_under(s, size, at)
+    }
+    /// Whether the benchmark's suggestion `index` has pictures to compare.
+    pub fn benchmark_pictured(&self, index: usize) -> bool {
+        let view = self.graphics.screen.benchmark.as_ref();
+        view.and_then(|v| v.suggestions.get(index))
+            .is_some_and(|s| s.pictures.is_some())
+    }
+    /// `s` with `item` one value on (`back`: one back), passing over the one it has in `not`;
+    /// `None` when it has no other value to take now.
+    pub fn stepped_setting(
+        &self,
+        s: &Settings,
+        item: crate::graphics_ui::Item,
+        back: bool,
+        not: &Settings,
+    ) -> Option<Settings> {
+        self.graphics.screen.stepped(s, item, back, not)
+    }
+    /// `item`'s control as the before and after view shows it for `s`.
+    pub fn setting_control(
+        &self,
+        s: &Settings,
+        item: crate::graphics_ui::Item,
+    ) -> crate::benchmark_compare::Control {
+        self.graphics.screen.control(s, item)
+    }
+    /// `s` with `item`'s slider moved to `position`.
+    pub fn slid_setting(
+        &self,
+        s: &Settings,
+        item: crate::graphics_ui::Item,
+        position: f32,
+    ) -> Settings {
+        let mut next = s.clone();
+        item.set_slider(&mut next, position, &self.graphics.screen.output);
+        next
+    }
+    /// A graphics setting's name and the value it has in `s`.
+    pub fn setting_text(&self, s: &Settings, item: crate::graphics_ui::Item) -> (String, String) {
+        self.graphics.screen.name_and_value(s, item)
+    }
+    /// Turns an open graphics screen to its benchmark page.
+    pub fn show_benchmark(&mut self) {
+        self.graphics.show(crate::graphics_ui::Page::Benchmark);
+    }
     pub fn open(&mut self, in_world: bool) {
         self.open_at(in_world, Page::Main);
     }
@@ -1101,6 +1166,8 @@ impl OptionsUi {
     pub fn open_at(&mut self, in_world: bool, page: Page) {
         self.discard_draw();
         self.stack.clear();
+        self.compare = None;
+        self.graphics.screen.benchmark_setup = false;
         self.data_pack_dir = None;
         self.push(page);
         self.in_world = in_world;

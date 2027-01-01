@@ -668,3 +668,13 @@ fn blocks_category_covers_explosions_fence_gates_and_redstone() {
         Some(blocks)
     );
 }
+
+#[test]
+fn held_settings_stay_unsaved_after_an_option_changes() {
+    let held = Settings {
+        hold_saves: true,
+        ..Settings::default()
+    };
+    let next = held.with_option("renderDistance", "7").unwrap();
+    assert!(next.hold_saves);
+}

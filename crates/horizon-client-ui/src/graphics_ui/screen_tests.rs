@@ -9,6 +9,29 @@ use crate::{
 use winit::keyboard::KeyCode as K;
 
 #[test]
+fn a_pictured_setting_steps_to_a_value_that_shows() {
+    let screen = ui().screen;
+    let s = Settings {
+        render_distance: 12,
+        ..Default::default()
+    };
+    let step = |item: Item, back| {
+        screen
+            .stepped(&s, item, back, &s)
+            .unwrap_or_else(|| panic!("{item:?} {back}"))
+    };
+    let distance = Item::Vanilla(Opt::RenderDistance);
+    assert!(step(distance, false).render_distance >= 20);
+    assert_eq!(step(distance, true).render_distance, 2);
+    assert!(
+        step(Item::Horizon(H::LodDistance), false)
+            .horizon
+            .lod_distance
+            > 0
+    );
+}
+
+#[test]
 fn advanced_counts_only_changes_the_player_can_edit() {
     let mut s = Settings::default();
     s.horizon.entity_culling_precheck = 0;
@@ -197,7 +220,7 @@ fn a_720p_window_keeps_the_page_list_the_buttons_and_five_rows() {
     assert_eq!(ui.current_page(&s, size), Some(Page::Benchmark));
     assert!(ui.listed(&s, size).contains(&(
         Page::Benchmark,
-        Item::Benchmark(BenchmarkRow::Action(BenchmarkAction::Quick)),
+        Item::Benchmark(BenchmarkRow::Action(BenchmarkAction::Run)),
     )));
 }
 
@@ -747,6 +770,7 @@ fn every_change_a_row_makes_is_stamped() {
         framebuffer: FB,
         output: NONE,
         benchmark: None,
+        benchmark_setup: false,
     };
     let default = Settings::default();
     for (_, item) in items() {

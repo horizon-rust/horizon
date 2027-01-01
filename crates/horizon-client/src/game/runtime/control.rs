@@ -930,10 +930,7 @@ impl Game<'_> {
                 .collect::<Vec<_>>() }))),
             "setblock" | "fill" | "particle" | "signedit" => self.render_command(&words, reply),
             "benchmark-fixture"
-                if matches!(
-                    self.options.benchmark.as_deref(),
-                    Some("autotune-quick" | "autotune-thorough")
-                ) =>
+                if self.options.benchmark.as_deref() == Some("suggest") =>
             {
                 match words.get(1).copied() {
                     Some("weather") => Ok(Some(
@@ -954,9 +951,22 @@ impl Game<'_> {
                         let _ = self.render_command(&words[1..], reply)?;
                         Ok(Some(json!({ "queued": made(self) - before })))
                     }
-                    _ => {
-                        Err("benchmark-fixture weather|particle campfire_signal_smoke".into())
+                    Some("commands") => {
+                        let text = line.split_once("commands ").map_or("", |(_, text)| text);
+                        let commands: Vec<_> = text.split(';').map(|c| format!("/{c}")).collect();
+                        let server = self.integrated.as_ref().ok_or("no world server")?;
+                        server
+                            .call(move |g| {
+                                for command in &commands {
+                                    g.owner_console_command(command);
+                                }
+                            })
+                            .ok_or(super::integrated::NO_ANSWER)?;
+                        Ok(Some(json!({ "ok": true })))
                     }
+                    _ => Err("benchmark-fixture weather|commands|particle \
+                              campfire_signal_smoke"
+                        .into()),
                 }
             }
             "section-draws" => {
@@ -1222,11 +1232,15 @@ impl Game<'_> {
                 arg(1)?;
                 let path = self.control_screenshot_path(line)?;
                 self.settle_native_shader_pack();
+                // The graphics benchmark's pictures are zoomed into, as a setting's may be.
+                let fine = self.options.benchmark.as_deref() == Some("suggest")
+                    || self.preview_is_fine();
                 let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
                 super::pending_screenshot::begin(
                     &mut self.pending_screenshot,
                     &mut renderer.screenshot,
                     path.trim().into(),
+                    fine,
                     reply,
                     Instant::now(),
                 )?;
@@ -2411,6 +2425,8 @@ impl Game<'_> {
                 .map(|e| self.shown_name_tags(glam::DVec3::from_array(e))),
         });
         status["lod"] = lod;
+        // A resource reload still to finish: what is drawn is from before it.
+        status["reloading"] = self.pack_reload_busy().into();
         // Why `frames` stands still, if it does (#19436).
         let not_drawn = self.renderer.as_ref().and_then(|r| r.not_drawn());
         status["not_drawn"] = not_drawn.map(|n| n.as_str()).into();
@@ -2667,7 +2683,7 @@ mod tests {
     #[ignore = "daily"]
     fn benchmark_smoke_counts_each_burst_before_the_particle_tick() {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
-            game.options.benchmark = Some("autotune-quick".into());
+            game.options.benchmark = Some("suggest".into());
             game.particles.clear();
             let (reply, _) = std::sync::mpsc::channel();
             let command =

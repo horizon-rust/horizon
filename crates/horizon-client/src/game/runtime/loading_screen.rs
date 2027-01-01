@@ -725,7 +725,7 @@ impl Loading {
                 .as_ref()
                 .is_some_and(|o| o.benchmark.is_none() && !o.offscreen)
         {
-            super::graphics_tuning::ready_at_title(&self.vanilla_root, &self.settings);
+            super::graphics_tuning::ready_at_title(&self.vanilla_root);
         }
         if let Some((redraw, next)) = super::graphics_tuning::title_redraw() {
             if redraw && let Some(w) = &self.window {
@@ -951,7 +951,7 @@ impl Loading {
         game.panorama_rotation = self.panorama_rotation;
         self.menu.handoff(&mut game);
         if game.title.is_some() && game.options.benchmark.is_none() && !game.options.offscreen {
-            super::graphics_tuning::ready_at_title(&self.vanilla_root, &game.settings);
+            super::graphics_tuning::ready_at_title(&self.vanilla_root);
         }
         drop(menu);
         startup::quiet_time("handoff.apply_settings", || game.apply_settings());

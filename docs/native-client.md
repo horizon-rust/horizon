@@ -17,55 +17,52 @@ data folder in `run/<home key>/game/`; installed versions remain intact. Opening
 world to other machines can still require an initial Windows Firewall permission.
 The launcher does not create firewall rules or change network-profile settings.
 
+## See what a setting changes
+
+In a world, **middle-click** a row in **Video Settings** to see your current view with your
+value and with another one, over each other. Drag the line between them and scroll to zoom.
+The setting's own slider or button, under the pictures, picks the other value; a new picture
+is taken when you let go. The menu is away while the two pictures are taken (Esc stops), and your settings are
+put back right after. In singleplayer the world stays paused, except while the render
+distance loads; on a server, mobs and particles can move between the pictures. A setting
+that a still picture can't show, such as VSync, says so. The graphics benchmark's pictures
+open in the same view.
+
 ## Find your best graphics settings
 
-From the title screen, open **Options → Video Settings → Graphics Benchmark**.
-The benchmark changes only two settings: render distance and graphics API. GPU culling
-stays on Auto during every trial and is never changed, and so do far terrain, shaders,
-render resolution, simulation distance, present mode, workers and budgets.
+From the title screen, open **Options → Video Settings → Graphics Benchmark** and press
+**Run benchmark**. The page lists the settings that are yours to choose: render, simulation
+and LOD distance, smooth lighting, anti-aliasing, upscaling and shaders. Set them the way
+you want to play, then press **Start benchmark**; it never changes them. It reports your FPS,
+1% low, stutters and whether the processor or the graphics card holds you back.
 
-**Find my best settings** compares every graphics API this system offers (Vulkan and
-OpenGL on Linux, DirectX 12, Vulkan and OpenGL on Windows, Metal on macOS) at one
-render distance, then measures the best API at a second distance. It fits frame time
-against render distance to predict where each preset's target is met and checks that
-distance with a real trial. **Run thorough benchmark** measures up to render distance 64
-and repeats every measurement. Render distances it tries are multiples of 4 from 8 up.
-Each trial is its own game process, so a crash in one API only skips that trial. An API the
-GPU has no adapter for is shown as "Not supported by this GPU" and skipped next time.
+It opens a world of its own in your window, with your settings, resource packs, shader packs
+and mods. Changes are held in memory and put back afterwards; your settings files are not
+written during a run (VSync and Dynamic Resolution are off and the frame limit is raised, so
+they don't hide a gain). It flies one scene with a long view, 200 mobs and armor stands, 300
+chests, signs, bells and banners, rain and smoke. Each measured flight waits for the chunks
+and distant terrain to finish loading.
 
-The first run generates a benchmark world once ("Preparing benchmark world") and keeps
-it under `graphics-benchmark/` in the game folder; every trial gets a copy. A new game
-build generates it again. Quick generates out to render distance 32 and times it: if
-the extra chunks to reach 64 would take under a minute at that speed, it goes on to
-64, so quick can measure real trials up to 64. Otherwise it stays at 32 and labels
-anything higher as an estimate. Quick also stops at 32 when an RD 32 trial loaded
-slowly. Thorough always goes to 64.
+**Test other graphic settings** then tries extra settings one at a time, each that would draw
+less than you do now: simple distant chunks,
+lighting, decorations and mobs, improved transparency, clouds, particles, entity shadows,
+mipmaps, biome blend, entity distance, weather radius and leaves. Every change tried is listed
+under **Changes** with its gain or loss and a switch; a difference no bigger than the
+machine's own noise reads "no change". Middle click one to see the scene without and with
+it, taken at up to twice the window's size (mipmaps at the window's own), in clear weather
+except for weather radius:
+drag across the picture or use the slider, and scroll to zoom in. Every gain is measured on its own, so several
+together may gain less than their sum; run the benchmark again to see where you are.
 
-Three presets come out of it, shown side by side with the render distance and a few
-words each, and the full reason when you point at one:
+**Test other graphics APIs** measures each API in a game of its own on a copy of your
+settings, since changing API needs a restart. It lists every API's FPS against the one in
+use, and offers a switch for a faster one.
 
-- **Performance**: the highest frame rate, at render distance 8 unless even that
-  cannot hold 60 FPS.
-- **Balanced**: the highest render distance where the 1% low holds 60 FPS and the
-  average holds your display's refresh rate.
-- **Quality**: the highest render distance (up to 64) where the 1% low holds 60 FPS.
-
-If no render distance reaches 60 FPS, the page says so and offers the fastest option.
-Two APIs whose speeds differ by less than the measurement noise are not ranked: the
-one Horizon already uses stays. Each trial is listed below the presets as "average FPS |
-1% low FPS", green when the 1% low holds 60, orange from 30 and red below; point at
-one for its range, stutters and whether the CPU or GPU holds it back. Leave Horizon at the title while it measures: another
-world or game can distort the comparison.
-
-The benchmark opens separate worker windows with their own settings. If a trial
-crashes or times out, Horizon skips that combination. If you close Horizon or it
-crashes, the next title screen resumes where it stopped. Saved results are local to
-the instance, GPU, driver and game build. After an update, run again to get a current
-recommendation.
-
-Nothing changes until you press a preset. A new graphics API takes effect the next
-time you start the game. **Undo benchmark settings** restores the previous settings
-if they have not been manually changed since applying.
+The first run generates the benchmark world out to your render distance ("Preparing the
+world") and keeps it under `graphics-benchmark/` in the game folder. A longer render
+distance or a new game build generates it again. To stop a run, press **Stop**, Esc or a
+controller's B; for the API test, also **Stop benchmark** on the page. Results are local to the instance, GPU,
+driver and game build.
 
 ## musl Linux: manual installation
 

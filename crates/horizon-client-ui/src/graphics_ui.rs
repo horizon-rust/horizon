@@ -28,13 +28,13 @@ mod items;
 mod options;
 mod rows;
 pub use benchmark::{
-    BenchmarkAction, BenchmarkChange, BenchmarkLimit, BenchmarkOutcome, BenchmarkPreset,
-    BenchmarkPresetView, BenchmarkReason, BenchmarkResult, BenchmarkRow, BenchmarkView,
+    BenchmarkAction, BenchmarkApi, BenchmarkLimit, BenchmarkRow, BenchmarkSuggestion,
+    BenchmarkSummary, BenchmarkView, change_name, suggestion_name,
 };
-pub use items::set_key;
-use items::{DEFAULTS, PRESETS, read, row, segments, shown};
 #[cfg(test)]
-use items::{graphics_key_item, parts};
+use items::graphics_key_item;
+pub use items::set_key;
+use items::{DEFAULTS, PRESETS, parts, read, row, segments, shown};
 #[cfg(test)]
 use options::{HDR_HELD, LOD_STEPS, MESH_MEMORY, description, set_graphics_api};
 use options::{select_preset, setup};
@@ -290,6 +290,65 @@ pub struct GraphicsScreen {
     /// each time the screen is reached.
     pub(crate) output: EffectiveOutput,
     pub(crate) benchmark: Option<std::sync::Arc<BenchmarkView>>,
+    /// The benchmark's page lists the player's settings, waiting for Start.
+    pub(crate) benchmark_setup: bool,
+}
+
+/// The settings the benchmark measures with and never changes.
+const BENCHMARK_MAIN: [Item; 7] = [
+    Item::Vanilla(Opt::RenderDistance),
+    Item::Vanilla(Opt::SimulationDistance),
+    Item::Horizon(H::LodDistance),
+    Item::Vanilla(Opt::SmoothLighting),
+    Item::Horizon(H::Antialiasing),
+    Item::Horizon(H::Upscaling),
+    Item::Horizon(H::ShaderPacks),
+];
+
+impl GraphicsScreen {
+    pub(crate) fn name_and_value(&self, s: &Settings, item: Item) -> (String, String) {
+        let (name, value) = parts(item, s, &self.output);
+        (name, value.unwrap_or_default())
+    }
+    /// See [`crate::options_ui::OptionsUi::setting_control`].
+    pub(crate) fn control(&self, s: &Settings, item: Item) -> crate::benchmark_compare::Control {
+        use crate::benchmark_compare::Control;
+        let text = item.label(s, &self.output).plain();
+        match item.slider(s) {
+            Some(position) => Control::Slider { position, text },
+            None => Control::Button { text },
+        }
+    }
+    /// See [`crate::options_ui::OptionsUi::stepped_setting`].
+    pub(crate) fn stepped(
+        &self,
+        s: &Settings,
+        item: Item,
+        back: bool,
+        not: &Settings,
+    ) -> Option<Settings> {
+        // The slider's place too: it tells values apart before the language has loaded.
+        let shown = |s: &Settings| (item.slider(s), item.label(s, &self.output).plain());
+        let not = shown(not);
+        let mut next = s.clone();
+        for _ in 0..16 {
+            if let Some(at) = item.slider(&next) {
+                // A slider jumps an eighth of its track, far enough to see (one chunk more
+                // would not be), and from an end goes to the other.
+                let stops = item.slider_steps().map_or(0.0, |n| 1.0 / n.max(1) as f32);
+                let jump = stops.max(0.125) * if back { -1.0 } else { 1.0 };
+                let end = if back { 0.0 } else { 1.0 };
+                let to = if at == end { 1.0 - end } else { at + jump };
+                item.set_slider(&mut next, to.clamp(0.0, 1.0), &self.output);
+            } else {
+                item.cycle(&mut next, back, self.framebuffer, &self.output);
+            }
+            if shown(&next) != not {
+                return Some(next);
+            }
+        }
+        None
+    }
 }
 
 impl Screen for GraphicsScreen {
@@ -317,9 +376,14 @@ impl Screen for GraphicsScreen {
             offers,
             self.framebuffer,
             self.benchmark.as_ref().map(std::sync::Arc::as_ptr),
+            self.benchmark_setup,
         ))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<Page, Item>> {
+        let built = |r: Setting| Row {
+            segments: segments(r.item, s, self.framebuffer, &self.output),
+            ..row(r, s, &self.output)
+        };
         let sheet = |(page, groups): (Page, Vec<(&'static str, Vec<Setting>)>)| {
             let groups: Vec<_> = groups
                 .into_iter()
@@ -328,10 +392,7 @@ impl Screen for GraphicsScreen {
                     rows: settings
                         .into_iter()
                         .filter(|r| shown(r.item, s))
-                        .map(|r| Row {
-                            segments: segments(r.item, s, self.framebuffer, &self.output),
-                            ..row(r, s, &self.output)
-                        })
+                        .map(built)
                         .collect(),
                 })
                 .collect();
@@ -351,15 +412,41 @@ impl Screen for GraphicsScreen {
                 heading: None,
             }
         };
-        rows()
-            .into_iter()
-            .map(sheet)
-            .chain(self.benchmark.iter().map(benchmark::sheet))
-            .collect()
+        let setup = self.benchmark_setup.then(|| {
+            let mut all: Vec<Setting> = rows()
+                .into_iter()
+                .flat_map(|(_, groups)| groups)
+                .flat_map(|(_, settings)| settings)
+                .collect();
+            BENCHMARK_MAIN
+                .iter()
+                .filter_map(|&item| {
+                    let i = all.iter().position(|r| r.item == item)?;
+                    Some(all.swap_remove(i))
+                })
+                .filter(|r| shown(r.item, s))
+                .map(built)
+                .collect::<Vec<_>>()
+        });
+        let measured = self
+            .benchmark
+            .as_ref()
+            .map(|view| benchmark::sheet(view, setup));
+        rows().into_iter().map(sheet).chain(measured).collect()
     }
     fn press(&mut self, s: &mut Settings, item: Item, back: bool) -> Vec<Output> {
         match item {
+            Item::Benchmark(BenchmarkRow::Action(
+                action @ (BenchmarkAction::Run | BenchmarkAction::Back),
+            )) => {
+                self.benchmark_setup = action == BenchmarkAction::Run;
+                Vec::new()
+            }
+            Item::Benchmark(BenchmarkRow::ResourcePacks) => {
+                vec![Output::Push(OptionsPage::Packs)]
+            }
             Item::Benchmark(BenchmarkRow::Action(action)) => {
+                self.benchmark_setup = false;
                 vec![Output::Event(Event::GraphicsBenchmark(action))]
             }
             Item::Benchmark(_) => Vec::new(),

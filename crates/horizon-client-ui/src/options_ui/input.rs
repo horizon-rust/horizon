@@ -80,6 +80,21 @@ impl OptionsUi {
                 }
             };
         }
+        if let Some(compare) = &mut self.compare {
+            if right {
+                return Vec::new();
+            }
+            use crate::benchmark_compare::Click;
+            return match compare.click((x, y), size, drag) {
+                Click::Nothing => Vec::new(),
+                Click::Done => {
+                    self.compare = None;
+                    vec![Event::ButtonClick]
+                }
+                Click::Step => vec![Event::ButtonClick, Event::CompareStep],
+                Click::Slide { position } => vec![Event::CompareSlid { position }],
+            };
+        }
         let touch_relative = self.touch_relative_drag;
         if self.page() == Page::HdrCalibration
             && let Some(c) = &mut self.calibration
@@ -504,6 +519,11 @@ impl OptionsUi {
         // release, even if the pointer has left the widget or its value stayed.
         let slider = self.dragging.take().is_some();
         self.touch_slider_grab = None;
+        if let Some(compare) = &mut self.compare
+            && compare.release()
+        {
+            return vec![Event::ButtonClick, Event::ComparePicked];
+        }
         let shell_slider = self.shell_mut().and_then(|shell| shell.release());
         let calibration_slider = self.calibration.as_mut().is_some_and(|c| c.release());
         let split_drop = self.split_setup.release();
@@ -734,6 +754,9 @@ impl OptionsUi {
     pub fn back(&mut self, s: &mut Settings) -> Vec<Event> {
         self.relayout();
         let mut events = Vec::new();
+        if self.compare.take().is_some() {
+            return events;
+        }
         // A pack's screen goes back to the one that opened it.
         if self.page() == Page::ShaderOptions
             && let Some(options) = &mut s.shader_options
@@ -1001,6 +1024,12 @@ impl OptionsUi {
         shift: bool,
     ) -> Vec<Event> {
         use winit::keyboard::KeyCode as K;
+        if let Some(compare) = &mut self.compare {
+            if compare.key(key) {
+                self.compare = None;
+            }
+            return Vec::new();
+        }
         if self.page() == Page::HdrCalibration
             && let Some(c) = &mut self.calibration
         {

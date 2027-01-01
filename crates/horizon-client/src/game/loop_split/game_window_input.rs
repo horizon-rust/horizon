@@ -328,6 +328,8 @@ impl Game<'_> {
             (state, button) if self.screen == Screen::Options => {
                 if self.options_waiting_for_key() && state == ElementState::Pressed {
                     self.options_bind_mouse(button)?;
+                } else if button == MouseButton::Middle && state == ElementState::Pressed {
+                    self.preview_setting_at_cursor();
                 } else if matches!(button, MouseButton::Left | MouseButton::Right) {
                     self.options_mouse(
                         state == ElementState::Pressed,

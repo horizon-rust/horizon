@@ -2536,7 +2536,6 @@ horizon_client::game::graphics_tuning::session_path  kind=fn  #32292
 horizon_client::game::graphics_tuning::set_profile  kind=fn  #32292
 horizon_client::game::graphics_tuning::short_hash  kind=fn  #32292
 horizon_client::game::graphics_tuning::spawn_worker  kind=fn  #32292
-horizon_client::game::graphics_tuning::start  kind=fn  #32292
 horizon_client::game::graphics_tuning::title_redraw  kind=fn  #32292
 horizon_client::game::graphics_tuning::undo_path  kind=fn  #32292
 horizon_client::game::graphics_tuning::view  kind=fn  #32292
@@ -3726,5 +3725,12 @@ horizon_client::game::social::Game<'_>::social_key  #30661
 horizon_client::game::win::Game<'_>::win_key  #30661
 # What a client's boat answers a click now also depends on the held item and the lead: leash::BoatClick::client_answer.
 horizon_client::game::remote::boat_interact_passes  #32641
+# The graphics benchmark suggests extra settings instead of searching presets: its preset report types are gone.
+horizon_client_ui::graphics_ui::benchmark::BenchmarkChange  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkOutcome  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkPreset  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkPresetView  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkReason  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkResult  #31502
 # A stop now also runs what waits for a player: tasks_left counts both, entity_tasks_left names them.
 horizon_client::game::region_tasks::Tasks::region_tasks  kind=method  #32798

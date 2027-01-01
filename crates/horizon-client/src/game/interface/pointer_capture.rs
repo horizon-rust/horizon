@@ -67,6 +67,7 @@ impl Game<'_> {
             && !self.is_published()
             && !self.has_split_players()
             && self.title.is_none()
+            && !self.preview_runs_the_world()
             && (self.reload_overlay_shown()
                 || top_screen_pauses(
                     // A dialog (and its warning or waiting screen) is the

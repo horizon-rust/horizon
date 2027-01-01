@@ -2,12 +2,12 @@
 #![forbid(unsafe_code)]
 
 use horizon_client_render::{
-    audio, clipboard, datapack, extras, font, gamepad, gfx, graphics, graphics_style,
-    hdr_calibration, horizon_optifine, horizon_polytone, horizon_shader_api, horizon_shaders, hud,
-    hud_kit, hud_overlays, keybinds, lang, lod, menu_style, mod_browser, mod_list, options_file,
-    pack_browser, pack_screen, packs, pad_glyph, preedit, pvp, radial, random_source,
-    resource_source, screen_draw, settings, shader_options, shader_pack_list, split_layout,
-    split_map, text, ui, widgets, window,
+    audio, benchmark_compare, clipboard, datapack, extras, font, gamepad, gfx, graphics,
+    graphics_style, hdr_calibration, horizon_optifine, horizon_polytone, horizon_shader_api,
+    horizon_shaders, hud, hud_kit, hud_overlays, keybinds, lang, lod, menu_style, mod_browser,
+    mod_list, options_file, pack_browser, pack_screen, packs, pad_glyph, preedit, pvp, radial,
+    random_source, resource_source, screen_draw, settings, shader_options, shader_pack_list,
+    split_layout, split_map, text, ui, widgets, window,
 };
 
 #[cfg(any(test, feature = "test-support"))]

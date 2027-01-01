@@ -289,6 +289,7 @@ impl Default for SessionDispatcher {
 /// UI and command state that lives beside the game.
 #[derive(Default)]
 pub struct UiState {
+    pub(in crate::game) preview: Option<Box<crate::game::setting_preview::Preview>>,
     pub chat: Chat,
     pub chat_screen: Option<ChatScreen>,
     /// `ChatComponent.latestDraft`.

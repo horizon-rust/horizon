@@ -217,6 +217,8 @@ pub(crate) struct Row<R> {
     pub(crate) slot: Option<(usize, usize)>,
     /// A colour for its value (or a note's text, or a button's underline).
     pub(crate) tint: Option<u32>,
+    /// The end of its name drawn in a colour of its own.
+    pub(crate) highlight: Option<(String, u32)>,
     /// Its default as it would read, for a row that has one: the strip says it.
     pub(crate) default: Option<String>,
     /// Its choices, shown all at once (`Screen::pick`), for a [`Value::Choice`].
@@ -246,6 +248,7 @@ impl<R> Row<R> {
             tag: None,
             slot: None,
             tint: None,
+            highlight: None,
             default: None,
             segments: None,
             sub: false,
@@ -268,6 +271,10 @@ impl<R> Row<R> {
     }
     pub(crate) fn tint(mut self, colour: u32) -> Self {
         self.tint = Some(colour);
+        self
+    }
+    pub(crate) fn highlight(mut self, end: String, colour: u32) -> Self {
+        self.highlight = Some((end, colour));
         self
     }
     pub(crate) fn about(mut self, about: String) -> Self {

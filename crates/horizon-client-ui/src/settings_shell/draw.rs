@@ -241,6 +241,7 @@ pub(crate) struct RowView<'a> {
     /// The whole caption ("Render Distance: 12 chunks"), for the narrator.
     pub(crate) label: &'a str,
     pub(crate) name: &'a str,
+    pub(crate) highlight: Option<(&'a str, u32)>,
     pub(crate) value: Option<&'a str>,
     pub(crate) switch: Option<bool>,
     pub(crate) slider: Option<f32>,
@@ -277,6 +278,7 @@ pub(crate) fn row(batch: &mut HudBatch, atlas: &HudAtlas, cols: &Columns, y: f32
         agent_id,
         label,
         name,
+        highlight,
         value,
         switch,
         slider,
@@ -422,7 +424,15 @@ pub(crate) fn row(batch: &mut HudBatch, atlas: &HudAtlas, cols: &Columns, y: f32
         }
         // The name, cut short before the control and its tag where a translation runs long.
         let room = start - tag_w - 6.0 - left;
-        let shown = Text::literal(style::fit(atlas, name, room));
+        let fitted = style::fit(atlas, name, room);
+        let shown = match highlight
+            .and_then(|(end, colour)| Some((fitted.strip_suffix(end)?, end, colour)))
+        {
+            Some((start, end, colour)) if live => {
+                Text::literal(start.to_owned()).append(Text::colored(end, colour))
+            }
+            _ => Text::literal(fitted),
+        };
         batch.text_styled(atlas, &shown, left, ty, color, true);
     }
     if focused {
