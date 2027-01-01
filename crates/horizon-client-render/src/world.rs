@@ -795,7 +795,7 @@ impl World {
     #[inline]
     pub fn noise_biome(&self, x: i32, y: i32, z: i32) -> Option<u16> {
         let y = y.clamp(self.shape.min_y, self.shape.max_y() - 1);
-        Some(self.chunks.get_chunk(x >> 4, z >> 4)?.biome(x, y, z))
+        Some(self.visible_chunk(x >> 4, z >> 4)?.biome(x, y, z))
     }
     /// A block in one of the eight noise cells `BiomeManager.getBiome`'s zoom picks from for
     /// this block, when all eight hold the same biome: the biome there is then the zoom's
@@ -816,7 +816,7 @@ impl World {
                     if (i == 1 && cx == cxs[0]) || (k == 1 && cz == czs[0]) {
                         continue;
                     }
-                    let chunk = self.chunks.get_chunk(cx, cz)?;
+                    let chunk = self.visible_chunk(cx, cz)?;
                     let (low, biome) = chunk.section_single_biome(ys[0]);
                     let Some(biome) = biome else { break 'sections };
                     if *first.get_or_insert(biome) != biome {
@@ -837,7 +837,7 @@ impl World {
         let mut first = None;
         for x in xs {
             for z in zs {
-                let chunk = self.chunks.get_chunk(x >> 4, z >> 4)?;
+                let chunk = self.visible_chunk(x >> 4, z >> 4)?;
                 for y in ys {
                     let biome = chunk.biome(x, y, z);
                     if *first.get_or_insert(biome) != biome {

@@ -613,7 +613,7 @@ impl FluidInteractionWorld for MotionWorld<'_, '_, '_> {
         )))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>> {
-        Ok(self.scene.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.scene.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>> {
         // Resident sections keep no fluid count: scanning the box finds no
@@ -866,10 +866,7 @@ impl FluidHeightWorld for FluidClip<'_> {
 
     fn fluid(&mut self, position: [i32; 3]) -> io::Result<FluidState> {
         if !(self.world.bottom_y()..self.world.top_y()).contains(&position[1])
-            || !self
-                .world
-                .chunks
-                .contains_key(&(position[0] >> 4, position[2] >> 4))
+            || !self.world.loaded(position[0], position[2])
         {
             return Ok(FluidState::EMPTY);
         }
