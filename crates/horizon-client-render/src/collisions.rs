@@ -273,17 +273,6 @@ where
     }
 }
 impl<'w> SceneCollisions<'w, '_> {
-    /// ClientChunkCache.getChunk checks the window before looking up the slot.
-    #[inline]
-    fn visible_chunk(&self, x: i32, z: i32) -> Option<&'w crate::chunk::Chunk> {
-        if let Some(((cx, cz), radius)) = self.world.client_chunk_window
-            && (x.abs_diff(cx) > radius || z.abs_diff(cz) > radius)
-        {
-            return None;
-        }
-        self.world.chunks.get_chunk(x, z)
-    }
-
     /// Position contexts permit geometric movement probes without inventing a
     /// player, inventory, effects or fluid-standing behavior. A supplied subject
     /// collides as a living entity with its captured main-hand stack.
@@ -507,7 +496,7 @@ impl SceneCollisions<'_, '_> {
         for cz in (lo.z >> 4)..=(hi.z >> 4) {
             for cx in (lo.x >> 4)..=(hi.x >> 4) {
                 // The scan passes the cells of a column that is not resident.
-                let Some(chunk) = self.visible_chunk(cx, cz) else {
+                let Some(chunk) = self.world.visible_chunk(cx, cz) else {
                     continue;
                 };
                 let (x0, x1) = (lo.x.max(cx << 4), hi.x.min((cx << 4) + 15));
@@ -594,7 +583,7 @@ impl SceneCollisions<'_, '_> {
         let mut supported = false;
         for cz in ((lo.z - 1) >> 4)..=((hi.z + 1) >> 4) {
             for cx in ((lo.x - 1) >> 4)..=((hi.x + 1) >> 4) {
-                let Some(chunk) = self.visible_chunk(cx, cz) else {
+                let Some(chunk) = self.world.visible_chunk(cx, cz) else {
                     continue;
                 };
                 for sy in ((lo.y - 1) >> 4)..=((hi.y + 1) >> 4) {
@@ -656,7 +645,7 @@ impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
     /// The resident column, looked up once per chunk the scan enters.
     type Chunk = &'w crate::chunk::Chunk;
     fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<Self::Chunk>> {
-        Ok(self.visible_chunk(p.x, p.z))
+        Ok(self.world.visible_chunk(p.x, p.z))
     }
     fn collision_block(&mut self, chunk: Self::Chunk, p: BlockPos) -> io::Result<CollisionBlock> {
         self.binding.collision_block(chunk.block(p.x, p.y, p.z))

@@ -131,7 +131,7 @@ pub struct World {
     pub fast_lava: bool,
     pub chunks: crate::chunk_map::ChunkMap,
     /// Centre and storage radius of a live ClientChunkCache. A column in an
-    /// old slot outside this window is retained but cannot support an entity.
+    /// old slot outside this window is retained but absent from gameplay.
     pub client_chunk_window: Option<((i32, i32), u32)>,
     pub random: LevelRandom,
     pub revision: u64,
@@ -1064,6 +1064,9 @@ impl World {
         state: BlockStateId,
         notify: bool,
     ) -> crate::Result<()> {
+        if !self.in_client_window(x >> 4, z >> 4) {
+            return Err("write outside resident chunks".into());
+        }
         // An aliased position's write lands, and is logged, at the stored one.
         let (x, z) = self.stored_column(x, z);
         let Some(write) = self.chunks.mutate_chunk((x >> 4, z >> 4), |chunk| {
@@ -1120,17 +1123,32 @@ impl World {
         }
         Ok(())
     }
+    /// ClientChunkCache.Storage.inRange on the live client's current window.
+    #[inline]
+    fn in_client_window(&self, x: i32, z: i32) -> bool {
+        self.client_chunk_window
+            .is_none_or(|((cx, cz), radius)| x.abs_diff(cx) <= radius && z.abs_diff(cz) <= radius)
+    }
+
+    /// ClientChunkCache.getChunk: the ring may still own a column that
+    /// gameplay cannot read. Slot management uses the resident map directly.
+    #[inline]
+    pub fn visible_chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
+        if !self.in_client_window(x, z) {
+            return None;
+        }
+        self.chunks.get_chunk(x, z)
+    }
+
     /// `getHeight(Heightmap.Types.WORLD_SURFACE, x, z)`: one above the highest
     /// block that isn't `air`, or the column's minimum Y (also where the chunk
     /// isn't loaded).
     #[inline]
     pub fn world_surface(&self, x: i32, z: i32, air: impl Fn(BlockStateId) -> bool) -> i32 {
         let bottom = self.layout().min_y();
-        self.chunks
-            .get_chunk(x >> 4, z >> 4)
-            .map_or(bottom, |chunk| {
-                chunk.world_surface(x, z, |v| air(BlockStateId(v)))
-            })
+        self.visible_chunk(x >> 4, z >> 4).map_or(bottom, |chunk| {
+            chunk.world_surface(x, z, |v| air(BlockStateId(v)))
+        })
     }
     /// `getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)`: one above the
     /// highest block where `blocks` (motion blocking or holding a fluid),
@@ -1138,15 +1156,13 @@ impl World {
     #[inline]
     pub fn motion_blocking(&self, x: i32, z: i32, blocks: impl Fn(BlockStateId) -> bool) -> i32 {
         let bottom = self.layout().min_y();
-        self.chunks
-            .get_chunk(x >> 4, z >> 4)
-            .map_or(bottom, |chunk| {
-                chunk.motion_blocking(x & 15, z & 15, |v| blocks(BlockStateId(v)))
-            })
+        self.visible_chunk(x >> 4, z >> 4).map_or(bottom, |chunk| {
+            chunk.motion_blocking(x & 15, z & 15, |v| blocks(BlockStateId(v)))
+        })
     }
     #[inline(always)]
     pub fn block(&self, x: i32, y: i32, z: i32) -> BlockStateId {
-        match self.chunks.get_chunk(x >> 4, z >> 4) {
+        match self.visible_chunk(x >> 4, z >> 4) {
             Some(chunk) => chunk.block(x & 15, y, z & 15),
             None => self.air,
         }
@@ -1167,7 +1183,7 @@ impl World {
         let lx = x & 15;
         let lz = z & 15;
         if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
-            let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) else {
+            let Some(chunk) = self.visible_chunk(x >> 4, z >> 4) else {
                 return [self.air; 6];
             };
             let rel_y = y.wrapping_sub(chunk.min_y());
@@ -1222,7 +1238,7 @@ impl World {
         };
         for cx in lo[0] >> 4..=hi[0] >> 4 {
             for cz in lo[2] >> 4..=hi[2] >> 4 {
-                let Some(chunk) = self.chunks.get_chunk(cx, cz) else {
+                let Some(chunk) = self.visible_chunk(cx, cz) else {
                     stamp.push((cx, cz, i32::MIN, 0, 0))?;
                     continue;
                 };
@@ -1250,7 +1266,7 @@ impl World {
     ) -> bool {
         for cx in lo[0] >> 4..=hi[0] >> 4 {
             for cz in lo[2] >> 4..=hi[2] >> 4 {
-                let chunk = self.chunks.get_chunk(cx, cz);
+                let chunk = self.visible_chunk(cx, cz);
                 for sy in lo[1] >> 4..=hi[1] >> 4 {
                     let stamp = chunk.and_then(|chunk| {
                         Some(chunk.sections[chunk.section_index(sy << 4)?].blocks.stamp())
@@ -1283,7 +1299,7 @@ impl World {
             ..=(i64::from(hi[1].min(top)) - i64::from(bottom)) >> 4;
         for cx in lo[0] >> 4..=hi[0] >> 4 {
             for cz in lo[2] >> 4..=hi[2] >> 4 {
-                let Some(chunk) = self.chunks.get_chunk(cx, cz) else {
+                let Some(chunk) = self.visible_chunk(cx, cz) else {
                     if matches(self.air) {
                         return true;
                     }
@@ -1325,7 +1341,7 @@ impl World {
                 if bits == u16::MAX {
                     return bits;
                 }
-                let Some(chunk) = self.chunks.get_chunk(cx, cz) else {
+                let Some(chunk) = self.visible_chunk(cx, cz) else {
                     bits |= state(self.air);
                     continue;
                 };
@@ -1373,7 +1389,7 @@ impl World {
     }
     #[inline(always)]
     pub fn loaded(&self, x: i32, z: i32) -> bool {
-        self.chunks.contains_key(&(x >> 4, z >> 4))
+        self.visible_chunk(x >> 4, z >> 4).is_some()
     }
     /// `SectionStorage.setDirty`: mark the chunk column dirty for the next
     /// save when its data is loaded; with no data loaded for the position

@@ -409,7 +409,7 @@ impl MotionWorld<'_, '_, '_> {
         }
         for cz in (low.z >> 4)..=(high.z >> 4) {
             for cx in (low.x >> 4)..=(high.x >> 4) {
-                let Some(chunk) = self.scene.chunks.get(&(cx, cz)) else {
+                let Some(chunk) = self.scene.visible_chunk(cx, cz) else {
                     return false;
                 };
                 let z_lo = low.z.max(cz << 4);
