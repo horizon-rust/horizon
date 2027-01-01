@@ -128,8 +128,9 @@ pub enum InboxItem {
         Box<crate::raw_payloads::Delivery>,
         Option<crate::net::ingress::ReceiveLease<super::NetEvent>>,
     ),
-    /// An acknowledgement retained while the player was frozen in a handover: the engine
-    /// handles it without asking the `serverbound_packet` listeners, which never hear it.
+    /// An acknowledgement retained while the player was frozen in a handover, which the
+    /// `serverbound_packet` listeners never hear, or chat they heard before it was held
+    /// (`Guest::chat_waits`): the engine handles it without asking them.
     Kept(
         play::Serverbound,
         Option<crate::net::ingress::ReceiveLease<super::NetEvent>>,
@@ -218,6 +219,8 @@ pub struct SavedBody {
     /// and saturation live on the guest.
     pub food_exhaustion: f32,
     pub food_tick_timer: i32,
+    /// `HurtTime`: ticks left of the last hit's red flash.
+    pub hurt_time: i32,
     /// `TicksFrozen`: the time spent in powder snow.
     pub ticks_frozen: i32,
     /// `Entity.tickCount`: lived ticks of the player body (carried in memory
@@ -289,7 +292,7 @@ pub struct Guest {
     pub center_sent: Option<(i32, i32)>,
     /// Why the connection closed (the console's "lost connection").
     pub left_reason: String,
-    pub(super) logout_guard: Option<Arc<()>>,
+    pub(super) logout_guard: Option<Arc<super::Logout>>,
     /// A validated movement report the mods have not ruled on yet (`player_move`).
     pub pending_move: Option<super::hub::PendingMove>,
     /// Server translations the client has not echoed on the ordered play stream.
@@ -504,6 +507,8 @@ pub struct Guest {
     pub movement_this_tick: bool,
     /// Violation levels and the checks' state (the anticheat, when on).
     pub anticheat: horizon_anticheat::Player,
+    /// Piston moves under this rider, allocated only on a lift.
+    pub(super) lift: Option<Box<super::lifts::Lift>>,
     /// The client ticks the movement prediction plays again (only while it records).
     pub record: Option<Box<Record>>,
     /// Sprinting as the client's own commands left it (ServerboundPlayerCommandPacket's
@@ -522,6 +527,9 @@ pub struct Guest {
     /// The hand of the client's last item use the hub heard (ServerboundUseItemPacket; true for
     /// the off hand), until it let go: another item in that hand stops it on the client.
     pub heard_use: Option<bool>,
+    /// The server ticks its last item use and its last release were heard on, for the log.
+    pub use_heard: Option<u64>,
+    pub release_heard: Option<u64>,
     /// What the server sent this tick that changes how the client moves, each with what it left
     /// the client with (only while it records).
     pub changes: std::sync::Mutex<Vec<(Change, Option<Worn>)>>,
@@ -611,6 +619,10 @@ pub struct Guest {
     /// `Entity.isNoGravity` across a trip to another level: the flag follows
     /// the same living body, as `carried_ticks` does.
     pub carried_no_gravity: bool,
+    /// The food exhaustion and timer that body had (`FoodData`).
+    pub carried_hunger: Option<(f32, i32)>,
+    /// The `hurtTime` that body had.
+    pub carried_hurt_time: i32,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
     /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
@@ -710,6 +722,10 @@ pub struct Guest {
     /// The shared flags (Entity.DATA_SHARED_FLAGS_ID) the player's client was
     /// last sent about itself.
     pub sent_shared: i8,
+    /// The [`Guest::living_flags`] its own client was last told. None: it is to be told again
+    /// whatever they are, as after a finished use (entity event 9), which ends any use the client
+    /// has started since.
+    pub sent_living: Option<i8>,
     /// `updateFallFlying` ended the glide this tick. Vanilla's ServerPlayer.doTick ends it after the level tick's
     /// ServerEntity.sendChanges, so the cleared flag reaches the client with the next tick's data: a landing glide
     /// lasts one more tick on its ground, and a jump then keeps the speed (the elytra hop).
@@ -752,6 +768,10 @@ pub struct Guest {
     pub sent_selected: usize,
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<InboxItem>,
+    /// The player's chat session and the chat after it, in order, while the services' keys that
+    /// check the session are still being fetched, or behind a signed command the game has yet to
+    /// run (`Hub::hold_chat`).
+    pub(super) chat_waits: VecDeque<InboxItem>,
     pub joined_tick: u64,
     /// What sent this guest back, and how often (diagnostics, `lan::pullback`).
     pub(super) pullbacks: super::pullback::Tally,
@@ -875,6 +895,7 @@ pub struct Guest {
     /// see (empty before the first packet), and those whose progress
     /// changed since (`progressChanged`).
     pub advancements: crate::advancements::Progress,
+    pub advancement_save: crate::save::AdvancementSave,
     pub advancements_loaded: bool,
     pub advancements_read_failed: bool,
     pub advancements_visible: Vec<bool>,
@@ -928,7 +949,7 @@ impl Guest {
     }
 
     /// Keep the pending logout registered while this guest is temporarily back in the hub.
-    pub fn take_logout_guard(&mut self) -> Option<Arc<()>> {
+    pub fn take_logout_guard(&mut self) -> Option<Arc<super::Logout>> {
         self.logout_guard.take()
     }
 
