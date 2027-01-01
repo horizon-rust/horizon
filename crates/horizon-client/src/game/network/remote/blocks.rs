@@ -222,8 +222,11 @@ impl Game<'_> {
     /// A mod changed what the crosshair reads: a click later this tick picks again, the mob in
     /// view too, which a block may hide.
     fn pick_again(&mut self) {
-        self.tick_hit.set(None);
-        if self.tick_mob.take().is_none() {
+        self.crosshair.invalidate_block();
+        if matches!(
+            std::mem::take(&mut self.crosshair.mob),
+            crate::game::client_targeting::Pick::Live
+        ) {
             return;
         }
         // As the tick picked: with the item held before its number keys.
@@ -270,7 +273,10 @@ impl Game<'_> {
         let known = horizon_client::chunk::known_block_state(state);
         let state = BlockStateId(if known { state } else { 0 });
         let previous = self.world.block(pos[0], pos[1], pos[2]);
-        let wrote = self.world.loaded(pos[0], pos[2])
+        // ClientChunkCache.getChunk returns the empty chunk outside the view,
+        // even if the old column still occupies its slot.
+        let wrote = self.remote_chunk_in_range(pos[0] >> 4, pos[2] >> 4)
+            && self.world.loaded(pos[0], pos[2])
             && self.world.set(pos[0], pos[1], pos[2], state).is_ok();
         if wrote {
             self.sync_block_entity((pos[0], pos[1], pos[2]), Some(previous), state);

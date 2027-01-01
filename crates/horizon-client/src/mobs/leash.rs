@@ -11,22 +11,33 @@ pub const ELASTIC: f64 = 6.0;
 /// `Leashable.LEASH_TOO_FAR_DIST`.
 pub const SNAP: f64 = 12.0;
 
-/// `Leashable.leashSnapDistance`: the `Ghast` family snaps its lead further
-/// out than the default.
-pub fn snap_distance(species: Species) -> f64 {
-    if matches!(species, Species::Ghast | Species::HappyGhast) {
-        16.0
-    } else {
-        SNAP
-    }
+/// `Leashable.leashElasticDistance` and `leashSnapDistance` belong to the entity on
+/// the lead. A mod may replace the pair for its lifetime in the level.
+#[derive(Clone, Copy, Debug)]
+pub struct Distances {
+    pub elastic: f64,
+    pub snap: f64,
 }
 
-/// `Leashable.leashElasticDistance`.
-pub fn elastic_distance(species: Species) -> f64 {
-    if matches!(species, Species::Ghast | Species::HappyGhast) {
-        10.0
-    } else {
-        ELASTIC
+impl Distances {
+    pub const DEFAULT: Self = Self {
+        elastic: ELASTIC,
+        snap: SNAP,
+    };
+
+    /// `Leashable.leashSnapDistance` and `Leashable.leashElasticDistance` with the
+    /// ghast family's longer lead as the default for both ages.
+    pub fn for_mob(m: &Mob) -> Self {
+        if let Some(distances) = &m.extra.leash_distances {
+            **distances
+        } else if matches!(m.species(), Species::Ghast | Species::HappyGhast) {
+            Self {
+                elastic: 10.0,
+                snap: 16.0,
+            }
+        } else {
+            Self::DEFAULT
+        }
     }
 }
 
@@ -243,16 +254,6 @@ pub fn elastic_pull(
     holder: &HolderState,
     motion: Vec3,
     quad: bool,
-) -> Option<([f64; 3], f64)> {
-    elastic_pull_with_distance(position, yaw, size, holder, motion, quad, ELASTIC)
-}
-fn elastic_pull_with_distance(
-    position: Vec3,
-    yaw: f32,
-    size: (f64, f64),
-    holder: &HolderState,
-    motion: Vec3,
-    quad: bool,
     elastic_distance: f64,
 ) -> Option<([f64; 3], f64)> {
     // SHARED_QUAD_ATTACHMENT_POINTS, ENTITY_ATTACHMENT_POINT, LEASHER_ATTACHMENT_POINT.
@@ -390,14 +391,7 @@ pub fn can_have_a_leash_attached(m: &Mob, center: Vec3) -> bool {
     if !can_be_leashed(m) || !m.alive() {
         return false;
     }
-    let b = m.bounds();
-    let (lo, hi) = (b.min_position(), b.max_position());
-    let mine = Vec3::new(
-        (lo.x + hi.x) / 2.0,
-        (lo.y + hi.y) / 2.0,
-        (lo.z + hi.z) / 2.0,
-    );
-    mine.distance(center) <= snap_distance(m.species())
+    m.bounds().center().distance(center) <= Distances::for_mob(m).snap
 }
 /// `Leashable.tickLeash` at the end of `Entity.baseTick`.
 pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
@@ -450,32 +444,24 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     };
     // PathfinderMob.whenLeashedTo: home is the holder's block, within the
     // elastic distance less one.
-    let (elastic, snap) = (elastic_distance(m.species()), snap_distance(m.species()));
-    m.ai.home = Some((
+    let Distances { elastic, snap } = Distances::for_mob(m);
+    // A slack of less than one block gives Mob.hasHome its "no home" radius (-1).
+    // Mob.isWithinHome squares the radius in an int. Limit just the home, not the spring.
+    m.ai.restore_home(
         [
             state.position.x.floor() as i32,
             state.position.y.floor() as i32,
             state.position.z.floor() as i32,
         ],
-        elastic as i32 - 1,
-    ));
+        (elastic as i32 - 1).min(i32::MAX.isqrt()),
+    );
     // Leashable.whenLeashedTo: `leashHolder.notifyLeashHolder(this)`.
     if let Holder::Mob(id) = holder
         && supports_quad_leash(m.species())
     {
         events.push(MobEvent::NotifyLeashHolder { holder: id });
     }
-    let b = m.bounds();
-    let (lo, hi) = (b.min_position(), b.max_position());
-    let center = Vec3::new(
-        (lo.x + hi.x) / 2.0,
-        (lo.y + hi.y) / 2.0,
-        (lo.z + hi.z) / 2.0,
-    );
-    let distance = ((state.center.x - center.x).powi(2)
-        + (state.center.y - center.y).powi(2)
-        + (state.center.z - center.z).powi(2))
-    .sqrt();
+    let distance = m.bounds().center().distance(state.center);
     if distance > snap {
         events.push(MobEvent::LeashBreak {
             mob: m.id,
@@ -497,7 +483,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     // holder's half is `state.velocity` (`getHolderMovement`, above).
     let own_known = w.controlling_player_movement.unwrap_or(m.velocity);
     let pulled = stretched
-        && elastic_pull_with_distance(
+        && elastic_pull(
             m.position,
             m.yaw,
             (f64::from(m.width()), f64::from(m.height())),
@@ -715,6 +701,90 @@ pub fn quad_leash_offsets(m: &Mob) -> [[f64; 3]; 4] {
     };
     create_quad_leash_offsets(m.width(), m.height(), front, front_back, left_right, up)
 }
+/// What a client's copy of an entity answers a right click (`InteractionResult`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickAnswer {
+    /// `PASS`: the hand's item is used, then the other hand gets its turn.
+    Pass,
+    /// `CONSUME`: the click ends here, and only the server swings the arm.
+    Consume,
+    /// `SUCCESS`: the click ends here, and the client swings the arm.
+    Success,
+}
+/// The item in the clicking hand, as far as `Entity.interact` tells them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeashItem {
+    Lead,
+    Shears,
+    Other,
+}
+/// Who holds a clicked boat's or mob's lead, from the clicking player's side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoatLeashHolder {
+    Clicker,
+    OtherPlayer,
+    /// A mob, a boat or a fence knot.
+    NotPlayer,
+}
+/// The leads at a clicked boat or mob, as the client knows them.
+#[derive(Clone, Copy, Debug)]
+pub struct LeashClick {
+    pub item: LeashItem,
+    pub holder: Option<BoatLeashHolder>,
+    /// Whether a lead of another mob or boat hangs on the clicked one.
+    pub holds_leads: bool,
+}
+impl LeashClick {
+    /// `Entity.interact` on a client: shears cut the leads, the holder unties the entity, and a
+    /// lead ties one that no player holds.
+    pub fn client_answer(self) -> ClickAnswer {
+        if self.item == LeashItem::Shears && (self.holder.is_some() || self.holds_leads)
+            || self.holder == Some(BoatLeashHolder::Clicker)
+        {
+            ClickAnswer::Success
+        } else if self.item == LeashItem::Lead && self.holder != Some(BoatLeashHolder::OtherPlayer)
+        {
+            ClickAnswer::Consume
+        } else {
+            ClickAnswer::Pass
+        }
+    }
+}
+/// A right click on a boat or raft, as its client knows it.
+#[derive(Clone, Copy, Debug)]
+pub struct BoatClick {
+    pub chest: bool,
+    pub item: LeashItem,
+    pub holder: Option<BoatLeashHolder>,
+    /// Whether a lead of a mob or another boat hangs on this boat.
+    pub holds_leads: bool,
+    pub sneaking: bool,
+    /// Whether `outOfControlTicks` has reached 60.
+    pub out_of_control: bool,
+    pub has_room: bool,
+}
+impl BoatClick {
+    /// `AbstractBoat.interact` and `AbstractChestBoat.interact` on a client. `Entity.interact`
+    /// comes first. Then a boat is boarded, room or not (only the server's `startRiding` asks),
+    /// and a chest boat also opens when sneaked at or full.
+    pub fn client_answer(self) -> ClickAnswer {
+        let leash = LeashClick {
+            item: self.item,
+            holder: self.holder,
+            holds_leads: self.holds_leads,
+        }
+        .client_answer();
+        if leash != ClickAnswer::Pass {
+            return leash;
+        }
+        let boards = !self.sneaking && !self.out_of_control;
+        if boards || self.chest && (self.sneaking || !self.has_room) {
+            ClickAnswer::Success
+        } else {
+            ClickAnswer::Pass
+        }
+    }
+}
 /// `AbstractBoat.getLeashOffset` for a boat or raft (1.375 by 0.5625).
 pub fn boat_leash_offset() -> [f64; 3] {
     let (width, height) = (1.375_f32, 0.5625_f32);
@@ -893,6 +963,7 @@ mod tests {
                     &state,
                     Vec3::ZERO,
                     quad,
+                    ELASTIC,
                 )
                 .unwrap();
                 let mut events = Vec::new();
@@ -1177,6 +1248,33 @@ mod tests {
         assert!(!supports_quad_leash(Species::Cow));
     }
     #[test]
+    fn a_boat_without_a_lead_is_boarded_opened_or_passed() {
+        let answer = |chest, sneaking, out_of_control, has_room| {
+            BoatClick {
+                chest,
+                item: LeashItem::Other,
+                holder: None,
+                holds_leads: false,
+                sneaking,
+                out_of_control,
+                has_room,
+            }
+            .client_answer()
+        };
+        use ClickAnswer::{Pass, Success};
+        assert_eq!(answer(false, true, false, true), Pass); // sneaking
+        assert_eq!(answer(false, false, true, true), Pass); // out of control
+        // The client answers SUCCESS, room or not (startRiding is the server's).
+        assert_eq!(answer(false, false, false, true), Success);
+        assert_eq!(answer(false, false, false, false), Success);
+
+        assert_eq!(answer(true, true, false, true), Success); // opens the chest
+        assert_eq!(answer(true, false, false, false), Success); // boards (client)
+        // Out of control: passes with room, else opens the chest.
+        assert_eq!(answer(true, false, true, true), Pass);
+        assert_eq!(answer(true, false, true, false), Success);
+    }
+    #[test]
     fn a_boats_lead_hangs_at_its_front_and_corners() {
         let p = boat_leash_offset();
         assert!((p[1] - 0.88 * 0.5625).abs() < 1e-6 && (p[2] - 0.64 * 1.375).abs() < 1e-6);
@@ -1230,8 +1328,16 @@ mod tests {
     fn one_spring_matches_the_mob_spring() {
         let at = Vec3::new(1.0, 64.0, 2.0);
         let (a, ta) = spring(at, 30.0, (1.375, 0.5625), &holder(10.0), Vec3::ZERO).unwrap();
-        let (b, tb) =
-            elastic_pull(at, 30.0, (1.375, 0.5625), &holder(10.0), Vec3::ZERO, false).unwrap();
+        let (b, tb) = elastic_pull(
+            at,
+            30.0,
+            (1.375, 0.5625),
+            &holder(10.0),
+            Vec3::ZERO,
+            false,
+            ELASTIC,
+        )
+        .unwrap();
         assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-9));
         assert!((ta - tb).abs() < 1e-9);
     }
@@ -1240,11 +1346,30 @@ mod tests {
         // A holder straight ahead pulls every corner alike, so the quad force
         // is the mean of four springs, not their sum.
         let at = Vec3::new(0.0, 64.0, 0.0);
-        let (quad, _) = elastic_pull(at, 0.0, (1.0, 1.0), &holder(10.0), Vec3::ZERO, true).unwrap();
-        let (single, _) =
-            elastic_pull(at, 0.0, (1.0, 1.0), &holder(10.0), Vec3::ZERO, false).unwrap();
+        let (quad, _) = elastic_pull(
+            at,
+            0.0,
+            (1.0, 1.0),
+            &holder(10.0),
+            Vec3::ZERO,
+            true,
+            ELASTIC,
+        )
+        .unwrap();
+        let (single, _) = elastic_pull(
+            at,
+            0.0,
+            (1.0, 1.0),
+            &holder(10.0),
+            Vec3::ZERO,
+            false,
+            ELASTIC,
+        )
+        .unwrap();
         assert!(quad[0] > 0.0 && quad[0] <= single[0] * 1.5);
-        assert!(elastic_pull(at, 0.0, (1.0, 1.0), &holder(3.0), Vec3::ZERO, true).is_none());
+        assert!(
+            elastic_pull(at, 0.0, (1.0, 1.0), &holder(3.0), Vec3::ZERO, true, ELASTIC).is_none()
+        );
     }
     #[test]
     fn moving_with_the_pull_damps_it() {

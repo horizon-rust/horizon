@@ -39,7 +39,7 @@ pub struct FluidResources {
 }
 impl FluidResources {
     pub fn new(assets: &Assets, facts: &crate::blocks::BlockFacts) -> Result<Self> {
-        Self::from_registry(assets.registry, facts, &assets.blocks_fluid_flow)
+        Self::from_registry(&assets.registry, facts, &assets.blocks_fluid_flow)
     }
     /// Build fluid queries from the same registry, block facts and flow tag as the scene.
     pub fn from_registry(
@@ -171,7 +171,7 @@ pub fn bubble_column_push(
     world: &World,
     registry: &horizon_world::registry::BlockRegistry,
     facts: &crate::blocks::BlockFacts,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     bounds: Aabb,
     velocity: &mut Vec3,
 ) -> bool {
@@ -184,7 +184,7 @@ pub fn bubble_column_push_over(
     world: &World,
     registry: &horizon_world::registry::BlockRegistry,
     facts: &crate::blocks::BlockFacts,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     bounds: Aabb,
     velocity: &mut Vec3,
     mut surface: impl FnMut(BlockPos),
@@ -205,7 +205,7 @@ pub fn bubble_column_surfaces(
     world: &World,
     registry: &horizon_world::registry::BlockRegistry,
     facts: &crate::blocks::BlockFacts,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     bounds: Aabb,
 ) -> Vec<BlockPos> {
     let drag = |state| column_drags(registry, state);
@@ -222,7 +222,7 @@ fn bubble_columns_touching(
     world: &World,
     drag: &dyn Fn(BlockStateId) -> bool,
     facts: &crate::blocks::BlockFacts,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     bounds: Aabb,
     mut each: impl FnMut(BlockPos, BubbleColumn),
 ) {
@@ -292,7 +292,7 @@ pub fn bubble_column_at(
     world: &World,
     registry: &horizon_world::registry::BlockRegistry,
     facts: &crate::blocks::BlockFacts,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     pos: BlockPos,
 ) -> Option<BubbleColumn> {
     column_at(
@@ -309,7 +309,7 @@ pub fn bubble_column_at_fluids(
     world: &World,
     fluids: &FluidResources,
     facts: &crate::blocks::BlockFacts,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     pos: BlockPos,
 ) -> Option<BubbleColumn> {
     column_at(
@@ -331,7 +331,7 @@ fn column_at(
     world: &World,
     drag: &dyn Fn(BlockStateId) -> bool,
     facts: &crate::blocks::BlockFacts,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     pos: BlockPos,
 ) -> Option<BubbleColumn> {
     let state = world.block(pos.x, pos.y, pos.z);
@@ -409,7 +409,7 @@ impl MotionWorld<'_, '_, '_> {
         }
         for cz in (low.z >> 4)..=(high.z >> 4) {
             for cx in (low.x >> 4)..=(high.x >> 4) {
-                let Some(chunk) = self.scene.chunks.get(&(cx, cz)) else {
+                let Some(chunk) = self.scene.visible_chunk(cx, cz) else {
                     return false;
                 };
                 let z_lo = low.z.max(cz << 4);
@@ -613,7 +613,7 @@ impl FluidInteractionWorld for MotionWorld<'_, '_, '_> {
         )))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>> {
-        Ok(self.scene.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.scene.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>> {
         // Resident sections keep no fluid count: scanning the box finds no
@@ -866,10 +866,7 @@ impl FluidHeightWorld for FluidClip<'_> {
 
     fn fluid(&mut self, position: [i32; 3]) -> io::Result<FluidState> {
         if !(self.world.bottom_y()..self.world.top_y()).contains(&position[1])
-            || !self
-                .world
-                .chunks
-                .contains_key(&(position[0] >> 4, position[2] >> 4))
+            || !self.world.loaded(position[0], position[2])
         {
             return Ok(FluidState::EMPTY);
         }

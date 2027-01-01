@@ -30,7 +30,7 @@ use horizon_world::{
 };
 use std::{io, path::Path, sync::Arc};
 
-pub fn load<'r>(root: &Path, registry: &'r BlockRegistry) -> Result<BlockCollisionRegistry<'r>> {
+pub fn load(root: &Path, registry: &BlockRegistry) -> Result<BlockCollisionRegistry> {
     let file = BlockTableFile::open(&root.join("cached-collision.nbt"), registry)?;
     let cached = CachedCollisionRegistry::from_table(file.table("collision")?)?;
     if !cached.has_canonical_identities() {
@@ -71,13 +71,23 @@ pub struct PowderSnowSubject<'a> {
     /// `getLiquidCollisionShape`.
     pub lava_walker: bool,
     /// Collide with the position context's entity class (none), so content shapes declared
-    /// for the living class do not apply: an armor stand without leather boots.
+    /// for the living class do not apply: an armor stand without leather boots, a vehicle,
+    /// a projectile.
     pub position_class: bool,
     /// The `powder_snow_walkable` hook to run on vanilla's answer, when the
     /// tick's loop context and the entity's network id are known.
     pub walkable: Option<PowderSnowWalkable<'a>>,
 }
 impl<'a> PowderSnowSubject<'a> {
+    /// A vehicle or a projectile: powder snow holds it up once it has fallen more than
+    /// 2.5 blocks, whatever it wears or is.
+    pub fn falling(fall_distance: f64) -> Self {
+        Self {
+            fall_distance,
+            position_class: true,
+            ..Self::default()
+        }
+    }
     /// Bind `powder_snow_walkable` to `context` and the entity with network id
     /// `entity`; the hook runs on each powder snow collision query.
     pub fn with_walkable(
@@ -124,7 +134,7 @@ pub fn with_piston_noclip<T>(
 
 pub struct SceneCollisions<'w, 'r> {
     pub world: &'w World,
-    pub binding: &'w BlockCollisionRegistry<'r>,
+    pub binding: &'r BlockCollisionRegistry,
     /// The entity colliding, for powder snow; None: no fall, no boots.
     pub subject: Option<PowderSnowSubject<'w>>,
 }
@@ -430,7 +440,7 @@ where
 /// reads as air.
 pub fn projectile_can_stand_on(
     world: &World,
-    binding: &BlockCollisionRegistry<'_>,
+    binding: &BlockCollisionRegistry,
     pos: BlockPos,
     entity_y: f64,
 ) -> bool {
@@ -496,7 +506,7 @@ impl SceneCollisions<'_, '_> {
         for cz in (lo.z >> 4)..=(hi.z >> 4) {
             for cx in (lo.x >> 4)..=(hi.x >> 4) {
                 // The scan passes the cells of a column that is not resident.
-                let Some(chunk) = self.world.chunks.get(&(cx, cz)).map(|c| &**c) else {
+                let Some(chunk) = self.world.visible_chunk(cx, cz) else {
                     continue;
                 };
                 let (x0, x1) = (lo.x.max(cx << 4), hi.x.min((cx << 4) + 15));
@@ -583,7 +593,7 @@ impl SceneCollisions<'_, '_> {
         let mut supported = false;
         for cz in ((lo.z - 1) >> 4)..=((hi.z + 1) >> 4) {
             for cx in ((lo.x - 1) >> 4)..=((hi.x + 1) >> 4) {
-                let Some(chunk) = self.world.chunks.get(&(cx, cz)).map(|c| &**c) else {
+                let Some(chunk) = self.world.visible_chunk(cx, cz) else {
                     continue;
                 };
                 for sy in ((lo.y - 1) >> 4)..=((hi.y + 1) >> 4) {
@@ -645,7 +655,7 @@ impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
     /// The resident column, looked up once per chunk the scan enters.
     type Chunk = &'w crate::chunk::Chunk;
     fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<Self::Chunk>> {
-        Ok(self.world.chunks.get(&(p.x, p.z)).map(|chunk| &**chunk))
+        Ok(self.world.visible_chunk(p.x, p.z))
     }
     fn collision_block(&mut self, chunk: Self::Chunk, p: BlockPos) -> io::Result<CollisionBlock> {
         self.binding.collision_block(chunk.block(p.x, p.y, p.z))
@@ -863,7 +873,7 @@ impl EntityMovementWorld for EmptyCollisions {
 /// every chunk is present, nothing is suffocating, no entities collide.
 pub struct LookupCollisions<'w, 'r> {
     pub block: &'w dyn Fn(i32, i32, i32) -> horizon_world::registry::BlockStateId,
-    pub binding: &'w BlockCollisionRegistry<'r>,
+    pub binding: &'r BlockCollisionRegistry,
 }
 impl BlockCollisionWorld for LookupCollisions<'_, '_> {
     type Error = io::Error;
@@ -1268,7 +1278,7 @@ mod section_tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let binding = load(&root, assets.registry).unwrap();
+        let binding = load(&root, &assets.registry).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let state = |name: &str| assets.registry.default_state(name).unwrap();
         // Torches, and a fence at the bottom of a section above air.

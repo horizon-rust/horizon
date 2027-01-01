@@ -342,6 +342,8 @@ fn bench_tick(game: &mut Game<'_>) -> Result<(), String> {
     });
     horizon_client::spans::time("tick_mobs", || game.tick_mobs())
         .map_err(|e| format!("tick_mobs: {e:?}"))?;
+    horizon_client::spans::time("entity_contacts", || game.tick_entity_contacts())
+        .map_err(|e| format!("entity_contacts: {e:?}"))?;
     Ok(())
 }
 
@@ -462,7 +464,7 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
     game.reset_entity_residency();
     game.native_lifecycle
         .begin_open(Authority::IntegratedServer);
-    super::api_values::resolve_block_definitions(game.pack.assets.registry)
+    super::api_values::resolve_block_definitions(&game.pack.assets.registry)
         .map_err(|e| format!("block definitions: {e}"))?;
     mod_api::__private::resolve_items(game.items().registry_order.iter().map(|id| &**id))
         .map_err(|errors| format!("fixture item keys refused: {errors:?}"))?;

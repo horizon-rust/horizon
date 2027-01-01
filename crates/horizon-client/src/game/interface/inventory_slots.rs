@@ -180,8 +180,12 @@ impl Game<'_> {
             bar,
             cooldown: self.cooldowns.percent(&cooldown, partial),
         };
-        let draws = hud_overlays::item_decorations(0, 0, &decorations, &self.gui.atlas.font);
-        hud_layout::paint_translated(batch, &self.gui.atlas, &draws, [x, y]);
+        self.item_decoration_scratch.borrow_mut().paint(
+            batch,
+            &self.gui.atlas,
+            [x, y],
+            decorations,
+        );
     }
     /// The open container screen's player-inventory origin (`getXOrigin`/
     /// `getYOrigin`): the build's, or the frame's own arithmetic with no
@@ -575,6 +579,7 @@ impl Game<'_> {
         let cursor = self.cursor.pixel();
         screen_info::begin_container("container");
         if self.draw_station(batch) {
+            self.narrate_slots(batch);
             return;
         }
         let (ox, oy) = self.inventory_origin(batch);
@@ -765,6 +770,7 @@ impl Game<'_> {
         } else {
             None
         };
+        self.narrate_slots(batch);
         let browser_tip = self.draw_mod_browser(batch);
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
         match book_tip {

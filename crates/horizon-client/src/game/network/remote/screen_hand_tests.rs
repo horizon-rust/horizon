@@ -7,10 +7,26 @@ use winit::keyboard::KeyCode;
 struct Order {
     hold: Arc<Mutex<Option<ClientHandHold>>>,
     screens: Arc<Mutex<Vec<String>>>,
+    cooldown: Arc<Mutex<Option<i32>>>,
 }
 
 #[mod_api::__subscriptions]
 impl Hooks for Order {
+    fn client_click_input(
+        &self,
+        _: &mut dyn ClientHost,
+        event: &mut mod_api::ClientClickInputEvent,
+    ) -> Option<mod_api::ClickInput> {
+        if !event.held_repeat {
+            return None;
+        }
+        let miss_time = (*self.cooldown.lock().unwrap())?;
+        Some(mod_api::ClickInput {
+            miss_time,
+            ..event.vanilla
+        })
+    }
+
     fn client_hand_hold(
         &self,
         _: &dyn ClientHost,
@@ -161,5 +177,26 @@ fn a_real_miss_delays_a_chat_dig_but_the_grab_on_close_does_not() {
         game.click_mapping("key.attack").unwrap();
         game.remote_handle_input();
         assert_eq!(sent(packets), ["minecraft:punch"]);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_click_override_can_delay_a_held_dig_even_for_the_grab_duration() {
+    with_order(|game, order, packets| {
+        stone_under_the_crosshair(game);
+        *order.hold.lock().unwrap() = Some(ClientHandHold::Mine);
+        for ticks in [9999, 10000] {
+            *order.cooldown.lock().unwrap() = Some(ticks);
+            game.remote_handle_input();
+            assert!(sent(packets).is_empty());
+            assert_eq!(game.hand_input.clicks.miss_time, ticks - 1);
+        }
+        *order.cooldown.lock().unwrap() = Some(0);
+        game.remote_handle_input();
+        assert_eq!(
+            sent(packets),
+            ["minecraft:player_action", "minecraft:punch"]
+        );
     });
 }

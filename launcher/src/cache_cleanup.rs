@@ -202,6 +202,10 @@ fn capable_image(image: &Path, data: &Path) -> Result<bool, Error> {
     if !image.starts_with(data) {
         return Ok(false);
     }
+    // Android's game is part of the app, never a program in the launcher's folder.
+    #[cfg(target_os = "android")]
+    return Ok(false);
+    #[cfg(not(target_os = "android"))]
     horizon_platform::mod_package::holder::capable(&image).map_err(Into::into)
 }
 
@@ -478,7 +482,8 @@ fn delete_unit(
         rebase_managed_root(path, &game_home, &real_game_home)
     });
     let path = rebased.as_deref().unwrap_or(path);
-    let registry = Registry::with_release(&real_data, Release::Close)
+    // Unlocked when done: a process the launcher starts meanwhile must not keep the unit busy.
+    let registry = Registry::with_release(&real_data, Release::Unlock)
         .map_err(|error| Error::from(error).on(&data))?;
     registry.remove_unit(path, |directory, is_directory| {
         Access::for_unit(path)?.check(proof)?;

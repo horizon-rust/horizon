@@ -170,6 +170,7 @@ pub struct Skin<'a> {
     pub frame: &'a mut SkinFrame,
     /// Camera-relative bounds of what this mob drew here (for culling).
     pub bounds: Option<(glam::Vec3, glam::Vec3)>,
+    collect_bounds: bool,
     /// The last walk, for a draw that repeats it.
     last: Option<Walked>,
 }
@@ -245,6 +246,17 @@ impl Retained {
         frame: &mut SkinFrame,
         base: glam::Mat4,
     ) -> Option<(glam::Vec3, glam::Vec3)> {
+        self.push_with_bounds(frame, base, true)
+    }
+
+    /// Pushes the kept pose, collecting its bounds only if mesh culling uses them.
+    pub fn push_with_bounds(
+        &self,
+        frame: &mut SkinFrame,
+        base: glam::Mat4,
+        collect_bounds: bool,
+    ) -> Option<(glam::Vec3, glam::Vec3)> {
+        let bounds = self.bounds.filter(|_| collect_bounds);
         let part = frame.parts.len() as u32;
         let dst = frame.vertices;
         frame.jobs.extend(self.jobs.iter().map(|job| SkinJob {
@@ -259,7 +271,7 @@ impl Retained {
             frame
                 .parts
                 .extend(self.parts.iter().map(|p| p.translated(by)));
-            return self.bounds.map(|(lo, hi)| (lo + by, hi + by));
+            return bounds.map(|(lo, hi)| (lo + by, hi + by));
         }
         let moved = base * self.base.inverse();
         // Normals only turn: a change of size (a slime's squish) keeps them unit.
@@ -279,7 +291,7 @@ impl Retained {
                 turn * glam::Mat3::from_cols_array(&p.normal),
             )
         }));
-        self.bounds.map(|(lo, hi)| {
+        bounds.map(|(lo, hi)| {
             let center = moved.transform_point3((lo + hi) * 0.5);
             let half = (hi - lo) * 0.5;
             let extent = turned.x_axis.abs() * half.x
@@ -320,12 +332,23 @@ impl<'a> Skin<'a> {
             missed: false,
             frame,
             bounds: None,
+            collect_bounds: true,
             last: None,
         }
     }
 
+    /// Controls whether these draws accumulate a camera-relative culling box.
+    pub fn with_bounds(mut self, collect_bounds: bool) -> Self {
+        self.collect_bounds = collect_bounds;
+        self
+    }
+
     /// Grows the bounds of what this entity drew here by `lo..hi` posed by `m`.
+    #[inline]
     pub fn grow_bounds(&mut self, m: glam::Mat4, (lo, hi): (glam::Vec3, glam::Vec3)) {
+        if !self.collect_bounds {
+            return;
+        }
         let center = m.transform_point3((lo + hi) * 0.5);
         let half = (hi - lo) * 0.5;
         let r = glam::Mat3::from_mat4(m);
@@ -349,7 +372,10 @@ impl<'a> Skin<'a> {
     pub fn record(&mut self, draw: impl FnOnce(&mut Self)) -> Retained {
         let mark = self.frame.mark();
         let bounds = self.bounds.take();
+        // These draws can be replayed in a frame that does need their bounds.
+        let collect_bounds = std::mem::replace(&mut self.collect_bounds, true);
         draw(self);
+        self.collect_bounds = collect_bounds;
         let (jobs, parts, vertices) = mark;
         let retained = Retained {
             parts: self.frame.parts[parts..].to_vec(),
@@ -386,7 +412,9 @@ impl<'a> Skin<'a> {
                 ..*job
             }));
         self.frame.vertices += retained.vertices;
-        if let Some((lo, hi)) = retained.bounds {
+        if self.collect_bounds
+            && let Some((lo, hi)) = retained.bounds
+        {
             let (lo, hi) = (lo + at, hi + at);
             self.bounds = Some(match self.bounds {
                 Some((l, h)) => (l.min(lo), h.max(hi)),
@@ -497,7 +525,7 @@ impl<'a> Skin<'a> {
             parts: &mut self.frame.parts[first_part as usize..],
             jobs: &mut self.frame.jobs,
             vertices: &mut self.frame.vertices,
-            bounds: &mut self.bounds,
+            bounds: self.collect_bounds.then_some(&mut self.bounds),
             first_part,
             paint,
             index: 0,
@@ -591,7 +619,7 @@ struct Walk<'a> {
     parts: &'a mut [SkinPart],
     jobs: &'a mut Vec<SkinJob>,
     vertices: &'a mut u32,
-    bounds: &'a mut Option<(glam::Vec3, glam::Vec3)>,
+    bounds: Option<&'a mut Option<(glam::Vec3, glam::Vec3)>>,
     first_part: u32,
     paint: Paint,
     /// The pre-order index of the part being walked.
@@ -652,13 +680,15 @@ impl Walk<'_> {
         };
         if !skipped && stored.count > 0 {
             self.emit(stored);
-            if let Some((center_local, half)) = self.stored.bounds[index as usize] {
+            if let Some(bounds) = self.bounds.as_deref_mut()
+                && let Some((center_local, half)) = self.stored.bounds[index as usize]
+            {
                 let center = m.transform_point3(center_local);
                 let r = glam::Mat3::from_mat4(m);
                 let extent =
                     r.x_axis.abs() * half.x + r.y_axis.abs() * half.y + r.z_axis.abs() * half.z;
                 let (a, b) = (center - extent, center + extent);
-                *self.bounds = Some(match *self.bounds {
+                *bounds = Some(match *bounds {
                     Some((l, h)) => (l.min(a), h.max(b)),
                     None => (a, b),
                 });
@@ -826,7 +856,7 @@ mod tests {
         // Squashed: the normals keep their length.
         let squashed = stands(3.0, 0.4) * glam::Mat4::from_scale(glam::Vec3::new(1.3, 0.7, 1.3));
         let mut frame = SkinFrame::default();
-        kept.push(&mut frame, squashed);
+        assert!(kept.push_with_bounds(&mut frame, squashed, false).is_none());
         for part in &frame.parts {
             for column in glam::Mat3::from_cols_array(&part.normal).to_cols_array_2d() {
                 assert!((glam::Vec3::from_array(column).length() - 1.0).abs() < 1.0e-5);
@@ -1148,7 +1178,7 @@ mod tests {
             eprintln!("no prepared resources: skipped");
             return;
         }
-        let types = MobTypes::load(&root).unwrap();
+        let mut types = MobTypes::load(&root).unwrap();
         let data = MobData {
             states: Vec::new(),
             placements: Default::default(),
@@ -1180,10 +1210,39 @@ mod tests {
         let mut frame = SkinFrame::default();
         let mut store: Vec<crate::gfx::entity_skin::SkinVertex> = Vec::new();
         let (mut posed, mut kept) = (0, 0);
+        let document = crate::mobs::EntityModelDocument::load(&root).unwrap();
+        // `MobTypes` has no player: `perspective::player_type` makes it, with these facts.
+        let mut player = types.types["minecraft:mannequin"].clone();
+        player.id = "minecraft:player".into();
+        player.species = crate::mobs::Species::Zombie;
+        player.anim = crate::mobs::Anim::Humanoid { zombie_arms: false };
+        let mut body = document.model("minecraft:player#main").unwrap();
+        body.split_limbs();
+        player.model = Arc::new(body);
+        types.types.insert("minecraft:player".into(), player);
         let mut ids: Vec<_> = types.types.keys().cloned().collect();
         ids.sort();
-        // The mobs posed at least once, without and with the tagged layers.
+        // What a player or mannequin wears: a dyed layer with an overlay layer, a glint, a trim
+        // over its piece, and an emissive layer.
+        let pieces = ["helmet", "chestplate", "leggings", "boots"].map(|slot| {
+            let mut part = document.model(&format!("minecraft:player#{slot}")).unwrap();
+            part.split_limbs();
+            Arc::new(part)
+        });
+        let glint = render::ARMOR_GLINT;
+        let [head, chest, legs, feet] = &pieces;
+        let suit = [
+            (head, [0.1, 0.1, 0.2, 0.2], 0xFFA0_6540, 0, false),
+            (head, [0.2, 0.1, 0.3, 0.2], 0xFFFF_FFFF, 0, false),
+            (chest, [0.3, 0.1, 0.4, 0.2], 0xFFFF_FFFF, glint, false),
+            (legs, [0.4, 0.1, 0.5, 0.2], 0xFFFF_FFFF, 0, false),
+            (legs, [0.5, 0.1, 0.6, 0.2], 0xFFFF_FFFF, glint, false),
+            (feet, [0.6, 0.1, 0.7, 0.2], 0xFFFF_FFFF, 0, true),
+        ];
+        // The mobs posed at least once, without and with the tagged layers, and those posed in
+        // armour.
         let mut taken = [std::collections::BTreeSet::new(), Default::default()];
+        let mut armoured = taken.clone();
         for eyes in [false, true] {
             for (n, id) in ids.iter().enumerate() {
                 let kind = Arc::new(types.types[id].clone());
@@ -1207,6 +1266,8 @@ mod tests {
                     if id == "minecraft:horse" {
                         m.extra.variant2 = 2;
                     }
+                    let wears = render::avatar(&m) && age != 0;
+                    let armour = if wears { &suit[..] } else { &[] };
                     let mut cpu = Vec::new();
                     render::render_with(
                         &m,
@@ -1216,7 +1277,7 @@ mod tests {
                         0x50a0,
                         &data,
                         &Default::default(),
-                        &[],
+                        armour,
                         &mut cpu,
                     );
                     models.begin(&mut frame, store.len() as u32);
@@ -1231,6 +1292,7 @@ mod tests {
                         0x50a0,
                         &data,
                         &Default::default(),
+                        armour,
                         Default::default(),
                         None,
                         &mut gpu,
@@ -1253,6 +1315,9 @@ mod tests {
                         continue;
                     }
                     posed += 1;
+                    if wears {
+                        armoured[usize::from(eyes)].insert(id.as_str());
+                    }
                     taken[usize::from(eyes)].insert(id.as_str());
                     assert!(gpu.is_empty(), "{id}: a posed mob left vertices on the CPU");
                     let expanded = expand(&store, &frame);
@@ -1278,6 +1343,12 @@ mod tests {
         }
         eprintln!("posed on the GPU: {posed} mob draws; kept on the CPU: {kept}");
         assert!(posed > 2 * 3 * 40, "only {posed} draws took the GPU path");
+        // Their bodies are translucent, so they need the tagged layers, armour or not.
+        assert!(armoured[0].is_empty());
+        assert_eq!(
+            Vec::from_iter(&armoured[1]),
+            [&"minecraft:mannequin", &"minecraft:player"]
+        );
         let added: Vec<_> = taken[1].difference(&taken[0]).copied().collect();
         eprintln!("posed only with the tagged layers: {added:?}");
         for id in [

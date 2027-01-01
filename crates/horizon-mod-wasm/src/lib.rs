@@ -8,6 +8,7 @@
 use mod_render as _;
 
 mod calls;
+mod client_packets;
 pub mod compile_budget;
 #[cfg(all(test, unix))]
 mod compile_budget_tests;
@@ -76,6 +77,9 @@ pub(crate) fn native_only_hook(name: &str) -> Option<&'static str> {
         ),
         "client_http_response" => Some(
             "client_http_response: HTTP requests are native-only (`http_get` needs a native package's `[native] http`)",
+        ),
+        "client_session_joined" => Some(
+            "client_session_joined: session joins are native-only (`session_join` needs a native package's `[native] session_join`)",
         ),
         "websocket_event" => Some(
             "websocket_event: WebSockets are native-only (`websocket_open` needs a native package's `[native] websocket`)",
@@ -654,39 +658,50 @@ pub fn load_installed(
             .collect();
     let mut uses = UsesById::new();
     let mut selected_wasm = Vec::new();
-    let packages: Vec<WasmPackage> =
-        horizon_mod_package::selection::content_packages_with_snapshot(
-            game_dir,
-            &enabled,
-            dev,
-            Some(&reads),
-        )
-        .filter(|selected| selected.package.manifest.wasm.is_some())
-        .filter_map(|selected| {
-            if let Some(reason) = native.iter().find_map(|library| {
-                horizon_mod_package::layouts::mixed_refusal(&selected.package, library)
-            }) {
-                refused.push((
-                    selected.package.manifest.id.clone(),
-                    Refusal::Package(reason),
-                ));
-                return None;
+    let selected: Vec<_> = horizon_mod_package::selection::content_packages_with_snapshot(
+        game_dir,
+        &enabled,
+        dev,
+        Some(&reads),
+    )
+    .filter(|selected| selected.package.manifest.wasm.is_some())
+    .filter(|selected| {
+        if let Some(reason) = native.iter().find_map(|library| {
+            horizon_mod_package::layouts::mixed_refusal(&selected.package, library)
+        }) {
+            refused.push((
+                selected.package.manifest.id.clone(),
+                Refusal::Package(reason),
+            ));
+            return false;
+        }
+        selected_wasm.push(selected.package.clone());
+        true
+    })
+    .collect();
+    let modules = horizon_mod_package::manifest::run_together(&selected, |selected| {
+        let module = selected.package.wasm(&selected.path)?;
+        Ok((
+            module,
+            horizon_mod_package::Package::used_calls(&selected.path),
+        ))
+    });
+    let packages: Vec<WasmPackage> = selected
+        .into_iter()
+        .zip(modules)
+        .filter_map(|(selected, module)| match module {
+            Ok((module, used)) => {
+                if let Some(used) = used {
+                    uses.insert(selected.package.manifest.id.clone(), wrapped(used));
+                }
+                Some(WasmPackage {
+                    manifest: selected.package.manifest.clone(),
+                    module,
+                })
             }
-            selected_wasm.push(selected.package.clone());
-            match selected.package.wasm(&selected.path) {
-                Ok(module) => {
-                    if let Some(used) = horizon_mod_package::Package::used_calls(&selected.path) {
-                        uses.insert(selected.package.manifest.id.clone(), wrapped(used));
-                    }
-                    Some(WasmPackage {
-                        manifest: selected.package.manifest.clone(),
-                        module,
-                    })
-                }
-                Err(why) => {
-                    refused.push((selected.package.manifest.id.clone(), Refusal::Package(why)));
-                    None
-                }
+            Err(why) => {
+                refused.push((selected.package.manifest.id.clone(), Refusal::Package(why)));
+                None
             }
         })
         .collect();
@@ -1029,16 +1044,16 @@ pub fn load(std_member: &[u8], packages: Vec<WasmPackage>) -> Loaded {
 
 /// A group's memory, in MiB: the largest any member declares, else 1 GiB, within the instance's
 /// cap. A declaration above the cap refuses the group, naming it and both numbers.
-fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Refusal> {
+fn group_memory(manifests: &[&Manifest], cap_mib: u32) -> Result<u32, Refusal> {
     match manifests
         .iter()
-        .filter_map(|(_, manifest)| manifest.wasm_memory_mib)
+        .filter_map(|manifest| manifest.wasm_memory_mib)
         .max()
     {
         Some(declared_mib) if declared_mib > cap_mib => Err(Refusal::Memory {
             group: manifests
                 .iter()
-                .map(|(_, manifest)| manifest.id.as_str())
+                .map(|manifest| manifest.id.as_str())
                 .collect::<Vec<_>>()
                 .join("+"),
             declared_mib,
@@ -1112,6 +1127,32 @@ fn unresolved_across_targets(
     ))
 }
 
+/// The name a mod's module has in its group.
+fn member_name(manifest: &Manifest) -> String {
+    format!("lib{}.so", manifest.id)
+}
+
+/// Reads std, then every group's modules in the groups' order, all of them together.
+fn read_groups(
+    engine: &wasmtime::Engine,
+    std_member: &[u8],
+    packages: &[WasmPackage],
+    groups: &[Vec<usize>],
+    cache: Option<&module_cache::ModuleCache>,
+) -> Vec<Result<link::Layout, link::LinkError>> {
+    let grouped = || groups.iter().flatten().map(|&i| &packages[i]);
+    let names: Vec<_> = grouped().map(|p| member_name(&p.manifest)).collect();
+    let mut members = vec![link::Member {
+        name: "libstd.so",
+        module: std_member,
+    }];
+    members.extend(grouped().zip(&names).map(|(package, name)| link::Member {
+        name,
+        module: &package.module,
+    }));
+    link::Layout::read_together(engine, &members, cache)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the start's inputs, each from another source"
@@ -1142,9 +1183,34 @@ fn load_with_cache(
             return loaded;
         }
     };
+    // A group that asks for too much memory, or a start without groups, reads no modules.
+    let (mut fitting, mut memory) = (Vec::new(), Vec::new());
+    for group in groups {
+        let manifests: Vec<_> = group.iter().map(|&i| &packages[i].manifest).collect();
+        match group_memory(&manifests, memory_cap_mib) {
+            Ok(mib) => {
+                fitting.push(group);
+                memory.push(mib);
+            }
+            Err(why) => loaded
+                .refused
+                .extend(manifests.iter().map(|m| (m.id.clone(), why.clone()))),
+        }
+    }
+    let groups = fitting;
+    if groups.is_empty() {
+        return loaded;
+    }
+    // Most groups are one mod and std, so reading the modules of one group at a time would leave
+    // the other cores idle.
+    let mut layouts = read_groups(&engine, std_member, &packages, &groups, cache).into_iter();
+    let std_layout = layouts.next().expect("std is read first");
     // Each package belongs to at most one group. Take it when that group links.
     let mut packages: Vec<_> = packages.into_iter().map(Some).collect();
-    for indices in groups {
+    for (indices, memory_mib) in groups.into_iter().zip(memory) {
+        // All of the group's, also past a bad one: the next group's follow.
+        let mut read = vec![std_layout.clone()];
+        read.extend(layouts.by_ref().take(indices.len()));
         let mut members = vec![link::Member {
             name: "libstd.so",
             module: std_member,
@@ -1152,7 +1218,7 @@ fn load_with_cache(
         let package = |i: usize| packages[i].as_ref().expect("disjoint wasm groups");
         let names: Vec<_> = indices
             .iter()
-            .map(|&i| format!("lib{}.so", package(i).manifest.id))
+            .map(|&i| member_name(&package(i).manifest))
             .collect();
         members.extend(indices.iter().zip(&names).map(|(&i, name)| link::Member {
             name,
@@ -1163,19 +1229,22 @@ fn load_with_cache(
             .zip(&names)
             .map(|(&i, name)| (name.as_str(), &package(i).manifest))
             .collect();
-        let result = group_memory(&manifests, memory_cap_mib)
-            .and_then(|memory_mib| {
-                let used = group_uses(uses, manifests.iter().map(|(_, m)| m.id.as_str()));
-                WasmMod::instantiate_using(&engine, memory_mib, &members, cache, used.as_ref())
-                    .map_err(|why| unresolved_across_targets(why, &manifests, native, side))
+        let used = group_uses(uses, manifests.iter().map(|(_, m)| m.id.as_str()));
+        let result = read
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(Refusal::from_link)
+            .and_then(|layouts| {
+                WasmMod::instantiate_using(&engine, memory_mib, &members, layouts, used.as_ref())
             })
+            .map_err(|why| unresolved_across_targets(why, &manifests, native, side))
             .and_then(|mods| {
                 if mods.len() != indices.len() {
                     return Err(Refusal::Runtime("missing mod boundary exports".into()));
                 }
                 let _timer = load_times::timer(load_times::Phase::Subscribe);
                 let mut checked = Vec::new();
-                for mut module in mods {
+                for (mut module, &index) in mods.into_iter().zip(&indices) {
                     let subscriptions: mod_api::wire::SubscribedAnswer = module
                         .call_at_load(boundary::Frame::default(), boundary::SUBSCRIBED, |_| {}, |r| {
                             r.take()
@@ -1195,6 +1264,12 @@ fn load_with_cache(
                     registration_capabilities::check(&subscriptions)?;
                     let hooks: Vec<String> =
                         subscriptions.iter().map(|(name, ..)| name.clone()).collect();
+                    if hooks.iter().any(|name| name == "client_packet_body") {
+                        let member = package(index);
+                        let packets = client_packets::selection(&member.module)
+                            .map_err(|why| Refusal::Runtime(format!("{}: {why}", member.manifest.id)))?;
+                        module.set_client_packets(packets);
+                    }
                     if let Some(call) = module.changed_subscription("Hooks", &hooks) {
                         return Err(Refusal::Call {
                             call,
@@ -1571,15 +1646,12 @@ mod tests {
         let addon = declaring("addon", 'b', Some(1536));
         let plain = declaring("plain", 'c', None);
         let group = |members: &[&WasmPackage]| -> Result<u32, Refusal> {
-            let manifests: Vec<_> = members.iter().map(|p| ("member", &p.manifest)).collect();
+            let manifests: Vec<_> = members.iter().map(|p| &p.manifest).collect();
             group_memory(&manifests, 4096)
         };
         assert_eq!(group(&[&plain]).unwrap(), 1024);
         assert_eq!(group(&[&library, &addon, &plain]).unwrap(), 2048);
-        assert_eq!(
-            group_memory(&[("member", &plain.manifest)], 512).unwrap(),
-            512
-        );
+        assert_eq!(group_memory(&[&plain.manifest], 512).unwrap(), 512);
     }
 
     #[test]
@@ -1609,6 +1681,80 @@ mod tests {
             refused,
             [format!("addon: {why}"), format!("big_lib: {why}")]
         );
+    }
+
+    #[test]
+    fn a_group_with_bad_modules_leaves_the_next_group_its_own() {
+        crate::test_stack::on_guest_stack(|| {
+            let shared = r#"(module (@custom "dylink.0" "\01\04\00\00\00\00"))"#;
+            let shared = wat::parse_str(shared).unwrap();
+            let with = |id: &str, depends: &str, sha: char, module: &[u8]| {
+                let mut package = package(id, "1.0.0", depends, sha, "t", "");
+                package.module = module.to_vec();
+                package
+            };
+            let loaded = load(
+                &shared,
+                vec![
+                    with("bad_lib", "", 'a', b"bad"),
+                    with(
+                        "addon",
+                        "bad_lib = \"1\"\n",
+                        'b',
+                        &wat::parse_str("(module)").unwrap(),
+                    ),
+                    with("other", "", 'c', &shared),
+                ],
+            );
+            let why = |id: &str| {
+                let (_, why) = loaded.refused.iter().find(|(out, _)| out == id).unwrap();
+                why.to_string()
+            };
+            assert!(
+                why("bad_lib").contains("libbad_lib.so"),
+                "{}",
+                why("bad_lib")
+            );
+            assert_eq!(why("addon"), why("bad_lib"));
+            // It linked, and only has no mod in it.
+            assert!(
+                why("other").contains("missing mod boundary exports"),
+                "{}",
+                why("other")
+            );
+        });
+    }
+
+    #[test]
+    fn a_start_without_a_group_that_fits_reads_no_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let std = wat::parse_str(r#"(module (@custom "dylink.0" "\01\04\00\00\00\00"))"#).unwrap();
+        let entries = |packages: Vec<WasmPackage>| {
+            let cache = module_cache::ModuleCache::new(dir.path().join("wasm"));
+            let loaded = load_with_cache(
+                &std,
+                packages,
+                &UsesById::new(),
+                Some(&cache),
+                1024,
+                horizon_mod_package::manifest::Side::Both,
+                &[],
+                &[],
+            );
+            assert!(loaded.members.is_empty());
+            std::fs::read_dir(dir.path().join("wasm")).unwrap().count()
+        };
+        assert_eq!(entries(Vec::new()), 0);
+        assert_eq!(entries(vec![declaring("big", 'a', Some(2048))]), 0);
+        crate::test_stack::on_guest_stack(|| {
+            let mut fits = declaring("fits", 'b', None);
+            fits.module = std.clone();
+            assert_eq!(
+                entries(vec![fits]),
+                1,
+                "std and the mod have the same bytes"
+            );
+        });
     }
 
     fn ids(packages: &[WasmPackage], groups: &[Vec<usize>]) -> Vec<Vec<String>> {

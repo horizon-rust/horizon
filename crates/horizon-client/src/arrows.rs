@@ -7,7 +7,7 @@
 use crate::entity_rules::EntityRules;
 use crate::{
     blocks::BlockFacts,
-    collisions::SceneCollisions,
+    collisions::{PowderSnowSubject, SceneCollisions},
     mobs::Who,
     motion::{FluidResources, WATER},
     projectiles::{Hit, Projectile, ProjectileKind},
@@ -489,11 +489,11 @@ impl ArrowState {
     }
 }
 /// The blocks, fluids and weather an arrow flies through.
-pub struct ArrowScene<'a, 'r> {
+pub struct ArrowScene<'a> {
     pub world: &'a World,
     pub registry: &'a horizon_world::registry::BlockRegistry,
     pub facts: &'a BlockFacts,
-    pub collision: &'a BlockCollisionRegistry<'r>,
+    pub collision: &'a BlockCollisionRegistry,
     pub fluids: &'a FluidResources,
     /// The loop context of the side that ticks the arrow, for the movement hooks.
     pub loop_context: &'a horizon_world::native_load_context::LoopContext,
@@ -536,7 +536,7 @@ impl CanHarmPlayer for () {
         true
     }
 }
-impl ArrowScene<'_, '_> {
+impl ArrowScene<'_> {
     pub fn block(&self, p: BlockPos) -> BlockStateId {
         self.world.block(p.x, p.y, p.z)
     }
@@ -584,14 +584,17 @@ impl ArrowScene<'_, '_> {
         from: Vec3,
         to: Vec3,
         ignored: Option<BlockPos>,
+        fall_distance: f64,
     ) -> Option<(Vec3, BlockPos, [i32; 3])> {
+        // CollisionContext.of(arrow): scaffolding is open from below, and powder
+        // snow stops an arrow that fell far.
+        let subject = Some(PowderSnowSubject::falling(fall_distance));
         let mut scene = SceneCollisions {
             world: self.world,
             binding: self.collision,
-            subject: None,
+            subject,
         };
-        // CollisionContext.of(arrow): scaffolding is open from below.
-        let context = horizon_world::collision_context::CollisionContext::position(from.y);
+        let context = SceneCollisions::subject_context(subject, from.y);
         let hit = horizon_core::geometry::traverse_blocks(from, to, 1024, |p: BlockPos| {
             if Some(p) == ignored {
                 return None;
@@ -617,8 +620,9 @@ impl ArrowScene<'_, '_> {
         from: Vec3,
         to: Vec3,
         ignored: Option<BlockPos>,
+        fall_distance: f64,
     ) -> (Option<(Vec3, BlockPos, [i32; 3])>, bool) {
-        let hit = self.clip(from, to, ignored);
+        let hit = self.clip(from, to, ignored, fall_distance);
         let end = hit.map_or(to, |h| h.0);
         match self
             .border
@@ -683,34 +687,38 @@ impl ArrowScene<'_, '_> {
 pub fn clip_block_stop(
     world: &World,
     facts: &BlockFacts,
-    collision: &BlockCollisionRegistry<'_>,
+    collision: &BlockCollisionRegistry,
     from: Vec3,
     movement: Vec3,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
-    let (location, block, normal) = clip_block_hit(world, facts, collision, from, movement)?;
+    let (location, block, normal) = clip_block_hit(world, facts, collision, from, movement, 0.0)?;
     Some((back_off(location, movement), block, normal))
 }
 /// The clip of `clip_block_stop` before the back-off: the hit location (what a
-/// `BlockHitResult` carries), the block and the normal of the face.
+/// `BlockHitResult` carries), the block and the normal of the face, for a
+/// projectile that has fallen `fall_distance`.
 pub fn clip_block_hit(
     world: &World,
     facts: &BlockFacts,
-    collision: &BlockCollisionRegistry<'_>,
+    collision: &BlockCollisionRegistry,
     from: Vec3,
     movement: Vec3,
+    fall_distance: f64,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
     let to = Vec3::new(
         from.x + movement.x,
         from.y + movement.y,
         from.z + movement.z,
     );
+    // CollisionContext.of(projectile): scaffolding is open from below, and powder
+    // snow stops a projectile that fell far.
+    let subject = Some(PowderSnowSubject::falling(fall_distance));
     let mut scene = SceneCollisions {
         world,
         binding: collision,
-        subject: None,
+        subject,
     };
-    // CollisionContext.of(projectile): scaffolding is open from below.
-    let context = horizon_world::collision_context::CollisionContext::position(from.y);
+    let context = SceneCollisions::subject_context(subject, from.y);
     let hit = horizon_core::geometry::traverse_blocks(from, to, 1024, |p: BlockPos| {
         let state = world.block(p.x, p.y, p.z);
         if facts.is_air(state) {
@@ -755,25 +763,6 @@ fn bounds(at: Vec3) -> Aabb {
 /// The bounding box of an arrow, or a thrown trident, at `at`.
 pub fn arrow_bounds(at: Vec3) -> Aabb {
     bounds(at)
-}
-/// The blocks an arrow that moved from `from` to `to` was inside
-/// (`Entity.checkInsideBlocks`: the sweep of its box, 16 steps at most), for
-/// the blocks that react to it (`entityInside`).
-pub fn blocks_inside(from: Vec3, to: Vec3) -> Vec<BlockPos> {
-    let deflated = bounds(to).deflate(Vec3::new(
-        f64::from(1.0e-5f32),
-        f64::from(1.0e-5f32),
-        f64::from(1.0e-5f32),
-    ));
-    let mut inside = Vec::new();
-    let _ = sweep_intersected_blocks(from, to, deflated, 1_000_000, |p, iteration| {
-        if iteration >= 16 {
-            return false;
-        }
-        inside.push(p);
-        true
-    });
-    inside
 }
 /// `Projectile.lerpRotation`.
 pub fn lerp_rotation(mut old: f32, new: f32) -> f32 {
@@ -994,10 +983,10 @@ pub fn finish_entity_hit(p: &mut Projectile, scene: &ArrowScene, outcome: Entity
     p.arrow = Some(st);
     keep
 }
-struct Ticker<'p, 's, 'a, 'r> {
+struct Ticker<'p, 's, 'a> {
     p: &'p mut Projectile,
     st: &'s mut ArrowState,
-    scene: &'s ArrowScene<'a, 'r>,
+    scene: &'s ArrowScene<'a>,
     client: bool,
     /// The owner's root-vehicle tree: refused as a hit until `left_owner`,
     /// and its boxes swept for `checkLeftOwner`.
@@ -1006,7 +995,7 @@ struct Ticker<'p, 's, 'a, 'r> {
     /// It went through a portal this tick: the rest of its tick is the other level's.
     left_level: bool,
 }
-impl Ticker<'_, '_, '_, '_> {
+impl Ticker<'_, '_, '_> {
     fn position(&self) -> Vec3 {
         self.p.position
     }
@@ -1266,7 +1255,9 @@ impl Ticker<'_, '_, '_, '_> {
             .st
             .canceled_impact_inside
             .then(|| self.block_position());
-        let (block, border_hit) = self.scene.clip_including_border(from, to, ignored);
+        let (block, border_hit) =
+            self.scene
+                .clip_including_border(from, to, ignored, self.st.fall_distance);
         let end = block.map_or(to, |b| b.0);
         // findHitEntities: ProjectileUtil.computeMargin and the search box.
         let margin = f64::from(((self.p.age as i32 - 2) as f32 / 20.0).clamp(0.0, 0.3));
@@ -1366,7 +1357,7 @@ impl Ticker<'_, '_, '_, '_> {
         let centre = b.center();
         let towards = self
             .scene
-            .clip(outside, centre, None)
+            .clip(outside, centre, None, self.st.fall_distance)
             .map_or(centre, |h| h.0);
         b.clip(outside, towards).map(|_| outside)
     }
@@ -1557,6 +1548,10 @@ impl Ticker<'_, '_, '_, '_> {
                 if name == "minecraft:honey_block" && self.p.honey_slide([p.x, p.y, p.z]) {
                     self.st.fall_distance = 0.0;
                 }
+                // Entity.makeStuckInBlock forgets the fall.
+                if crate::projectiles::stuck_speed_of(name).is_some() {
+                    self.st.fall_distance = 0.0;
+                }
             },
         );
         self.st.fire_ticks = fire_ticks;
@@ -1624,7 +1619,7 @@ impl Ticker<'_, '_, '_, '_> {
         }
     }
 }
-impl ArrowScene<'_, '_> {
+impl ArrowScene<'_> {
     /// `Entity.isInRain`: at the feet or the top of the arrow-sized box.
     pub fn in_rain(&self, at: Vec3) -> bool {
         let p = BlockPos::containing(at);
@@ -1656,7 +1651,7 @@ impl ArrowScene<'_, '_> {
         );
         for x in (low.x - 1) >> 4..=(high.x + 1) >> 4 {
             for z in (low.z - 1) >> 4..=(high.z + 1) >> 4 {
-                if !self.world.chunks.contains_key(&(x, z)) {
+                if self.world.visible_chunk(x, z).is_none() {
                     return false;
                 }
             }
@@ -1872,7 +1867,7 @@ impl ArrowScene<'_, '_> {
         bounds(from).collided_along_vector(to.subtract(from), &[b])
     }
 }
-impl FluidHeightWorld for &ArrowScene<'_, '_> {
+impl FluidHeightWorld for &ArrowScene<'_> {
     type Error = Error;
     fn fluid(&mut self, p: [i32; 3]) -> Result<FluidState, Error> {
         Ok(self
@@ -1955,12 +1950,12 @@ impl FluidMembership for Tags {
     }
 }
 type Error = Box<dyn std::error::Error>;
-impl FluidMembership for Ticker<'_, '_, '_, '_> {
+impl FluidMembership for Ticker<'_, '_, '_> {
     fn fluid_in_tag(&self, kind: FluidKind, tag: FluidTagId) -> bool {
         Tags.fluid_in_tag(kind, tag)
     }
 }
-impl CurrentTarget for Ticker<'_, '_, '_, '_> {
+impl CurrentTarget for Ticker<'_, '_, '_> {
     type Error = Error;
     fn is_player_class(&self) -> bool {
         false
@@ -1977,7 +1972,7 @@ impl CurrentTarget for Ticker<'_, '_, '_, '_> {
         Ok(())
     }
 }
-impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
+impl FluidInteractionWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     type Chunk = ();
     fn interaction_box(&mut self) -> Result<Option<Aabb>, Error> {
@@ -1986,7 +1981,7 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
         ))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
-        Ok(self.scene.world.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.scene.world.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>, Error> {
         let layout = self.scene.world.layout();
@@ -2027,7 +2022,7 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
         })
     }
 }
-impl EntityFluidTickWorld for Ticker<'_, '_, '_, '_> {
+impl EntityFluidTickWorld for Ticker<'_, '_, '_> {
     /// `AbstractArrow.isPushedByFluid`: not when stuck.
     fn is_pushed_by_fluid(&mut self) -> Result<bool, Error> {
         Ok(!self.st.in_ground)
@@ -2040,7 +2035,7 @@ impl EntityFluidTickWorld for Ticker<'_, '_, '_, '_> {
         Ok(())
     }
 }
-impl FluidHeightWorld for Ticker<'_, '_, '_, '_> {
+impl FluidHeightWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     fn fluid(&mut self, p: [i32; 3]) -> Result<FluidState, Error> {
         Ok(self
@@ -2053,7 +2048,7 @@ impl FluidHeightWorld for Ticker<'_, '_, '_, '_> {
         Ok(self.scene.fluids.sturdy(state, Direction::Down))
     }
 }
-impl FluidFlowWorld for Ticker<'_, '_, '_, '_> {
+impl FluidFlowWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     type Block = BlockStateId;
     fn fluid(&mut self, p: BlockPos) -> Result<FluidState, Error> {
@@ -2078,7 +2073,7 @@ impl FluidFlowWorld for Ticker<'_, '_, '_, '_> {
     }
 }
 /// `Entity.doWaterSplashEffect` with the arrow's own random.
-impl WaterSplashWorld for Ticker<'_, '_, '_, '_> {
+impl WaterSplashWorld for Ticker<'_, '_, '_> {
     type Error = Error;
     type Entity = ();
     type Sound = ();
