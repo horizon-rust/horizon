@@ -717,6 +717,19 @@ fn inactive_video_rows_can_be_edited_before_they_take_effect() {
     scaled.horizon.resolution_scale = 75;
     assert!(sharp.inactive(&scaled, &classic).is_none());
     assert!(!video_row(&scaled, classic, sharp).folded);
+    // TAA's Upscaling makes the picture smaller too, until the scale makes up for it.
+    scaled.horizon.taa = true;
+    scaled.horizon.upscaling = Upscaling::Quality;
+    for (scale, sharpens) in [(100, true), (145, true), (150, false)] {
+        scaled.horizon.resolution_scale = scale;
+        assert_eq!(
+            sharp.inactive(&scaled, &classic).is_none(),
+            sharpens,
+            "{scale}%"
+        );
+    }
+    scaled.horizon.taa = false;
+    scaled.horizon.resolution_scale = 75;
     // A native pack's picture isn't, nor a `shaders/` pack's without a `final`.
     scaled.running_pack = Some("Sunny Day".into());
     assert!(video_row(&scaled, NONE.with_pack(true), sharp).folded);

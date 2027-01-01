@@ -169,8 +169,10 @@ impl Item {
                 Some("Turn on Dynamic Resolution.")
             }
             Item::Horizon(H::UpscalingSharpness) if out.pack_enlarges => {
+                // The pack draws the scale's share of the window, over TAA's Upscaling ratio.
                 let g = &s.horizon;
-                (g.resolution_scale >= 100 && !(g.taa && g.upscaling != Upscaling::Native))
+                let ratio = if g.taa { g.upscaling.ratio() } else { 1.0 };
+                (g.resolution_scale as f32 >= 100.0 * ratio)
                     .then_some("Set Resolution Scale below 100%.")
             }
             Item::Horizon(H::UpscalingSharpness) if out.pack_lights && !out.pack_sharpens => {
