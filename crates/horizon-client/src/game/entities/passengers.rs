@@ -135,6 +135,14 @@ impl Game<'_> {
                 Target::Cart(id) if id == vehicle => {
                     self.carts.iter().find(|c| c.id == id).map(|c| c.position.y)
                 }
+                Target::Stand(id) if id == vehicle => {
+                    let stand = self.armor_stands.iter().find(|a| a.id == id);
+                    stand.map(|a| a.position.y)
+                }
+                Target::Other(id) if id == vehicle => {
+                    let other = self.others.iter().find(|o| o.id == id);
+                    other.map(|o| o.position.y)
+                }
                 _ => None,
             })
     }
@@ -1105,6 +1113,12 @@ impl Game<'_> {
             };
             return Some(at + glam::DVec3::Y * height);
         }
+        if self.remote.is_none()
+            && let Some(seat) = self.player_vehicle_seat(vehicle)
+        {
+            let at = seat.dismount();
+            return Some(glam::DVec3::new(at.x, at.y, at.z));
+        }
         if self.remote.is_none() {
             let bounds = self.local_passenger_vehicle_bounds(vehicle)?;
             let target = self.level_entity(vehicle as i32)?;
@@ -1136,7 +1150,9 @@ impl Game<'_> {
         };
         let height = super::entity_type_rows::entity_type_rows(&self.options.resources)
             .dimensions(kind)
-            .map_or(0.0, |[_, height, _]| f64::from(height));
+            .map_or(0.0, |[_, height, _]| {
+                super::seats::passenger_height(kind, f64::from(height))
+            });
         Some(glam::DVec3::from_array(position) + glam::DVec3::Y * height)
     }
 

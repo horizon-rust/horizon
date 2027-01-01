@@ -868,7 +868,7 @@ impl Game<'_> {
         let (at, bounds) = (a.position, a.bounds());
         let wet = a.fire_ticks > 0
             && !Entity::no_physics(a, a.no_physics)
-            && (self.bounds_in_water(bounds) || self.in_rain(at, bounds.max_position().y));
+            && self.in_rain(at, bounds.max_position().y);
         let facts = self.res.facts();
         let a = &self.armor_stands[i];
         let snow = if Entity::no_physics(a, a.no_physics) {
@@ -881,18 +881,25 @@ impl Game<'_> {
         let out = if a.fire_ticks > 0 && !Entity::no_physics(a, a.no_physics) {
             let registry = &self.pack.assets.registry;
             let (world, fluids) = (&self.world, &self.res.motion().fluids);
+            let fall = a.enchantment_fall_distance;
             horizon_client::block_contact::put_out_along(
+                |at| a.bounds_at(at),
                 a.previous,
                 a.position,
-                a.position.subtract(a.previous),
-                a.bounds(),
-                a.enchantment_fall_distance,
                 // A campfire hurts, and so lights, before any of the move's effects run.
                 was_on_fire || a.campfire_lit,
                 |p, start, delta| {
-                    horizon_client::block_contact::ignites(world, facts, fluids, p, start, delta)
+                    horizon_client::block_contact::flame_at(
+                        world,
+                        facts,
+                        fluids,
+                        Some(registry),
+                        fall,
+                        p,
+                        start,
+                        delta,
+                    )
                 },
-                |p| registry.state(world.block(p.x, p.y, p.z)),
             )
         } else {
             Default::default()
@@ -1001,9 +1008,17 @@ impl Game<'_> {
     /// `LivingEntity.causeFallDamage` for a stand: a fall that would hurt a living entity
     /// is heard, with the block it lands on, though `ArmorStand.hurtServer` takes none of it.
     fn armor_stand_fall_sounds(&mut self, i: usize, fall: f64) {
-        /// `Attributes.SAFE_FALL_DISTANCE`, which a stand has at its default.
-        const SAFE_FALL_DISTANCE: f64 = 3.0;
         let stand = &self.armor_stands[i];
+        let attribute = |name: &str, default: f64| {
+            let kind = horizon_world::attribute_map::ValueKind::Computed;
+            let catalog = &self.motion.attributes;
+            stand
+                .live
+                .read(catalog, "minecraft:armor_stand", name, kind, Vec::new)
+                .unwrap_or(default)
+        };
+        let safe = attribute("minecraft:safe_fall_distance", 3.0);
+        let multiplier = attribute("minecraft:fall_damage_multiplier", 1.0);
         let (id, at, bounds) = (stand.id, stand.position, stand.bounds());
         let support = stand.support.supporting_block;
         // Only the arguments `fallOn` passes on are wanted: the eggs were seen to above, and a
@@ -1012,7 +1027,7 @@ impl Game<'_> {
         else {
             return;
         };
-        let damage = (fall + 1.0e-6 - SAFE_FALL_DISTANCE) * f64::from(modifier);
+        let damage = (fall + 1.0e-6 - safe) * f64::from(modifier) * multiplier;
         if damage < 1.0 || self.entity_silent(id) {
             return;
         }
