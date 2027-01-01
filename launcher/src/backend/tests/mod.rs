@@ -1,6 +1,70 @@
 use super::*;
 use crate::test_lock::poison_lock;
 
+/// Try again asks the network even right after a failure, automatic checks still wait, and
+/// presses while a request runs share its answer.
+#[test]
+fn try_again_asks_for_the_lists_at_once_and_never_twice_at_a_time() {
+    use std::time::{Duration, Instant};
+    let asks = ListAsks::new();
+    let failed = || Err::<(), _>("No connection");
+    assert!(asks.ask(None, failed).is_some());
+    assert!(asks.ask(None, failed).is_none());
+    assert!(asks.ask(Some(Instant::now()), failed).is_some());
+    assert!(asks.ask(None, failed).is_none());
+
+    let (sent, second) = std::sync::mpsc::channel();
+    std::thread::scope(|threads| {
+        let asked = asks.ask(Some(Instant::now()), || {
+            let pressed = Some(Instant::now());
+            for _ in 0..3 {
+                let (asks, sent) = (&asks, sent.clone());
+                threads.spawn(move || asks.ask(pressed, || sent.send(())));
+            }
+            second.recv_timeout(Duration::from_millis(100)).is_err()
+        });
+        assert_eq!(asked, Some(true), "a second request ran beside the first");
+    });
+    assert!(second.try_recv().is_err(), "a press asked once more");
+}
+
+#[test]
+fn only_a_reused_mojang_manifest_is_passed_to_both_older_commands() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let source = dir.join(PREPARER_CRATE).join("src/main.rs");
+    let manifest = dir.join(".local/minecraft/9.9/manifest.json");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    let mojang = br#"{"id":"9.9"}"#;
+    let prism = br#"{"id":"9.9","mainJar":{}}"#;
+    let mut pins = sources::Pins::for_version("9.9", "original");
+    pins.manifests.push(sources::sha1_hex(mojang));
+    for (bytes, import, supports, expected) in [
+        (mojang.as_slice(), false, true, true),
+        (prism.as_slice(), false, true, false),
+        (mojang.as_slice(), true, true, false),
+        (mojang.as_slice(), false, false, false),
+    ] {
+        fs::write(&source, if supports { "--version-json" } else { "" }).unwrap();
+        fs::write(&manifest, bytes).unwrap();
+        let jar = import.then_some(Path::new("server.jar"));
+        let (prepare, sounds) =
+            external_prepare_commands(Path::new("preparer"), dir, dir, &pins, jar);
+        for command in [prepare, sounds] {
+            let mut args = command.get_args();
+            assert_eq!(
+                args.any(|arg| arg == "--version-json"),
+                expected,
+                "{command:?}"
+            );
+            if expected {
+                assert_eq!(args.next().map(Path::new), Some(manifest.as_path()));
+            }
+        }
+    }
+}
+
 #[test]
 fn disk_use_does_not_recurse_through_links() {
     let dir = std::env::temp_dir().join(format!("horizon-disk-use-{}", std::process::id()));
@@ -1516,7 +1580,7 @@ fn a_crash_after_the_vulkan_adapter_line_and_before_the_first_frame_is_a_start_c
         "Horizon: resources loaded in 11.3s; 35723 block states, 1658 items, 67 biomes",
         "Horizon renderer: Intel(R) HD Graphics 530 (Vulkan, IntegratedGpu)",
     ];
-    let vulkan = Some(StartCrash::Vulkan);
+    let vulkan = Some((StartCrash::Vulkan, false));
     assert_eq!(renderer_start_crash(start), vulkan);
     // Step lines after the adapter, one ending in a parenthesis, keep it a start crash.
     let step = [
@@ -1551,15 +1615,96 @@ fn a_crash_after_the_opengl_adapter_line_and_before_the_first_frame_is_an_opengl
         "Horizon renderer: HDR output not offered by this display",
         "Horizon renderer: creating the pipelines",
     ];
-    assert_eq!(renderer_start_crash(log), Some(StartCrash::OpenGl));
+    assert_eq!(renderer_start_crash(log), Some((StartCrash::OpenGl, false)));
     let framed = [log[4], log[8], "Horizon: first frame after 2310 ms"];
     assert_eq!(renderer_start_crash(framed), None);
     // Vulkan had a device but OpenGL took over later: OpenGL's crash, not Vulkan's.
     let vulkan = "Horizon renderer: Intel(R) HD Graphics 4000 (Vulkan, IntegratedGpu)";
     assert_eq!(
         renderer_start_crash([vulkan, log[4], log[8]]),
-        Some(StartCrash::OpenGl)
+        Some((StartCrash::OpenGl, false))
     );
+    // #32817: Vulkan's driver dies while it is asked for a GPU, and other threads go on. Once
+    // another API was asked, the crash is not that one.
+    let asking = |lines: &[&str]| renderer_start_crash(lines);
+    let loading = "Horizon: UI bundle ready after 610 ms";
+    assert_eq!(asking(&[log[0], loading]), Some((StartCrash::Vulkan, true)));
+    assert_eq!(asking(&log[..2]), None);
+    assert_eq!(asking(&log[..4]), None);
+    assert_eq!(
+        asking(&[log[0], vulkan, log[1]]),
+        Some((StartCrash::Vulkan, false))
+    );
+}
+
+/// #32817: on Auto the next start skips Vulkan after it crashed while it was asked for a GPU; a
+/// game too old to take the note gets the API switch instead. The player's own choice and the
+/// environment's stay.
+#[test]
+fn a_vulkan_crash_while_asking_for_a_gpu_skips_vulkan_on_auto_only() {
+    let home = tempfile::tempdir().unwrap();
+    let (note, settings) = (
+        home.path().join(SKIP_API_FILE),
+        home.path().join(GRAPHICS_FILE),
+    );
+    let crash = |env| {
+        let (home, log) = (
+            home.path(),
+            ["Horizon renderer: asking Vulkan for a graphics device"],
+        );
+        start_crash_action_with_env(log, "windows", home, home, "", env, false)
+    };
+
+    fs::write(&settings, "graphicsApi:vulkan\n").unwrap();
+    assert!(matches!(
+        crash(None),
+        Some(StartCrashAction::Manual {
+            crashed: "Vulkan",
+            fallback: Some(("dx12", _)),
+            ..
+        })
+    ));
+    fs::write(&settings, "graphicsApi:auto\n").unwrap();
+    assert!(matches!(
+        crash(Some("vulkan")),
+        Some(StartCrashAction::EnvOverride { .. })
+    ));
+    assert!(!note.exists());
+
+    assert_eq!(
+        crash(None),
+        Some(StartCrashAction::Skipped { crashed: "Vulkan" })
+    );
+    assert_eq!(fs::read_to_string(&note).unwrap(), "api:vulkan\n");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "graphicsApi:auto\n");
+
+    // The next start left the note: an older game.
+    assert!(matches!(
+        crash(None),
+        Some(StartCrashAction::Switched { .. })
+    ));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "graphicsApi:dx12\n");
+    assert!(!note.exists());
+}
+
+/// A game that skips Vulkan already and crashes in it as its last resort drops another note:
+/// nothing is written or promised.
+#[test]
+fn a_vulkan_crash_behind_a_hold_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(GRAPHICS_FILE);
+    let held = "graphicsApi:auto\nwatchdogApi:opengl\n";
+    fs::write(&settings, held).unwrap();
+    let log = [
+        "Horizon renderer: asking OpenGL for a graphics device",
+        "Horizon renderer: asking Vulkan for a graphics device",
+    ];
+    assert_eq!(
+        start_crash_action_with_env(log, "linux", home.path(), home.path(), "", None, false),
+        None
+    );
+    assert!(!home.path().join(SKIP_API_FILE).exists());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), held);
 }
 
 /// Where each start crash sends Auto: DirectX 12 on Windows after either (#746, #18291);
@@ -5260,6 +5405,9 @@ fn a_version_deleted_while_the_window_is_open_is_refused_and_the_list_refreshed(
 /// failed: one sentence naming the library, and the window offers the download again.
 #[test]
 fn incomplete_minecraft_files_name_the_library_and_offer_the_download() {
+    let _guard = MOJANG_OFFERED_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let download = "\n  • Downloading 26.3 from Mojang needs your Microsoft account";
     let chosen = Path::new("chosen");
     let checked = vec![(chosen.to_path_buf(), "no Minecraft 26.3 client jar".into())];

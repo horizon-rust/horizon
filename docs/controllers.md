@@ -29,7 +29,7 @@ The game does not read or change your Steam Input layout.
 
 ## What vanilla has
 
-Nothing. Minecraft Java 26.3 never calls GLFW's gamepad or joystick API, has
+Nothing. Minecraft Java 26.4.1 never calls GLFW's gamepad or joystick API, has
 no controller options and ships no button glyphs. Its only non-mouse UI input
 is keyboard focus navigation (`InputType.KEYBOARD_ARROW` / `KEYBOARD_TAB`:
 arrows and Tab move a focus ring between widgets). So controller support is
@@ -91,9 +91,10 @@ The read is main-thread-only, which the game's poll already is.
   play leaves both sticks and held pad actions live. When a pad and mouse hold
   the same attack or use action, the first press starts it and the last release
   ends it. With Toggle Attack or Toggle Use, the pair toggles only once.
-- Walking and looking share the sticks with inventory pointing and scrolling.
-  An unchanged tilt never crosses that boundary. Each stick can resume on
-  release or on a change of direction of at least a quarter turn. With a
+- Walking and looking share the sticks with inventory pointing, scrolling and
+  navigation in the pause menu, settings and death screen. An unchanged tilt
+  stays blocked across those transitions. Each stick can resume on release
+  or on a change of direction of at least a quarter turn. With a
   very small deadzone, a fresh push after easing nearly to center also counts.
   Losing focus or finishing a radial selection still requires a release.
 - The pad last touched is the active one. Several pads are not merged.
@@ -447,7 +448,7 @@ enchantments, stonecutter recipes, the recipe book's recipes, pages and
 filter). Not every control registers yet (see "Adding a screen"). A screen that registers nothing falls back to the pointer.
 
 The step itself is **vanilla's arrow-key navigation**
-(`ContainerEventHandler.nextFocusPathInDirection`, 26.3), applied to every
+(`ContainerEventHandler.nextFocusPathInDirection`, 26.4.1), applied to every
 target of the screen at once: from a strip one pixel past the focused edge,
 the nearest target that overlaps it on the other axis wins (ties go to the
 leftmost or topmost); without one, the target whose facing edge's centre is
@@ -504,7 +505,7 @@ highlighted border).
 
 ### Keyboard
 
-Vanilla's own keyboard focus navigation (`Screen.keyPressed`, 26.3) uses the
+Vanilla's own keyboard focus navigation (`Screen.keyPressed`, 26.4.1) uses the
 same focus, so it works with no controller and with controllers turned off
 (`game/interface/key_focus.rs` decides, `game/interface/pad_menu.rs` applies it, and
 `game/interface/startup_menu.rs` on the title shown while resources load). It matters

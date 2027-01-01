@@ -355,20 +355,66 @@ fn own_tag_of(tag: Option<&str>, injected: Option<&str>) -> String {
 /// How long a refreshed list is used before the bases are asked again.
 const FRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
-/// The signed lists for one operation ([`crate::dist::snapshot`]), refreshed first when the last
-/// refresh is older than [`FRESH`] (`fresh`: always). A refresh that fails keeps the record, so
-/// offline still works; without a record its error is said.
-fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    let due = fresh || {
-        let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
-        last.is_none_or(|t| t.elapsed() >= FRESH)
-    };
-    if !due {
-        return crate::dist::snapshot();
+/// When the bases were last asked for the lists, answered or not, and the one request that runs.
+struct ListAsks {
+    last: Mutex<Option<std::time::Instant>>,
+    running: Mutex<()>,
+}
+
+static LIST_ASKS: ListAsks = ListAsks::new();
+
+impl ListAsks {
+    const fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+            running: Mutex::new(()),
+        }
     }
-    let refreshed = crate::dist::refresh();
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<std::time::Instant>> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `request`, when one is due: none ended since `pressed`, when a person asked, else within
+    /// [`FRESH`]. One that runs already is waited for, and its answer serves whoever waited.
+    fn ask<T>(
+        &self,
+        pressed: Option<std::time::Instant>,
+        request: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let due = || {
+            self.last().is_none_or(|last| match pressed {
+                Some(pressed) => last <= pressed,
+                None => last.elapsed() >= FRESH,
+            })
+        };
+        if !due() {
+            return None;
+        }
+        let _running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if !due() {
+            return None;
+        }
+        let answer = request();
+        *self.last() = Some(std::time::Instant::now());
+        Some(answer)
+    }
+}
+
+/// A person pressed Try again on what reads the lists itself (a build, an update check): that
+/// asks the bases, however recently they were asked.
+pub fn ask_lists_again() {
+    *LIST_ASKS.last() = None;
+}
+
+/// The signed lists for one operation ([`crate::dist::snapshot`]), refreshed first when the last
+/// refresh is older than [`FRESH`] (`fresh`: a person asked, so always; see [`ListAsks::ask`]). A
+/// refresh that fails keeps the record, so offline still works; without a record its error is said.
+fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
+    let pressed = fresh.then(std::time::Instant::now);
+    let Some(refreshed) = LIST_ASKS.ask(pressed, crate::dist::refresh) else {
+        return crate::dist::snapshot();
+    };
     match refreshed {
         // Keep the snapshot that was checked, not a later read of a possibly different record.
         Ok(r) => Ok(r.snapshot),
@@ -628,9 +674,10 @@ fn list_links(list: &horizon_release_sign::dist::Releases) -> Links {
     Links::parse(&list.links.to_string())
 }
 
-/// A retry on the Versions page also updates the links and minimum launcher version.
+/// A retry on the Versions page asks the bases now, and also updates the links and minimum
+/// launcher version.
 pub fn releases_with_links() -> Result<(Vec<Release>, Links), String> {
-    let snapshot = release_list()?;
+    let snapshot = release_list_with(true)?;
     let list = snapshot.releases()?;
     Ok((game_releases(list), list_links(list)))
 }
@@ -2328,7 +2375,9 @@ fn restart_command(
     for_minimum: bool,
 ) -> Command {
     let mut cmd = Command::new(target);
-    crate::update_handoff::handoff_env(&mut cmd, for_minimum).args(args);
+    crate::update_handoff::handoff_env(&mut cmd, for_minimum)
+        .env("HORIZON_LAUNCHER_RESTARTED", "1")
+        .args(args);
     cmd
 }
 
@@ -2386,11 +2435,14 @@ use architecture::{
 #[cfg(test)]
 use crash_recovery::{
     configured_api, crash_report_in_since, start_crash_action_with_env, tail_of, ConfiguredApi,
+    SKIP_API_FILE,
 };
 #[cfg(test)]
 use launch::{agree_eula_in, strip_launcher_render_env};
 #[cfg(test)]
-use prepare_run::{java, run_sounds, with_java};
+use prepare_run::{
+    external_prepare_commands, java, run_sounds, with_java, MOJANG_OFFERED_TEST_LOCK,
+};
 #[cfg(test)]
 use resources::{
     cached_prepared, checked_prepared, legacy_fingerprint, output_version_in, reuse_prepared,

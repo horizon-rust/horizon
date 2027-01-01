@@ -674,6 +674,8 @@ pub struct Knock {
 pub struct ArmorWeapon {
     pub stack: crate::items::ItemStack,
     pub enchantments: std::sync::Arc<crate::enchant::Enchantments>,
+    /// The damaged player's level and position for enchantment requirements.
+    pub place: Box<horizon_world::loot::LootPlace>,
     /// The causing and direct entity's type id: one entity swung.
     pub attacker: String,
     /// `DamageSource.isDirect`: the causing entity swung itself.
@@ -772,6 +774,8 @@ pub struct Attack {
     pub projectile_is_arrow: bool,
     /// `LargeFireball`, not the small fireball that shares its damage type.
     pub projectile_is_large_fireball: bool,
+    /// Whether that actual projectile extends `AbstractThrownPotion`.
+    pub projectile_is_potion: bool,
     /// An explicit direct entity can be living without being the causing one.
     pub direct_is_living: bool,
     /// An explicitly supplied direct entity, including 0 for no direct entity.
@@ -801,6 +805,7 @@ pub static NO_ATTACK: Attack = Attack {
     projectile_entity: None,
     projectile_is_arrow: false,
     projectile_is_large_fireball: false,
+    projectile_is_potion: false,
     direct_is_living: false,
     direct: None,
     explicit_no_hurt_sound: None,
@@ -1984,6 +1989,7 @@ impl<'a> ArmorWorld for Environment<'a> {
             // `Enchantment.damageContext`: ORIGIN is the victim's (the
             // player's) position.
             origin: Some(self.victim.position),
+            place: Some(&weapon.place),
             ..Default::default()
         };
         Ok(weapon.enchantments.modify_value(

@@ -1048,7 +1048,7 @@ fn suggest_coordinates(
 
 pub const OPERATIONS: [&str; 9] = ["=", "+=", "-=", "*=", "/=", "%=", "<", ">", "><"];
 /// NbtPathArgument.parse (validation; the path is kept as text).
-fn parse_nbt_path(reader: &mut Reader) -> CmdResult<()> {
+pub(super) fn parse_nbt_path(reader: &mut Reader) -> CmdResult<()> {
     let invalid = |r: &Reader| CommandError::tr_at("arguments.nbtpath.node.invalid", &[], r);
     let object_node = |reader: &mut Reader, name: &str| -> CmdResult<()> {
         if name.is_empty() {
@@ -2196,12 +2196,12 @@ impl ArgType {
                 }
             }
             ArgType::ResourceOrId(registry) => {
-                super::codec::resource_or_id(reader, reg, registry)?;
-                Arg::Resource(reader.string[start..reader.cursor].to_owned())
+                let id = super::codec::resource_or_id(reader, reg, registry)?;
+                Arg::Resource(id.unwrap_or_else(|| reader.string[start..reader.cursor].to_owned()))
             }
             ArgType::ServerLootTable => {
-                super::codec::resource_or_id_syntax(reader)?;
-                Arg::Resource(reader.string[start..reader.cursor].to_owned())
+                let id = super::codec::resource_or_id_syntax(reader)?;
+                Arg::Resource(id.unwrap_or_else(|| reader.string[start..reader.cursor].to_owned()))
             }
             ArgType::NbtPath => {
                 parse_nbt_path(reader)?;

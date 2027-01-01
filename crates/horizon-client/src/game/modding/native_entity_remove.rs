@@ -157,6 +157,12 @@ impl Game<'_> {
             m.removed = true;
         }
         self.dismount_removed_passengers(id, None);
+        self.finish_mob_removal(id, killed);
+    }
+    /// A committed removal via EntityRef bypasses death. The mob leaves
+    /// its raid with its remaining health before listeners see it leave.
+    pub(in crate::game) fn finish_mob_removal(&mut self, id: u32, killed: bool) {
+        self.raider_removed(id);
         let reason = if killed {
             mod_api::LeaveReason::Killed
         } else {
@@ -260,6 +266,7 @@ impl Game<'_> {
             match t {
                 Target::Crystal(id) => self.crystals.retain(|c| c.id != id),
                 Target::Dragon(id) => {
+                    self.score_destroyed_vehicle_once(id);
                     self.remove_resident_dragon(id);
                 }
                 Target::Boat(id) | Target::Cart(id) => {
@@ -293,7 +300,7 @@ impl Game<'_> {
                             if let Some(i) = rows.iter().position(|row| row.id == id) {
                                 let mount = rows[i].mount;
                                 self.discard_entity(super::entity::EntityHandle::General(i));
-                                self.forget_entity(id);
+                                self.forget_destroyed_entity(id);
                                 if let Some(vehicle) = mount {
                                     self.release_removed_vehicle(vehicle);
                                 }

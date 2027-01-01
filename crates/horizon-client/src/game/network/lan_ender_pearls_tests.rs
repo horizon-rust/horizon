@@ -95,7 +95,8 @@ fn pearls_of(game: &Game<'_>, owner: [i32; 4]) -> Vec<[f64; 3]> {
 }
 
 /// A guest who leaves takes the pearl they threw out of the world and into
-/// their file, with its level; another player's pearl stays.
+/// their file, with its level; another player's pearl stays. The pearl that
+/// left was unloaded, not destroyed: it keeps its scores and its team.
 #[test]
 #[ignore = "daily"]
 fn a_leaving_guests_pearl_goes_into_their_file() {
@@ -108,6 +109,21 @@ fn a_leaving_guests_pearl_goes_into_their_file() {
         None,
     );
     assert_eq!(pearls_of(&game, OWNER), vec![[4.5, 101.0, 4.5]]);
+    let holder = "00000007-0000-0007-0000-000700000001";
+    let board = &mut game.score.board;
+    assert!(board.add_objective(
+        "points",
+        "dummy",
+        serde_json::json!("points"),
+        horizon_client::scoreboard::RenderType::Integer,
+        false,
+        None,
+    ));
+    board.set(holder, "points", 5);
+    board.add_team("red");
+    assert!(board.add_to_team(holder, "red"));
+    game.score_destroyed_entities();
+    assert!(game.score.board.score(holder, "points").is_some());
 
     let mut guest = game.lan.as_mut().unwrap().hub.guests.remove(0);
     game.take_ender_pearls(&mut guest);
@@ -116,6 +132,13 @@ fn a_leaving_guests_pearl_goes_into_their_file() {
         pearls_of(&game, OWNER).is_empty(),
         "the pearl left the world"
     );
+    game.score_destroyed_entities();
+    let board = &game.score.board;
+    assert!(
+        board.score(holder, "points").is_some(),
+        "it keeps its score"
+    );
+    assert!(board.players_team(holder).is_some(), "it keeps its team");
     assert_eq!(
         pearls_of(&game, [9; 4]).len(),
         1,
@@ -179,11 +202,14 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
         .map(|t| t.chunk)
         .collect();
     assert_eq!(tickets, vec![(0, 0), (62, 125)]);
-    let guest = &game.lan.as_ref().unwrap().hub.guests[0];
-    assert!(
-        guest.saved.as_ref().unwrap().get("ender_pearls").is_none(),
-        "the pearls are in the world, not the file"
-    );
+    let in_file = |game: &Game<'_>| {
+        let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+        match guest.saved.as_ref().unwrap().get("ender_pearls") {
+            Some(Tag::List(pearls)) => pearls.len(),
+            _ => 0,
+        }
+    };
+    assert_eq!(in_file(&game), 1, "the one that waits for its chunk");
     let pearl = game
         .creatures
         .projectiles
@@ -201,6 +227,7 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
         pearls_of(&game, OWNER),
         vec![[4.5, 101.0, 4.5], [1000.5, 101.0, 2000.5]]
     );
+    assert_eq!(in_file(&game), 0, "both are in the world");
 }
 
 /// A live pearl refreshes its `ENDER_PEARL` ticket when its timer runs out,
@@ -698,4 +725,40 @@ fn a_pearl_filed_after_their_login_read_the_file_comes_back_at_their_join() {
     game.load_and_spawn_ender_pearls(1);
 
     assert_eq!(pearls_of(&game, OWNER), vec![[4.5, 101.0, 4.5]]);
+}
+
+/// A mod changes the file of a player who just left while this game files their pearl: both are in it.
+#[test]
+#[ignore = "daily"]
+fn a_pearl_filed_while_a_mod_changes_the_file_loses_neither() {
+    use crate::game::native_inventories::with_offline_inventory_locks;
+    use horizon_client::save::{read_dat, write_dat};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut resources = None;
+    let mut game = server_with_file(&dir, &mut resources);
+    game.load_throwable(pearl(1, OWNER, [4.5, 101.0, 4.5]), Some([7, 7, 7, 1]), None);
+    game.ask_other_games_for_pearls(1);
+
+    let file = playerdata::path(dir.path(), 1);
+    let (reading, read) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let (root, changed) = (dir.path(), &file);
+        scope.spawn(move || {
+            with_offline_inventory_locks(root, &[1], || {
+                let Some(Tag::Compound(mut data)) = read_dat(changed) else {
+                    panic!("the file does not read");
+                };
+                reading.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                data.insert("XpLevel".into(), Tag::Int(5));
+                write_dat(changed, Tag::Compound(data)).unwrap();
+            });
+        });
+        read.recv().unwrap();
+        game.file_pearls_of(1);
+    });
+
+    assert_eq!(pearls_in_file(&game), 1, "the pearl is in the file");
+    assert_eq!(read_dat(&file).unwrap().get("XpLevel"), Some(&Tag::Int(5)));
 }

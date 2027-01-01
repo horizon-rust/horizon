@@ -85,28 +85,47 @@ impl StartCrash {
     }
 }
 
-/// The API a game's output ends in a crash on while its renderer started: the last adapter line
-/// (`Horizon renderer: <GPU> (<backend>, <type>)`) names Vulkan or OpenGL (`Gl`), and no first
-/// frame follows. A native crash in a graphics driver leaves no crash report, only those lines
-/// (#746, #18291).
+/// The API a game's output ends in a crash on while its renderer started, and whether the game was
+/// still asking that API for a GPU. The last adapter line (`Horizon renderer: <GPU> (<backend>,
+/// <type>)`) names Vulkan or OpenGL (`Gl`), and no first frame follows. A native crash in a
+/// graphics driver leaves no crash report, only those lines (#746, #18291). Without an adapter
+/// line only Vulkan counts (#32817): a PC that has nothing but DirectX 12's software adapter must
+/// not lose that one.
 pub fn renderer_start_crash<S: AsRef<str>>(
     lines: impl IntoIterator<Item = S>,
-) -> Option<StartCrash> {
+) -> Option<(StartCrash, bool)> {
     let mut crashed = None;
+    let mut asking_vulkan = false;
     for line in lines {
         let line = line.as_ref();
         if line.starts_with(GAME_FIRST_FRAME) {
             return None;
         }
         if let Some(backend) = adapter_backend(line) {
+            asking_vulkan = false;
             crashed = match backend {
-                "Vulkan" => Some(StartCrash::Vulkan),
-                "Gl" => Some(StartCrash::OpenGl),
+                "Vulkan" => Some((StartCrash::Vulkan, false)),
+                "Gl" => Some((StartCrash::OpenGl, false)),
                 _ => None,
             };
+        } else if let Some(api) = asked_api(line) {
+            asking_vulkan = api == "Vulkan";
         }
     }
+    if asking_vulkan {
+        return Some((StartCrash::Vulkan, true));
+    }
     crashed
+}
+
+/// The API a line of the game's search for a GPU asks next: `Horizon renderer: asking <API> for a
+/// graphics device`, or `Horizon renderer: trying <API> (<why the ones before gave none>)`.
+fn asked_api(line: &str) -> Option<&str> {
+    let step = line.strip_prefix("Horizon renderer: ")?;
+    match step.strip_prefix("asking ") {
+        Some(rest) => rest.strip_suffix(" for a graphics device"),
+        None => Some(step.strip_prefix("trying ")?.split_once(" (")?.0),
+    }
 }
 
 /// The backend an adapter line names: `Horizon renderer: <GPU> (<backend>, <type>)`, `<type>`
@@ -121,6 +140,32 @@ pub(super) fn adapter_backend(line: &str) -> Option<&str> {
 
 /// The game's graphics settings file in its home (the game's `graphics.rs`).
 pub(super) const GRAPHICS_FILE: &str = "horizon-graphics.txt";
+
+/// Where the game notes the API whose driver hung while it was asked for a GPU (the game's
+/// `gfx::safe_start::WATCHDOG_MARKER`). The next start takes the note, leaves `graphicsApi` on Auto
+/// and goes on after that API, until the graphics driver changes.
+pub(super) const SKIP_API_FILE: &str = "horizon-gpu-watchdog-hung";
+
+/// Has the next start in `home` skip Vulkan, whose driver crashed while the game asked it for a
+/// GPU. False when a note can't be written, or when the last one is still there: that game is older
+/// than the note (2026-11-22) and would ask Vulkan again.
+fn skip_vulkan_next_start(home: &Path) -> bool {
+    let note = home.join(SKIP_API_FILE);
+    fs::remove_file(&note).is_err() && fs::write(&note, "api:vulkan\n").is_ok()
+}
+
+/// Whether `home`'s game already starts Auto on another API than Vulkan (`watchdogApi`). It asked
+/// Vulkan only because that one gave no GPU, and would drop a note about it.
+fn skips_vulkan(home: &Path) -> bool {
+    crate::instances::read_text_capped(&home.join(GRAPHICS_FILE), crate::instances::MAX_TEXT_FILE)
+        .is_ok_and(|text| {
+            let held = text.lines().rev().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim() == "watchdogApi").then(|| value.trim().to_ascii_lowercase())
+            });
+            matches!(held.as_deref(), Some("dx12" | "opengl"))
+        })
+}
 
 /// The graphics API (the game's setting name, and its label) Auto switches to after a native
 /// crash at the renderer's start on `crashed`. Windows: DirectX 12 (#746), which then never
@@ -163,6 +208,9 @@ pub enum StartCrashAction {
         crashed: &'static str,
         api_label: &'static str,
     },
+    /// `graphicsApi` stays `auto`, and the next start skips the crashed API
+    /// ([`skip_vulkan_next_start`]).
+    Skipped { crashed: &'static str },
     /// An environment variable (`HORIZON_GRAPHICS_API` or `WGPU_BACKEND`) overrides config files.
     EnvOverride {
         crashed: &'static str,
@@ -280,9 +328,10 @@ pub(super) fn manual_crash_fallback(
     }
 }
 
-/// Resolves a renderer start crash in `lines` on `os`: switches `run_home` (and `game_home` when
-/// also on Auto) to the fallback API, reports [`StartCrashAction::EnvOverride`] when an
-/// environment variable overrides settings, or reports [`StartCrashAction::Manual`] when the
+/// Resolves a renderer start crash in `lines` on `os`: has the next start skip Vulkan when it
+/// crashed while it was asked for a GPU ([`StartCrashAction::Skipped`]), or switches `run_home`
+/// (and `game_home` when also on Auto) to the fallback API, reports
+/// [`StartCrashAction::EnvOverride`] when an environment variable overrides settings, or reports [`StartCrashAction::Manual`] when the
 /// player explicitly chose an API.
 pub fn start_crash_action<S: AsRef<str>>(
     lines: impl IntoIterator<Item = S>,
@@ -313,7 +362,7 @@ pub(super) fn start_crash_action_with_env<S: AsRef<str>>(
     horizon_api_env: Option<&str>,
     wgpu_backend_env: bool,
 ) -> Option<StartCrashAction> {
-    let crashed = renderer_start_crash(lines)?;
+    let (crashed, asking) = renderer_start_crash(lines)?;
     if let Some(var_name) = env_graphics_override(horizon_api_env, wgpu_backend_env) {
         return Some(StartCrashAction::EnvOverride {
             crashed: crashed.label(),
@@ -333,6 +382,14 @@ pub(super) fn start_crash_action_with_env<S: AsRef<str>>(
             })
         }
         ConfiguredApi::Auto => {
+            if asking && skips_vulkan(run_home) {
+                return None;
+            }
+            if asking && skip_vulkan_next_start(run_home) {
+                return Some(StartCrashAction::Skipped {
+                    crashed: crashed.label(),
+                });
+            }
             let (api, label) = start_crash_fallback(crashed, os).or_else(|| {
                 // Auto may have bypassed a usable Vulkan driver after device losses.
                 // A native OpenGL crash cannot leave the game's own loss marker.
