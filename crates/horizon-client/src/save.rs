@@ -66,6 +66,7 @@ use horizon_mod_runtime::attachments::{ATTACHMENTS_KEY, attachment_compound};
 use horizon_world::retrogen::BelowZeroRetrogen;
 use horizon_world::worldgen::blending::BlendingData;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
@@ -85,7 +86,7 @@ use {
         chunk::{BlockState, block_entity_pos},
         chunk_status::ChunkStatus,
         compression::Compression,
-        heightmap::{Heightmap, HeightmapChunk, HeightmapState, HeightmapType},
+        heightmap::{Heightmap, HeightmapChunk, HeightmapState, HeightmapType, SectionIds},
         region::{ChunkRecord, HeldChunks, RegionFile},
         registry::{BlockRegistry, BlockStateId},
         worldgen::terrain::TerrainBlockStates,
@@ -172,22 +173,26 @@ pub use block_entities::{
 use block_entities::{
     known_block_entity_holder, merge_block_entity, normalize_block_entity_component_map,
 };
-pub(crate) use chunk_decode::{SavedNoiseBiomes, retain_entity_metadata};
+pub(crate) use chunk_decode::{SavedNoiseBiomes, is_only_filled, retain_entity_metadata};
+use chunk_decode::{
+    biome_at, chunk_status, decode_after_sections, decode_saved_column, decode_structure_refs,
+    fluid_id, holds_saved_blocks, noise_biomes, only_biomes_to_bake, record_status, sampled_biomes,
+};
 #[cfg(test)]
 use chunk_decode::{biome_palette, read_ticks};
-use chunk_decode::{
-    chunk_status, decode_after_sections, decode_saved_column, decode_structure_refs, fluid_id,
-    holds_saved_blocks, noise_biomes, only_biomes_to_bake, record_status, section_biomes,
-};
 pub use chunk_decode::{
     decode, decode_lit, decode_proto, decode_rest, decode_saved_full, decode_with, load_light,
 };
-use chunk_encode::{Lists, SaveCaches, encode_saved, fluid_name, keep_claims, poi_root};
+use chunk_encode::{
+    Lists, SaveCaches, encode_saved, fluid_name, keep_claims, poi_root, saved_sections,
+};
 pub use chunk_encode::{
     client_heightmaps_in, encode, encode_proto, encode_rest, encode_rest_saved, encode_with,
 };
 #[cfg(test)]
-use chunk_encode::{fresh_encode_is_canonical, nibbles, saved_block_entity, tick_list};
+use chunk_encode::{
+    encode_sections, fresh_encode_is_canonical, nibbles, saved_block_entity, tick_list,
+};
 #[cfg(all(test, unix))]
 use dat_io::unused_corrupt_name;
 pub use dat_io::{
@@ -826,6 +831,12 @@ mod calculated_blending_save_tests;
 
 #[cfg(test)]
 mod biome_tests;
+
+#[cfg(test)]
+mod noise_biome_tests;
+
+#[cfg(test)]
+mod upgraded_neighbour_tests;
 
 #[cfg(test)]
 mod durable_batch_tests;

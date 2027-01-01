@@ -111,6 +111,9 @@ mod selector_restore_tests;
 #[cfg(test)]
 #[path = "fall_flying_tests.rs"]
 mod fall_flying_tests;
+#[cfg(test)]
+#[path = "fall_immunity_tests.rs"]
+mod fall_immunity_tests;
 #[path = "ai_glide.rs"]
 mod glide;
 #[cfg(test)]
@@ -473,8 +476,7 @@ fn after_base_tick(
     // LivingEntity.tick checks the bed even for mobs without AI.
     if super::villager::sleeping(m)
         && !sleep_answer.unwrap_or_else(|| {
-            super::villager::sleeping_pos(m)
-                .is_some_and(|p| w.block_name(p[0], p[1], p[2]).ends_with("_bed"))
+            super::villager::sleeping_pos(m).is_some_and(|p| super::villager::is_bed(w, p))
         })
     {
         super::villager::stop_sleeping(m, w, events);

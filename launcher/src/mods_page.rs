@@ -324,7 +324,15 @@ impl Mods {
         self.installed = entries;
     }
 
-    fn request_update_check(&mut self) {
+    pub(super) fn switch_java(&mut self, home: &Path, e: &installed::Entry, on: bool) {
+        let result = java_instance::set_on(home, e, on);
+        if result.is_ok() && !e.pinned_deps.is_empty() {
+            self.request_update_check();
+        }
+        self.message = result.transpose();
+    }
+
+    pub(super) fn request_update_check(&mut self) {
         self.updates.clear();
         self.update_check += 1;
         self.update_pending = true;
@@ -1103,7 +1111,7 @@ fn reviews_resource_pack(kind: PackKind, source: SourceId, java: Option<&Target>
 
 /// Whether a done line fits the toast whole: one line, short enough not to be cut off in the
 /// top bar. A longer result (a modpack's summary and what it left off) stays on the page.
-fn toasts(done: &str) -> bool {
+pub(crate) fn toasts(done: &str) -> bool {
     !done.contains('\n') && done.chars().count() <= 80
 }
 

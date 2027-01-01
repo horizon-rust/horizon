@@ -163,6 +163,7 @@ impl<'a> Game<'a> {
             world,
             streaming,
             lod: None,
+            ending_lod: Default::default(),
             lod_request: None,
             lod_source_attempted: false,
             lod_cache_invalidated: false,
@@ -381,7 +382,6 @@ impl<'a> Game<'a> {
             next_entity: 0,
             regions: Default::default(),
             ticked_entities_through: u32::MAX,
-            contact_drops: 0..0,
             particles,
             pickups: Default::default(),
             sign_edit: None,
@@ -397,6 +397,7 @@ impl<'a> Game<'a> {
             spawn_hook_cancelled: false,
             world_spawn_pending: false,
             spawn_spiral: Default::default(),
+            spawn_beside_failure: None,
             player_spawn: None,
             pending_spawns: Vec::new(),
             spawn_wait: Vec::new(),
@@ -502,6 +503,7 @@ impl<'a> Game<'a> {
             world_debug: false,
             server_trips: Vec::new(),
             level_teleports: Vec::new(),
+            clicked_mob: None,
             teleport_notes: Vec::new(),
             levels: Default::default(),
             level_pass: Default::default(),
@@ -587,6 +589,7 @@ impl<'a> Game<'a> {
             remote_knots: Default::default(),
             knot_ids: Default::default(),
             text_display_vertices: 0,
+            blended_texts: Vec::new(),
             skin_downloads: RefCell::new({
                 let mut downloads = horizon_client::skins::Downloader::new(
                     std::env::current_dir()

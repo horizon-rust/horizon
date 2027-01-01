@@ -370,6 +370,26 @@ public final class VanillaCommandExecOracle {
             }
             Files.writeString(output.resolveSibling("mount-body-reference.json"), fits.toString());
 
+            var saddleSlot = net.minecraft.world.entity.EquipmentSlot.SADDLE;
+            var regular = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SADDLE);
+            var custom = regular.copy();
+            custom.set(component, net.minecraft.world.item.equipment.Equippable.builder(saddleSlot).build());
+            var removed = regular.copy();
+            removed.remove(component);
+            llama.setPos(oldPosition);
+            if (!player.startRiding(llama, true, true)) throw new IllegalStateException("llama passenger rejected");
+            JsonArray controls = new JsonArray();
+            for (var stack : List.of(regular, custom, removed)) {
+                llama.setItemSlot(saddleSlot, stack);
+                JsonArray row = new JsonArray();
+                row.add(llama.getControllingPassenger() == player);
+                row.add(player.getControlledVehicle() == llama && llama.canJump());
+                controls.add(row);
+            }
+            player.stopRiding();
+            player.setPos(oldPosition);
+            Files.writeString(output.resolveSibling("llama-control-reference.json"), controls.toString());
+
             JsonObject yaw = new JsonObject();
             for (String kind : new String[] {"horse", "camel", "chicken", "pig"}) {
                 var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(
@@ -1048,17 +1068,27 @@ public final class VanillaCommandExecOracle {
                             net.minecraft.world.phys.Vec3.ZERO, false));
                     }
                     case "mob_interact" -> {
-                        // The player's real Interact packet on a live mob, by UUID.
+                        // The player's real Interact packet on a live mob, by UUID, with the off hand for `hand` 1.
                         var mob = level.getEntity(UUID.fromString(op.get("uuid").getAsString()));
                         if (!(mob instanceof net.minecraft.world.entity.Mob) || !mob.isAlive())
                             throw new IllegalStateException("mob click: missing live mob");
                         player.connection.handleInteract(new net.minecraft.network.protocol.game.ServerboundInteractPacket(
-                            mob.getId(), net.minecraft.world.InteractionHand.MAIN_HAND,
+                            mob.getId(), op.has("hand") && op.get("hand").getAsInt() == 1
+                                ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND,
                             net.minecraft.world.phys.Vec3.ZERO, false));
                     }
                     case "entity_interact" -> {
-                        // The player's real Interact packet on any live entity, by UUID; one that is gone takes no click.
-                        var entity = player.level().getEntity(UUID.fromString(op.get("uuid").getAsString()));
+                        // The player's real Interact packet on any live entity, by UUID, or on the leash knot of the fence
+                        // at `knot`; one that is gone takes no click.
+                        net.minecraft.world.entity.Entity entity;
+                        if (op.has("knot")) {
+                            JsonArray fence = op.getAsJsonArray("knot");
+                            entity = player.level().getEntitiesOfClass(net.minecraft.world.entity.decoration.LeashFenceKnotEntity.class,
+                                new net.minecraft.world.phys.AABB(new BlockPos(fence.get(0).getAsInt(), fence.get(1).getAsInt(),
+                                    fence.get(2).getAsInt()))).stream().findFirst().orElse(null);
+                        } else {
+                            entity = player.level().getEntity(UUID.fromString(op.get("uuid").getAsString()));
+                        }
                         if (entity == null) break;
                         JsonArray at = op.getAsJsonArray("at");
                         player.connection.handleInteract(new net.minecraft.network.protocol.game.ServerboundInteractPacket(
