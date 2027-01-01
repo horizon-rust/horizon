@@ -14,19 +14,23 @@ server's answer then keeps the change or takes it back.
 impl Hooks for Crusher {
     fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
         let pos = event.click.pos;
-        let on_crusher = |state: Option<BlockState>| state.is_some_and(|s| s.block() == self.block);
+        let on_crusher = |host: &dyn Host| {
+            let level = host.level(host.dimension());
+            let state = level.and_then(|level| level.block_state(host, pos));
+            state.is_some_and(|state| state.block() == self.block)
+        };
         let Some(left) = one_less(event.click.stack) else {
             return Flow::Continue;
         };
         match host {
             HostSide::Server(host) => {
-                if !on_crusher(host.block_state(pos)) {
+                if !on_crusher(host) {
                     return Flow::Continue;
                 }
                 self.load(host, event.click.player, pos);
             }
             HostSide::Client(host) => {
-                if !on_crusher(host.block_state(pos)) {
+                if !on_crusher(host) {
                     return Flow::Continue;
                 }
                 // The slot of the hand that clicked, the block and what its screen shows.
