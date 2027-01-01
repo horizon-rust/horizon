@@ -1230,6 +1230,11 @@ impl Streaming {
                 let n = world
                     .chunks
                     .canonical((x + dx as i32 - 1, z + dz as i32 - 1));
+                // A retained remote slot can hold a light source that was
+                // removed while away. Wait for its replacement even on retries.
+                if self.remote && !self.lit.contains(&n) {
+                    return None;
+                }
                 region[dz][dx] = match world.chunks.get(&n) {
                     Some(chunk) => Some(chunk.clone()),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
@@ -1281,6 +1286,15 @@ impl Streaming {
     /// view turns out empty is skipped when its region is built, and asked
     /// for again, as `light_region` returning `None` always was.
     fn light_region_ready(&self, world: &World, x: i32, z: i32) -> bool {
+        if self.remote {
+            return (-1..=1).all(|dz| {
+                (-1..=1).all(|dx| {
+                    let n = world.chunks.canonical((x + dx, z + dz));
+                    self.lit.contains(&n)
+                        && world.chunks.get(&n).is_some_and(|c| !c.dynamic_pending)
+                })
+            });
+        }
         light_region_ready(
             world,
             |x, z| self.in_range(x, z, 1),
