@@ -45,7 +45,8 @@ float trapezoid(inout Legacy r, vec3 range) {  // min, max, plateau
     float a = range.x + next_float(r) * middle;
     return a + next_float(r) * slope;
 }
-int next_between(inout Legacy r, int low, int high) { return next_int_bound(r, high - low + 1) + low; }
+// `HeightProvider::sample`'s uniform height: an empty range is its minimum, without a draw.
+int next_between(inout Legacy r, int low, int high) { return low > high ? low : next_int_bound(r, high - low + 1) + low; }
 float table_sin(float angle) {
     float s, c;
     sin_cos(angle, s, c);
