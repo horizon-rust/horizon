@@ -330,8 +330,6 @@ pub(super) struct Creatures {
     /// what the passes after the loop do for a mob's `aiStep`, goals or brain
     /// (pickups, item searches) is for these alone.
     pub ticked: horizon_client::fast_hash::FxHashSet<u32>,
-    /// Reused while pruning guest bindings and death credit after a mob pass.
-    live_ids: horizon_client::fast_hash::FxHashSet<u32>,
     /// Mobs attempted during pre-vehicle non-passenger turns this server tick
     /// (`pre_tick_mobs_before_vehicle`). Skipped in `tick_creature_entities`
     /// unless they boarded a live vehicle afterwards.
@@ -1183,8 +1181,10 @@ mod mob_break_tests;
 #[cfg(test)]
 #[path = "mob_griefing_tests.rs"]
 mod mob_griefing_tests;
+#[cfg(feature = "upstream-parallel-mobs")]
 #[path = "../../creatures/mob_group.rs"]
 mod mob_group;
+#[cfg(feature = "upstream-parallel-mobs")]
 #[path = "../../creatures/mob_islands.rs"]
 mod mob_islands;
 #[cfg(test)]
@@ -1199,6 +1199,7 @@ mod pearl_tests;
 #[cfg(test)]
 #[path = "tests/pickable_projectile_tests.rs"]
 mod pickable_projectile_tests;
+#[cfg(feature = "upstream-parallel-mobs")]
 #[path = "../../creatures/prep.rs"]
 pub(in crate::game) mod prep;
 #[cfg(test)]

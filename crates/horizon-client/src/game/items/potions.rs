@@ -106,6 +106,7 @@ const REAPPLICATION_DELAY: i32 = 20;
 mod cloud_tick;
 pub(in crate::game) use cloud_particle::{block_state_text, item_particle_stack, particle_options};
 pub(in crate::game) use cloud_tick::CloudDoses;
+#[cfg(feature = "upstream-parallel-mobs")]
 pub(in crate::game) use cloud_tick::EntityTags;
 /// An entity a cloud has affected (`AreaEffectCloud.victims`).
 #[derive(Clone, Copy, PartialEq)]

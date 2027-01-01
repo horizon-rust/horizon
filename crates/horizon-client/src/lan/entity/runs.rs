@@ -233,7 +233,13 @@ impl Entities {
         let mut made: Vec<Made> = recycle(std::mem::take(&mut self.made_scratch));
         needs.clear();
         needs.extend(active.iter().map(|&index| {
-            let flag = flags.iter().fold(0, |all, viewer| all | viewer.get(index));
+            let mut flag = 0;
+            for viewer in flags.iter() {
+                flag |= viewer.get(index);
+                if flag == SEES | TRACKS {
+                    break;
+                }
+            }
             (flag & TRACKS != 0, flag & SEES != 0)
         }));
         made.extend(

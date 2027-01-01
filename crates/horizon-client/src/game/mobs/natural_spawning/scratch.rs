@@ -12,8 +12,6 @@
 #[derive(Default)]
 pub(super) struct SpawnScratch {
     pub(super) candidates: Vec<(i32, i32)>,
-    /// Nearby-player indices cached while immutable spawn inputs are prepared on helpers.
-    local_players: Vec<Vec<usize>>,
     /// `DistanceManager.naturalSpawnChunkCounter`: the chunks within 8 of a
     /// player's chunk, in the order `getSpawnCandidateChunks` hands them out.
     tracker: SpawnChunkTracker,
@@ -342,58 +340,6 @@ fn skip_spectators(players: &mut Vec<LevelPlayer>, spectators_generate_chunks: b
         players.retain(|p| !p.spectator);
     }
 }
-
-struct Candidate<'w, 's> {
-    key: (i32, i32),
-    column: Option<&'w Chunk>,
-    players: &'s mut Vec<usize>,
-}
-
-/// Prepare immutable checks without changing random draws, live cap checks, or entity additions.
-fn prepare_candidates<'w, 's>(
-    level: &GameLevel<'w, '_>,
-    state: &SpawnState,
-    candidates: &[(i32, i32)],
-    lists: &'s mut Vec<Vec<usize>>,
-) -> Vec<Candidate<'w, 's>> {
-    let lanes = horizon_client::parallel::lanes();
-    if candidates.len() < 128 || lanes < 2 {
-        return Vec::new();
-    }
-    if lists.len() < candidates.len() {
-        lists.resize_with(candidates.len(), Vec::new);
-    }
-    let mut rows: Vec<_> = candidates
-        .iter()
-        .zip(lists)
-        .map(|(&key, players)| Candidate {
-            key,
-            column: None,
-            players,
-        })
-        .collect();
-    let (chunks, border) = (&level.w.world.chunks, level.host.border);
-    let part = rows.len().div_ceil(lanes * 4).max(32);
-    horizon_client::parallel::par_chunks_mut_on(&mut rows, part, lanes, |part| {
-        for row in part {
-            let (cx, cz) = row.key;
-            row.column = chunks.get_chunk(cx, cz).filter(|_| {
-                let (x, z) = (cx << 4, cz << 4);
-                border.is_within_bounds(f64::from(x), f64::from(z), 0.0)
-                    && border.is_within_bounds(
-                        f64::from(x.wrapping_add(15)),
-                        f64::from(z.wrapping_add(15)),
-                        0.0,
-                    )
-            });
-            if row.column.is_some() {
-                state.collect_local_players(row.key, row.players);
-            }
-        }
-    });
-    rows
-}
-
 /// How many chunks ahead of the spawning pass each part of a chunk starts loading. The chunks come
 /// shuffled, so without this nearly every attempt's first block read waits for memory at each step.
 const PREFETCH_AHEAD: [(usize, BlockPrefetch); 4] = [

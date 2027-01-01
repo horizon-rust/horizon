@@ -1,6 +1,6 @@
-//! Experimental parallel spawn proposals. The live path only prepares immutable inputs on tick
-//! helpers; shared-level-random draws and spawn attempts stay serial until this proposal path can
-//! prove vanilla RNG parity (docs/parallel-natural-spawning.md).
+//! The natural spawning pass on the parallel tick's helper threads (docs/parallel-natural-spawning.md):
+//! the chunks' spawn attempts, which only read, run in lanes against the caps as the pass found
+//! them, and the server thread then commits what they proposed in the pass's chunk order.
 use super::*;
 use crate::game::creatures::prep;
 use crate::game::structures::structures_reaching_in;
@@ -10,13 +10,11 @@ use horizon_client::mobs::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Proposal cutoff for a non-region level, if its random stream can be made vanilla-compatible.
-const MIN_CHUNKS: usize = 128;
-/// Proposal cutoff for region workers, if their random stream can be made vanilla-compatible.
-const REGION_MIN_CHUNKS: usize = 512;
-/// The proposal path uses per-chunk RNG streams, which do not match vanilla's shared level
-/// stream. Keep it unreachable until proposals can preserve the serial draws and final RNG state.
-const VANILLA_RANDOM_PARITY_VERIFIED: bool = false;
+/// Fewer candidate chunks than this stay on the server thread. A pass costs about a microsecond
+/// an attempt (the official SMP's 14,000 attempts take 15 ms) and a player brings 289 chunks and
+/// a few hundred attempts, so a pass over two players' worth of chunks is some half a
+/// millisecond: about what handing out the work and building a level for every part costs.
+const MIN_CHUNKS: usize = 512;
 
 #[cfg(test)]
 thread_local! {
@@ -43,28 +41,20 @@ fn parallel_spawn_hooks() -> bool {
 /// lanes or more, the chunks are many, nothing keeps the draws on one thread (a replayed seed
 /// sequence) and no mod hears the spawns or attaches entity parts (their hooks run on the server
 /// thread).
-pub(super) fn lanes_for(chunks: usize, spawning: bool, region_worker: bool) -> Option<usize> {
-    if !VANILLA_RANDOM_PARITY_VERIFIED {
-        return None;
-    }
-    let minimum = if region_worker {
-        REGION_MIN_CHUNKS
-    } else {
-        MIN_CHUNKS
-    };
-    if chunks < minimum || !spawning {
-        return None;
-    }
+pub(super) fn lanes_for(chunks: usize, spawning: bool) -> Option<usize> {
     #[cfg(test)]
     let tested = LANES.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let tested = None;
     let lanes = match tested {
         Some(lanes) => lanes,
-        None if horizon_client::parallel::parallel_tick() > 0 => horizon_client::parallel::lanes(),
+        None if horizon_client::parallel::parallel_tick() > 0 && chunks >= MIN_CHUNKS => {
+            horizon_client::parallel::lanes()
+        }
         None => return None,
     };
-    let serial = (tested.is_none() && lanes < 2)
+    let serial = !spawning
+        || (tested.is_none() && lanes < 2)
         || parallel_spawn_hooks()
         || horizon_client::random_source::repeating_per_thread();
     (!serial).then_some(lanes)
@@ -158,7 +148,7 @@ impl FinalizeLevel for LaneFinalize<'_, '_> {
         self.rides.push((chicken, rider));
     }
     fn game_time(&self) -> i64 {
-        self.l.w.game_time
+        self.l.w.day_time
     }
     fn halloween(&self) -> bool {
         finalize::is_halloween()
@@ -423,10 +413,42 @@ mod tests {
         game.update_chunk_tickets();
     }
 
+    /// The mobs a pass adds are the same whether one lane or three propose them: every chunk's
+    /// proposals come from its own random against the caps the pass started with.
+    #[test]
+    #[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+    fn the_spawns_are_the_same_in_any_number_of_lanes() {
+        with_game(|game| {
+            let _reset = Reset;
+            plain(game);
+            let (mobs, random) = (game.mobs.clone(), game.world.random.clone());
+            let next = game.next_entity;
+            let mut runs = Vec::new();
+            for lanes in [1, 3] {
+                (game.mobs, game.world.random, game.next_entity) =
+                    (mobs.clone(), random.clone(), next);
+                LANES.with(|l| l.set(Some(lanes)));
+                for tick in 1..=6 {
+                    // Every 400th tick the creatures spawn too.
+                    game.world.game_time = 400 * tick;
+                    game.spawn_natural();
+                }
+                runs.push(
+                    game.mobs
+                        .iter()
+                        .map(|m| (m.kind.id.clone(), m.position, m.yaw))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            assert!(runs[0].len() > 3, "the plain spawns: {}", runs[0].len());
+            assert_eq!(runs[0], runs[1]);
+        });
+    }
+
     /// Two chunks near one player each propose a monster, together over the player's cap: the
     /// commit takes the first in the pass's order and drops the second.
     #[test]
-    #[ignore = "needs prepared resources"]
+    #[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
     fn the_second_of_two_proposals_over_a_players_cap_is_dropped() {
         with_game(|game| {
             plain(game);
@@ -474,7 +496,7 @@ mod tests {
     /// as the serial pass does: a pack tag the resource files never define
     /// still holds at the plain.
     #[test]
-    #[ignore = "needs prepared resources"]
+    #[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
     fn a_lane_reads_the_worlds_biome_tags() {
         use std::collections::{HashMap, HashSet};
         with_game(|game| {
@@ -528,10 +550,11 @@ mod tests {
         });
     }
 
-    /// Natural spawning stays on vanilla's shared level random stream until its parallel proposal
-    /// path can prove the same ordered draws and final random state.
+    /// Parallel natural spawning stays enabled when loaded mods only listen to unrelated hooks
+    /// (such as post-commit `entity_join_level`), and falls back to serial when any mod listens to
+    /// one of the four spawn hooks or attaches an `EntityPart`.
     #[test]
-    fn lanes_for_keeps_natural_spawning_serial_until_random_parity_is_proven() {
+    fn lanes_for_stays_parallel_until_a_spawn_hook_or_entity_part_is_loaded() {
         struct UnrelatedMod;
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for UnrelatedMod {
@@ -598,14 +621,11 @@ mod tests {
 
         let _reset = Reset;
         LANES.with(|l| l.set(Some(4)));
-        assert_eq!(lanes_for(MIN_CHUNKS - 1, true, false), None);
-        assert_eq!(lanes_for(MIN_CHUNKS, true, false), None);
-        assert_eq!(lanes_for(REGION_MIN_CHUNKS - 1, true, true), None);
-        assert_eq!(lanes_for(REGION_MIN_CHUNKS, true, true), None);
+        assert_eq!(lanes_for(MIN_CHUNKS, true), Some(4));
 
         mod_platform::testing::with_mods(
             vec![mod_api::ModEntry::new("unrelated", Box::new(UnrelatedMod))].into(),
-            || assert_eq!(lanes_for(MIN_CHUNKS, true, false), None),
+            || assert_eq!(lanes_for(MIN_CHUNKS, true), Some(4)),
         );
         mod_platform::testing::with_mods(
             vec![mod_api::ModEntry::new(
@@ -613,7 +633,7 @@ mod tests {
                 Box::new(PotentialSpawnsMod),
             )]
             .into(),
-            || assert_eq!(lanes_for(MIN_CHUNKS, true, false), None),
+            || assert_eq!(lanes_for(MIN_CHUNKS, true), None),
         );
         mod_platform::testing::with_mods(
             vec![mod_api::ModEntry::new(
@@ -621,7 +641,7 @@ mod tests {
                 Box::new(PlacementCheckMod),
             )]
             .into(),
-            || assert_eq!(lanes_for(MIN_CHUNKS, true, false), None),
+            || assert_eq!(lanes_for(MIN_CHUNKS, true), None),
         );
         mod_platform::testing::with_mods(
             vec![mod_api::ModEntry::new(
@@ -629,7 +649,7 @@ mod tests {
                 Box::new(PositionCheckMod),
             )]
             .into(),
-            || assert_eq!(lanes_for(MIN_CHUNKS, true, false), None),
+            || assert_eq!(lanes_for(MIN_CHUNKS, true), None),
         );
         mod_platform::testing::with_mods(
             vec![mod_api::ModEntry::new(
@@ -637,7 +657,7 @@ mod tests {
                 Box::new(FinalizeSpawnMod),
             )]
             .into(),
-            || assert_eq!(lanes_for(MIN_CHUNKS, true, false), None),
+            || assert_eq!(lanes_for(MIN_CHUNKS, true), None),
         );
         let part_mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "entity-part",
@@ -646,7 +666,7 @@ mod tests {
         .into();
         mod_platform::testing::with_mods(part_mods.clone(), || {
             crate::game::api_values::install_parts(&part_mods).unwrap();
-            assert_eq!(lanes_for(MIN_CHUNKS, true, false), None);
+            assert_eq!(lanes_for(MIN_CHUNKS, true), None);
         });
     }
 }

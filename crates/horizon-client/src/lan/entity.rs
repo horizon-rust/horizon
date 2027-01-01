@@ -24,48 +24,37 @@ use horizon_protocol::{
 };
 use std::sync::Arc;
 
-/// One viewer's entity flags, stamped lazily so a sparse scan does not zero every entity row.
+/// The low two bits hold SEES and TRACKS. The remaining bits stamp the sweep.
+/// Reuse storage across ticks and only write rows the viewer actually visits.
 #[derive(Default)]
 struct EpochFlags {
-    epoch: u32,
-    entries: crate::fast_hash::FxHashMap<usize, (u32, u8)>,
-    used: usize,
+    epoch: u8,
+    entries: Vec<u8>,
 }
 
 impl EpochFlags {
     fn begin(&mut self) {
-        if self.epoch == u32::MAX || self.entries.len() > self.used.saturating_mul(2) + 64 {
-            self.entries.clear();
-            self.epoch = 1;
-        } else {
-            self.epoch += 1;
+        self.epoch = self.epoch.wrapping_add(4);
+        if self.epoch == 0 {
+            self.entries.fill(0);
+            self.epoch = 4;
         }
-        self.used = 0;
     }
 
     fn get(&self, index: usize) -> u8 {
-        self.entries
-            .get(&index)
-            .filter(|(epoch, _)| *epoch == self.epoch)
-            .map_or(0, |(_, flags)| *flags)
+        let entry = self.entries.get(index).copied().unwrap_or(0);
+        if entry & !(SEES | TRACKS) == self.epoch {
+            entry & (SEES | TRACKS)
+        } else {
+            0
+        }
     }
 
     fn set(&mut self, index: usize, flags: u8) {
-        use std::collections::hash_map::Entry;
-        match self.entries.entry(index) {
-            Entry::Occupied(mut entry) => {
-                let (epoch, old) = entry.get_mut();
-                if *epoch != self.epoch {
-                    self.used += 1;
-                    *epoch = self.epoch;
-                }
-                *old = flags;
-            }
-            Entry::Vacant(entry) => {
-                self.used += 1;
-                entry.insert((self.epoch, flags));
-            }
+        if index >= self.entries.len() {
+            self.entries.resize(index + 1, 0);
         }
+        self.entries[index] = self.epoch | flags;
     }
 }
 
@@ -892,7 +881,9 @@ impl Entities {
             for (index, (viewer, chunks)) in viewers.iter().zip(&viewer_chunks).enumerate() {
                 use_viewer_area[index] = full_sweep[index]
                     && viewer.sources.is_none()
-                    && chunks.len() < self.chunks.len() / 12;
+                    // Candidates are already ordered. The fallback's lookup and sort
+                    // cost does not apply to this list.
+                    && chunks.len() < self.chunks.len() / 2;
             }
         }
         self.pairs.clear();
@@ -1281,6 +1272,10 @@ mod tests {
         assert_eq!(flags.get(12), 0);
         flags.set(3, SEES);
         assert_eq!(flags.get(3), SEES);
+        for _ in 0..62 {
+            flags.begin();
+        }
+        assert_eq!(flags.get(3), 0);
         assert_eq!(flags.get(12), 0);
     }
 

@@ -1154,10 +1154,16 @@ it among threads` when it starts sharing, `Horizon: the tick takes 8.2 ms, back 
 A server whose ticks stay light never shares them, and the status says `watching`. The thresholds Auto watches
 and when it tries again: [graphics.md](graphics.md).
 
-Natural spawning stays serial to preserve the shared vanilla level random stream; its parallel proposal path is
-disabled until it can prove matching draws and later random state. Independent [mob groups](mob-islands.md) can
-tick on the helper pool from 64 mobs in a normal level; region workers use a 512-mob cutoff to avoid planning
-overhead on small regions. Mob ticks keep level random draws in mob list order.
+Natural mob spawning is one of those phases: the spawn attempts of the chunks around your players run on the helper
+threads, and the server thread then takes what they found, in order, if the mob caps still allow it. It has vanilla's odds
+and caps but not the random draws of one vanilla level, so a world does not spawn the same mobs with the setting on as off.
+It stays on one thread while a native mod listens to spawns, with fewer than 512 chunks to try (about two players' worth) and
+on a machine with one core ([how it works](parallel-natural-spawning.md)).
+
+One thing differs from the serial tick while it is on: the rolls a mob makes on the level's random (a fish
+leaving its school, a parrot imitating, a brain's durations) come from a random of the mob's own, so that mobs
+on different threads do not wait for each other. The odds are vanilla's; the values are not the ones the level's
+random would have given ([mob-islands.md](mob-islands.md#every-turn-draws-its-own-random)).
 
 ### Region ticking: `[regions]`
 

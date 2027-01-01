@@ -664,8 +664,7 @@ fails when:
 
 - `loops.json` removes, reorders or changes an entry, changes another top-level field, or adds an entry without `--allow-added`;
 - `internals.json` loses an entry `tools/mod_api_removed_internals.txt` does not list, or that file lists an entry the
-  tree still has. Becoming `shape_only`, or losing a `cfg` variant without retaining its signature unconditionally,
-  counts as a removal. Methods
+  tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal. Methods
   split into a file of their own below a lower crate's type stay listed under it when
   `crates/horizon-mod-api-gen/internals.txt` names the type there (`horizon_client_render::gfx::part::Renderer`), if
   their signatures take every name from `use super::*`; the failure suggests that line where it may help, instead of a

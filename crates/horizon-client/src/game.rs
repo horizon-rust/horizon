@@ -2773,7 +2773,7 @@ use game_render_frame::{ReloadOverlayFrame, configure_frame_timing};
 use game_sleep::{MAX_SLEEP_TIMER, tick_sleep_timer};
 use game_window_input::{HOTBAR_DIGITS, NUMERIC_KEYS};
 use game_world_lifecycle::autosave_interval;
-#[cfg(any(test, feature = "mob-tick-bench"))]
+#[cfg(test)]
 use game_world_lifecycle::reset_world_progress;
 
 pub(crate) use closest_space::closest_space_nudge;

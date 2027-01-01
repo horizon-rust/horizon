@@ -1224,23 +1224,6 @@ impl SpawnState {
         );
         !p.spectator && dx * dx + dz * dz < 16384.0
     }
-    /// Only membership is independent of earlier attempts. A helper may collect these indices
-    /// before the first draw; the server still checks their current caps in chunk order.
-    pub fn collect_local_players(&self, (cx, cz): (i32, i32), out: &mut Vec<usize>) {
-        if self.players.len() <= FEW_PLAYERS {
-            out.clear();
-            out.extend((0..self.players.len()).filter(|&i| self.close_for_spawning(i, cx, cz)));
-        } else {
-            self.cells.within_8(cx, cz, out);
-            out.retain(|&i| self.close_for_spawning(i, cx, cz));
-        }
-    }
-    fn below_cap(&self, category: Category, players: &[usize]) -> bool {
-        let max = category.max(&self.limits);
-        players
-            .iter()
-            .any(|&p| i64::from(self.player_counts[p][category.index()]) < max)
-    }
     fn add_local(&mut self, cx: i32, cz: i32, category: Category) {
         if self.players.len() <= FEW_PLAYERS {
             for i in 0..self.players.len() {
@@ -1274,7 +1257,9 @@ impl SpawnState {
             });
         }
         let near = self.players_near(cx, cz);
-        self.below_cap(category, &self.near_list[near])
+        self.near_list[near]
+            .iter()
+            .any(|&p| i64::from(self.player_counts[p][category.index()]) < max)
     }
     /// `getFilteredSpawningCategories`.
     pub fn filtered_categories(
@@ -1410,25 +1395,8 @@ pub fn spawn_for_chunk<L: NaturalLevel, R: RandomSource>(
     spawn: &mut dyn FnMut(&L, &SpawnRequest, &mut R) -> Option<Spawned>,
     trace: &mut dyn FnMut(Event<'_>),
 ) {
-    spawn_for_chunk_with_players(l, random, state, categories, (chunk, None), spawn, trace);
-}
-
-/// A helper may supply the chunk's close players. Their current caps are still read for every
-/// category, including when a preceding pack changed a neighbouring player's count.
-pub fn spawn_for_chunk_with_players<L: NaturalLevel, R: RandomSource>(
-    l: &L,
-    random: &mut R,
-    state: &mut SpawnState,
-    categories: &[Category],
-    (chunk, players): ((i32, i32), Option<&[usize]>),
-    spawn: &mut dyn FnMut(&L, &SpawnRequest, &mut R) -> Option<Spawned>,
-    trace: &mut dyn FnMut(Event<'_>),
-) {
     for &category in categories {
-        let local = match players {
-            Some(near) => state.below_cap(category, near),
-            None => state.can_spawn_local(category, chunk.0, chunk.1),
-        };
+        let local = state.can_spawn_local(category, chunk.0, chunk.1);
         trace(Event::Local(category, local));
         if local {
             spawn_category_for_chunk(l, random, state, category, chunk, spawn, trace);
@@ -2252,20 +2220,6 @@ mod tests {
         for (n, cx) in (-12..=12).enumerate() {
             for cz in (-12..=12).step_by(3) {
                 let category = Category::SPAWNING[n % Category::SPAWNING.len()];
-                let mut few_near = Vec::new();
-                few.collect_local_players((cx, cz), &mut few_near);
-                assert_eq!(
-                    few.can_spawn_local(category, cx, cz),
-                    few.below_cap(category, &few_near),
-                    "prepared few-player cap at ({cx}, {cz})"
-                );
-                let mut wide_near = Vec::new();
-                wide.collect_local_players((cx, cz), &mut wide_near);
-                assert_eq!(
-                    wide.can_spawn_local(category, cx, cz),
-                    wide.below_cap(category, &wide_near),
-                    "prepared many-player cap at ({cx}, {cz})"
-                );
                 assert_eq!(
                     few.can_spawn_local(category, cx, cz),
                     wide.can_spawn_local(category, cx, cz),
@@ -2277,24 +2231,6 @@ mod tests {
         }
         assert_eq!(few.player_counts[..3], wide.player_counts[..3]);
         assert!(few.player_counts.iter().flatten().any(|&c| c > 0));
-    }
-
-    #[test]
-    fn prepared_local_players_read_live_caps_after_preparation() {
-        let mut state = one_player(
-            289,
-            SpawnLimits {
-                monster: 1,
-                ..SpawnLimits::VANILLA
-            },
-        );
-        let mut players = Vec::new();
-        state.collect_local_players((0, 0), &mut players);
-        assert_eq!(players, [0]);
-        assert!(state.below_cap(Category::Monster, &players));
-        state.add_local(0, 0, Category::Monster);
-        assert!(!state.below_cap(Category::Monster, &players));
-        assert!(state.below_cap(Category::Creature, &players));
     }
 
     /// The grid finds the players whose chunk is within 8 of a chunk on both

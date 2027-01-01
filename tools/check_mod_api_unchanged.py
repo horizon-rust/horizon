@@ -7,8 +7,7 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
 - a difference in loops.json;
 - a removed internals.json entry (one becoming `shape_only` too), unless a line of tools/mod_api_removed_internals.txt
   lists it (`path  #issue`, or `path  kind=<kind>  cfg=<cfg>  #issue` for some of a path's entries), and a line that
-  lists an entry the head still has; a conditional entry preserved with the same signature unconditionally is not
-  removed; with --allow-added, added and changed entries are listed and pass
+  lists an entry the head still has; with --allow-added, added and changed entries are listed and pass
   (`cargo horizon-mod update` reports signature-hash changes for declared internals);
 - a path a native mod could declare without a kind that gains a second kind (E_INTERNAL_AMBIGUOUS), always;
 - any other difference in the generated files, except an added hook's own catalog, note sections and dispatch,
@@ -1126,30 +1125,12 @@ def internals_diff(base_text, head_text):
     """(added, removed, changed) between two internals.json texts, each a sorted list of (path, kind, cfg). `path` is
     not unique (a field and a method share one, and `cfg` alternatives repeat both), so entries are keyed as the
     generator writes them apart, with an absent `cfg` as "". A key the head has fewer entries of, or fewer that are not
-    `shape_only` (a native mod cannot resolve a shape-only type), counts as removed. A conditional entry is also
-    preserved when the head has the same entry unconditionally: every old signature still resolves under its former
-    configuration, and the API is only available in more configurations."""
+    `shape_only` (a native mod cannot resolve a shape-only type), counts as removed."""
     def groups(text):
         out = {}
         for entry in internal_entries(text):
             out.setdefault((entry["path"], entry["kind"], entry.get("cfg") or ""), []).append(entry)
         return {key: sorted(json.dumps(entry, sort_keys=True) for entry in entries) for key, entries in out.items()}
-
-    def preserved_unconditionally(entries, unconditional):
-        """Whether each old entry is still declared by the unconditional entry with an equal signature."""
-        remaining = [json.loads(entry) for entry in unconditional]
-        for old in (json.loads(entry) for entry in entries):
-            for index, new in enumerate(remaining):
-                old_shape_only = old.get("shape_only", False)
-                new_shape_only = new.get("shape_only", False)
-                old_api = {key: value for key, value in old.items() if key not in {"cfg", "shape_only"}}
-                new_api = {key: value for key, value in new.items() if key not in {"cfg", "shape_only"}}
-                if old_api == new_api and (old_shape_only or not new_shape_only):
-                    remaining.pop(index)
-                    break
-            else:
-                return False
-        return True
 
     def resolvable(entries):
         return sum(not json.loads(entry).get("shape_only") for entry in entries)
@@ -1157,8 +1138,6 @@ def internals_diff(base_text, head_text):
     base, head = groups(base_text), groups(head_text)
     removed = sorted(key for key in base if len(head.get(key, ())) < len(base[key])
                      or resolvable(head.get(key, ())) < resolvable(base[key]))
-    removed = [key for key in removed if not key[2] or not preserved_unconditionally(
-        base[key], head.get((key[0], key[1], ""), ()))]
     added = sorted(set(head) - set(base))
     changed = sorted(key for key in set(base) & set(head) if key not in removed and base[key] != head[key])
     return added, removed, changed

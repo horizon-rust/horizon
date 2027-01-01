@@ -43,7 +43,6 @@ struct SectionContacts {
     edits: u32,
     table: u64,
     bits: u16,
-    fluid: bool,
 }
 
 thread_local! {
@@ -58,85 +57,37 @@ thread_local! {
 /// written: a section's palette is read once, not once per entity a tick.
 fn section_contacts(
     blocks: &horizon_core::paletted::PalettedContainer,
-    facts: &crate::blocks::BlockFacts,
-) -> SectionContacts {
-    section_summary(blocks, facts.contact_table(), |state| {
-        facts.get(state).fluid != crate::blocks::Fluid::None
-    })
-}
-
-fn section_summary(
-    blocks: &horizon_core::paletted::PalettedContainer,
     contact: &horizon_items::blocks::contact::Table,
-    wet: impl Fn(BlockStateId) -> bool,
-) -> SectionContacts {
+) -> u16 {
+    let table = &contact.bits;
     if blocks.is_global() {
-        return SectionContacts {
-            bits: u16::MAX,
-            fluid: true,
-            ..Default::default()
-        };
+        return u16::MAX;
     }
-    let (uid, edits) = blocks.stamp();
     let read = || {
         let mut bits = 0;
-        let mut fluid = false;
         blocks.maybe_has(|v| {
-            bits |= contact.bits.get(v as usize).copied().unwrap_or(0);
-            fluid |= wet(BlockStateId(v));
+            bits |= table.get(v as usize).copied().unwrap_or(0);
             false
         });
-        SectionContacts {
-            uid,
-            edits,
-            table: contact.id,
-            bits,
-            fluid,
-        }
+        bits
     };
+    let (uid, edits) = blocks.stamp();
+    let key = contact.id;
     SECTION_CONTACTS.with(|cache| {
         let Ok(mut cache) = cache.try_borrow_mut() else {
             return read();
         };
         let slot = &mut cache[uid as usize % 1024];
-        if slot.uid != uid || slot.edits != edits || slot.table != contact.id {
-            *slot = read();
+        if slot.uid != uid || slot.edits != edits || slot.table != key {
+            *slot = SectionContacts {
+                uid,
+                edits,
+                table: key,
+                bits: read(),
+            };
         }
-        *slot
+        slot.bits
     })
-}
-
-/// The same palette pass summarizes both contact hazards and fluids. In particular,
-/// waterlogged states have fluid even when their block name has no contact bit.
-pub fn may_hold_fluid(
-    world: &crate::world::World,
-    facts: &crate::blocks::BlockFacts,
-    lo: [i32; 3],
-    hi: [i32; 3],
-) -> bool {
-    let layout = world.layout();
-    let (bottom, top) = (layout.min_y(), layout.max_y() - 1);
-    let fluid = |state| facts.get(state).fluid != crate::blocks::Fluid::None;
-    // Cells outside the world's block layers read as state zero.
-    if (lo[1] < bottom || hi[1] > top) && fluid(BlockStateId(0)) {
-        return true;
-    }
-    let Some((bottom_y, top_y)) = column_span(lo[1], hi[1], bottom, top) else {
-        return false;
-    };
-    let flag = |wet| if wet { u16::MAX } else { 0 };
-    world.palette_bits(
-        [lo[0], bottom_y, lo[2]],
-        [hi[0], top_y, hi[2]],
-        |blocks| flag(section_contacts(blocks, facts).fluid),
-        |state| flag(fluid(state)),
-    ) != 0
-}
-
-/// The part of an inclusive scan's height inside this world's block layers.
-fn column_span(lo: i32, hi: i32, bottom: i32, top: i32) -> Option<(i32, i32)> {
-    let (lo, hi) = (lo.max(bottom), hi.min(top));
-    (lo <= hi).then_some((lo, hi))
 }
 
 /// The [`horizon_items::blocks::contact`] bits the cells `lo..=hi` (block
@@ -155,7 +106,7 @@ pub fn contacts_near(
     }
     let table = facts.contact_table();
     let state = |state: BlockStateId| table.bits.get(state.0 as usize).copied().unwrap_or(0);
-    world.palette_bits(lo, hi, |blocks| section_contacts(blocks, facts).bits, state)
+    world.palette_bits(lo, hi, |blocks| section_contacts(blocks, table), state)
 }
 
 /// [`contacts_near`] for the cells of `bounds` itself (`floor(min)..=floor(max)`),

@@ -577,13 +577,16 @@ impl<'a> Game<'a> {
         let mut thunder_hit: Option<(i32, i32)> = None;
         let mut state: Option<SpawnState> = None;
         let mut categories = Vec::new();
+        #[cfg(feature = "upstream-parallel-mobs")]
         let mut lanes: Option<usize> = None;
+        #[cfg(feature = "upstream-parallel-mobs")]
         let mut parallel_pending_thunder = false;
+        #[cfg(not(feature = "upstream-parallel-mobs"))]
+        let lanes: Option<usize> = None;
         let mut last_state = (spawnable, [0i32; 8]);
         let (created, rides) = loop {
             let (created, rides) = {
                 let level = self.natural_level();
-                let mut prepared = Vec::new();
                 let state = match state.as_mut() {
                     Some(s) => s,
                     None => {
@@ -621,29 +624,22 @@ impl<'a> Game<'a> {
                         laps.lap("sn_categories");
 
                         spawn_selection::attempt_counters(false);
-                        // Keep proposal attempts gated until their level-random stream matches
-                        // vanilla. Immutable inputs can still be prepared on tick helpers.
+                        // The chunks' attempts in lanes, committed in the pass's order, where the parallel tick
+                        // is on and nothing keeps the draws on this thread (`parallel::lanes_for`).
+                        #[cfg(feature = "upstream-parallel-mobs")]
                         {
                             lanes = parallel::lanes_for(
                                 scratch.candidates.len(),
                                 !categories.is_empty(),
-                                self.regions.worker,
                             );
                             if lanes.is_some() && thundering {
                                 parallel_pending_thunder = true;
                             }
                         }
-                        if lanes.is_none() && !categories.is_empty() {
-                            prepared = prepare_candidates(
-                                &level,
-                                &s,
-                                &scratch.candidates,
-                                &mut scratch.local_players,
-                            );
-                        }
                         state.insert(s)
                     }
                 };
+                #[cfg(feature = "upstream-parallel-mobs")]
                 if let Some(lane_count) = lanes
                     && !parallel_pending_thunder
                 {
@@ -658,7 +654,6 @@ impl<'a> Game<'a> {
                     parallel::commit(&level, state, proposed, &mut pending);
                 }
                 if lanes.is_none() {
-                    let mut rows = prepared.iter();
                     let levels = thundering.then(|| self.tickets.levels());
                     // `ServerChunkCache.tickSpawningChunk`: for each shuffled chunk,
                     // roll thunder first (only random-ticking chunks), then run that
@@ -672,39 +667,27 @@ impl<'a> Game<'a> {
                         &mut random,
                         |cx, cz| levels.as_ref().is_some_and(|l| l.random_ticking(cx, cz)),
                         |chunk, rng| {
-                            if categories.is_empty() {
-                                return;
+                            if !categories.is_empty() && level.can_spawn_in_chunk(chunk.0, chunk.1)
+                            {
+                                let mut spawn =
+                                    |l: &GameLevel, r: &SpawnRequest, rng: &mut LevelRandom| {
+                                        let spawned = l.finalize_spawned(r, &mut pending, rng);
+                                        if let Some(s) = &spawned {
+                                            l.pending.borrow_mut().push(s.bounds);
+                                        }
+                                        spawned
+                                    };
+                                horizon_threads::work::set_chunk(chunk.0, chunk.1);
+                                spawn_selection::spawn_for_chunk(
+                                    &level,
+                                    rng,
+                                    state,
+                                    &categories,
+                                    chunk,
+                                    &mut spawn,
+                                    &mut |_| {},
+                                );
                             }
-                            let players = match rows.next() {
-                                Some(row) => {
-                                    debug_assert_eq!(row.key, chunk);
-                                    if row.column.is_none() {
-                                        return;
-                                    }
-                                    level.last_chunk.set(Some((chunk, row.column)));
-                                    Some(row.players.as_slice())
-                                }
-                                None if !level.can_spawn_in_chunk(chunk.0, chunk.1) => return,
-                                None => None,
-                            };
-                            let mut spawn =
-                                |l: &GameLevel, r: &SpawnRequest, rng: &mut LevelRandom| {
-                                    let spawned = l.finalize_spawned(r, &mut pending, rng);
-                                    if let Some(s) = &spawned {
-                                        l.pending.borrow_mut().push(s.bounds);
-                                    }
-                                    spawned
-                                };
-                            horizon_threads::work::set_chunk(chunk.0, chunk.1);
-                            spawn_selection::spawn_for_chunk_with_players(
-                                &level,
-                                rng,
-                                state,
-                                &categories,
-                                (chunk, players),
-                                &mut spawn,
-                                &mut |_| {},
-                            );
                         },
                         |rest| {
                             if !categories.is_empty() {
@@ -717,6 +700,7 @@ impl<'a> Game<'a> {
                 let rides = std::mem::take(&mut *level.rides.borrow_mut());
                 (created, rides)
             };
+            #[cfg(feature = "upstream-parallel-mobs")]
             if parallel_pending_thunder {
                 parallel_pending_thunder = false;
                 self.world.random = random;

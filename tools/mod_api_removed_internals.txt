@@ -3651,14 +3651,3 @@ horizon_client_lib::lan::hub::Hub::pending_logouts  kind=field  #32537
 horizon_client_render::mesher::DISTANT_MERGING  #32531
 horizon_client_render::mesher::merges_faces  #32531
 horizon_client_render::mesher::set_distant_merging  #32531
-# The parallel mob worker internals and signatures changed as the feature-only implementation became always compiled.
-horizon_client::game::creatures::mob_group::Group  kind=struct  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::mob_group::Group<M>::bind_guest  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::mob_group::Group<M>::tick  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::mob_group::Group<M>::turn  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::mob_group::Shared  kind=struct  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::mob_islands::Islands<'_>::plan  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::mob_islands::Islands<'_>::run  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::mob_islands::Islands<'_>::run_threads  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::creatures::prep::Game<'_>::prepare_mobs  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
-horizon_client::game::natural_spawning::parallel::lanes_for  kind=fn  cfg=feature = "upstream-parallel-mobs"  #25996

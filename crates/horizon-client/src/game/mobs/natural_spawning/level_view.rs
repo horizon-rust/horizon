@@ -175,7 +175,8 @@ pub(super) struct SpawnHost<'g> {
 pub(super) type GameLevel<'g, 'a> = Level<'g, &'g Game<'a>>;
 /// A list a level builds the first time it is read (and never if it is not).
 pub(super) type LazyList<'g, T> = std::cell::LazyCell<Vec<T>, Box<dyn FnOnce() -> Vec<T> + 'g>>;
-/// A [`LazyList`] that is already built, used for prepared spawn inputs.
+/// A [`LazyList`] that is already built. Only the parallel lanes (`upstream-parallel-mobs`) build one.
+#[cfg(feature = "upstream-parallel-mobs")]
 pub(super) fn ready_list<'g, T: 'g>(list: Vec<T>) -> LazyList<'g, T> {
     std::cell::LazyCell::new(Box::new(move || list))
 }

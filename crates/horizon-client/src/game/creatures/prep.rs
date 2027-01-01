@@ -1,19 +1,14 @@
 //! What the mob loop (`tick_creature_entities`) prepares for every mob before it runs, on the tick's
 //! helper threads while the parallel tick is on (`horizon_client::parallel`): each answer reads only
 //! that mob, the blocks and the players, so the helpers give what one thread gives.
-#[cfg(test)]
-use super::super::Game;
-use super::super::natural_spawning::NearestPlayers;
-#[cfg(test)]
-use horizon_client::mobs::Seen;
-use horizon_client::mobs::{Mob, MobWorld};
+use super::super::{Game, natural_spawning::NearestPlayers};
+use horizon_client::mobs::{Mob, MobWorld, Seen};
 use horizon_client::parallel::par_map;
 use horizon_core::geometry::Vec3;
 
 /// From this many mobs a preparation goes to the helper threads.
 const MIN_MOBS: usize = 256;
 
-#[cfg(test)]
 impl Game<'_> {
     /// `LivingEntity.isPushable` reads onClimbable live; a mob's cached one is only refreshed by its
     /// own push step, so one that has not ticked yet (the first tick after a load, a fresh spawn) or
@@ -105,11 +100,10 @@ pub(crate) fn hookless<'w>(base: &MobWorld<'w>) -> impl Fn() -> MobWorld<'w> + S
         player_selection: _,
         controlling_player_movement,
         nearest_player,
-        fake_despawn_distance_sqr,
         compact_tickets,
         others,
         live_mobs: _,
-        dragons,
+        dragon,
         armor_stands,
         leash_boats,
         others_grid,
@@ -179,11 +173,10 @@ pub(crate) fn hookless<'w>(base: &MobWorld<'w>) -> impl Fn() -> MobWorld<'w> + S
         player_selection: None,
         controlling_player_movement,
         nearest_player,
-        fake_despawn_distance_sqr,
         compact_tickets,
         others,
         live_mobs: None,
-        dragons: dragons.clone(),
+        dragon,
         armor_stands,
         leash_boats,
         others_grid,
@@ -244,7 +237,7 @@ mod tests {
     use horizon_core::geometry::Aabb;
 
     #[test]
-    #[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+    #[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
     fn preparation_refreshes_climbing_and_nearest_after_a_move() {
         let mut resources = None;
         let mut game = super::super::super::native_machines::tests::server_game(&mut resources);

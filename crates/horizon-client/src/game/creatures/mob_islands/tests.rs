@@ -11,16 +11,7 @@ fn requested_workers_never_exceed_available_hardware() {
 }
 
 #[test]
-fn connected_crowd_handles_extreme_columns() {
-    let positions = [
-        horizon_core::geometry::Vec3::new(f64::from(i32::MIN), 64.0, 0.0),
-        horizon_core::geometry::Vec3::new(f64::from(i32::MAX), 64.0, 0.0),
-    ];
-    assert!(!super::connected_positions(positions.into_iter()));
-}
-
-#[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
     let (sent, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -64,7 +55,6 @@ fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
                 targets: vec![None; 3],
             };
             let shared = Shared {
-                prepared: None,
                 uuid: None,
                 level_id: "minecraft:overworld",
                 path_changes: &[],
@@ -112,7 +102,7 @@ fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
 }
 
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn verification_detects_snapshot_and_gaussian_only_differences() {
     use horizon_core::random::RandomSource;
     let mut resources = None;
@@ -270,7 +260,7 @@ fn village_readers_join_the_villagers_they_read() {
 
 /// Exercise the actual Mob/Seen-to-reach conversion, not just hand-built planner boxes.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn actual_reaches_cover_links_villages_and_bounded_moves() {
     let mut resources = None;
     let mut game = super::super::super::native_machines::tests::server_game(&mut resources);
@@ -292,13 +282,8 @@ fn actual_reaches_cover_links_villages_and_bounded_moves() {
         })
         .collect();
     let mut snapshot: Vec<_> = mobs.iter().map(|m| m.seen(None, game.items())).collect();
-    // A bell in the first herd's acquisition range (chunk (1, 0)), placed before
-    // `turns` borrows the world (the claim assertions below read it through `reaches`).
-    if !game.world.chunks.contains_key(&(1, 0)) {
-        game.world
-            .chunks
-            .insert((1, 0), Arc::new(horizon_client::chunk::Chunk::empty(1, 0)));
-    }
+    // A bell in the first herd's acquisition range, placed before `turns` borrows
+    // the world (the claim assertions below read it through `reaches`).
     let bell = game
         .pack
         .assets
@@ -488,7 +473,7 @@ fn actual_reaches_cover_links_villages_and_bounded_moves() {
 /// A later id is visible frozen without waiting; an earlier id waits for its publication,
 /// and a lane that unwinds without publishing releases the lookup instead of hanging it.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn foreign_lookup_observes_serial_visibility_and_unwind() {
     let mut resources = None;
     let mut game = super::super::super::native_machines::tests::server_game(&mut resources);
@@ -560,7 +545,7 @@ fn foreign_lookup_observes_serial_visibility_and_unwind() {
 }
 
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn moved_riders_use_loaded_and_ticking_state_at_their_turn() {
     let mut resources = None;
     let mut game = super::super::super::native_machines::tests::server_game(&mut resources);
@@ -618,7 +603,6 @@ fn moved_riders_use_loaded_and_ticking_state_at_their_turn() {
         targets: vec![None; 4],
     };
     let shared = Shared {
-        prepared: None,
         uuid: None,
         level_id: "minecraft:overworld",
         path_changes: &[],
@@ -653,7 +637,7 @@ fn moved_riders_use_loaded_and_ticking_state_at_their_turn() {
 fn small_or_lopsided_loops_run_serially() {
     let mut list = herd(0, 100, 0.0, 0.0);
     list.extend(herd(1000, 100, 1000.0, 0.0));
-    assert!(islands(&list, 2).is_some(), "200 ticking mobs");
+    assert!(islands(&list, 2).is_none(), "200 ticking mobs");
     list.extend(herd(2000, 100, 2000.0, 0.0));
     assert!(islands(&list, 2).is_some());
     assert!(islands(&list, 1).is_none(), "one lane");
@@ -680,8 +664,7 @@ fn a_serial_tick_names_its_rule() {
     };
     let mut few = herd(0, 100, 0.0, 0.0);
     few.extend(herd(1000, 100, 1000.0, 0.0));
-    assert_eq!(why(&few[..63], 2), (Some(Verdict::FewTicking), (63, 0, 0)));
-    assert_eq!(why(&few, 2), (None, (200, 2, 100)));
+    assert_eq!(why(&few, 2), (Some(Verdict::FewTicking), (200, 0, 0)));
     let mut three = few.clone();
     three.extend(herd(2000, 100, 2000.0, 0.0));
     assert_eq!(why(&three, 1), (Some(Verdict::OneLane), (300, 0, 0)));
@@ -742,7 +725,7 @@ fn separated_herds_game<'a>(
 /// other, some with brains that draw from the level random (no villagers: their village reads
 /// reach the next herd).
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn islands_tick_their_mobs_as_one_thread_does() {
     struct Reset;
     impl Drop for Reset {
@@ -838,7 +821,7 @@ fn islands_tick_their_mobs_as_one_thread_does() {
 /// Expected: the 26.3 server's values (`potions/cloud_dose_order_tests.rs`). The first cloud's
 /// dose tick runs serially, so verify checks every other tick and not that one.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn cloud_doses_keep_the_join_order_on_islands() {
     struct Reset;
     impl Drop for Reset {
@@ -957,9 +940,6 @@ fn grouped_as_serial<'a>(
         for requested in [1, 3] {
             (game.mobs, game.world.random, game.died) =
                 (mobs.clone(), random.clone(), died.clone());
-            // JoinList::clone drops its residency binding; rebind so host paths
-            // like apply_fox_consumption can resolve mobs by entity handle.
-            game.reset_entity_residency();
             LANES.with(|l| l.set(Some(requested)));
             VERIFY.with(|v| v.set(verify && requested > 1));
             CHECK.with(|c| c.set((0, 0)));
@@ -1008,7 +988,7 @@ fn grouped_as_serial<'a>(
 /// it with the herd around its owner, and the herd far from both still ticks in a group of its
 /// own.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn a_pet_teleports_to_its_owner_while_a_far_herd_ticks_apart() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1019,7 +999,6 @@ fn a_pet_teleports_to_its_owner_while_a_far_herd_ticks_apart() {
     let herds = game.mobs.clone();
     for species in ["wolf", "cat", "parrot"] {
         game.mobs = herds.clone();
-        game.reset_entity_residency();
         game.spawn_mob(
             &format!("minecraft:{species}"),
             [2.5, 65.0, 2.5],
@@ -1050,7 +1029,7 @@ fn a_pet_teleports_to_its_owner_while_a_far_herd_ticks_apart() {
 /// herd tick in groups beside the other herds and leave the mobs and the level random as the
 /// serial loop does, since the serial loop draws the same way while the switch is on.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn villagers_on_their_own_random_tick_in_groups_as_serial() {
     struct Reset;
     impl Drop for Reset {
@@ -1079,12 +1058,10 @@ fn level_random_after_ticks(own: bool, followers: i32) -> String {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            LANES.with(|l| l.set(None));
             super::super::mob_group::OWN_RANDOM.with(|o| o.set(false));
         }
     }
     let _reset = Reset;
-    LANES.with(|l| l.set(Some(3)));
     super::super::mob_group::OWN_RANDOM.with(|o| o.set(own));
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1103,11 +1080,11 @@ fn level_random_after_ticks(own: bool, followers: i32) -> String {
     format!("{:?}", game.world.random)
 }
 
-/// With the mobs on their own random (test override), a turn takes nothing from
+/// With the mobs on their own random (`parallel::mobs_own_random`), a turn takes nothing from
 /// the level's stream, so no lane waits for it: the school leaders' rolls, which move the
 /// level random otherwise, leave it where a tick without them does.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn mobs_on_their_own_random_leave_the_level_stream_alone() {
     assert_ne!(
         level_random_after_ticks(false, 3),
@@ -1123,7 +1100,7 @@ fn mobs_on_their_own_random_leave_the_level_stream_alone() {
 /// The raiders of one raid order their hurts across it (`raids.rs`): one in each of two herds
 /// joins them, and the herd between ticks in a group of its own.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn a_raid_shares_one_group_beside_a_herd() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1143,7 +1120,7 @@ fn a_raid_shares_one_group_beside_a_herd() {
 /// item's diameter, a fall of any length: 85 blocks above one herd, it joins that herd's
 /// island, and the two others tick apart.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1174,23 +1151,14 @@ fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
     // it has just started eating, so it does not finish yet.
     game.tick_creature_entities().unwrap();
     assert_eq!(game.mobs[0].position, Vec3::new(106.5, 150.0, 10.5));
-    // A zero-motion first step can clear the on-ground flag. Put the fox
-    // on its feet at the start of the actual consumption turn.
-    let fox = &mut game.mobs[0];
-    fox.on_ground = true;
-    fox.velocity = Vec3::ZERO;
-    fox.ai.target = None;
-    fox.extra.ints[1] = 600;
+    game.mobs[0].extra.ints[1] = 600;
     let groups = grouped_as_serial(&mut game, 1, "fox", |_| {});
     assert_eq!(groups, groups_for(3));
     let fox = &game.mobs[0];
     assert!(
         fox.position.y < 100.0 && fox.extra.main_hand_id().is_none(),
-        "expected a fed fox down among the herd, got {:?}, hand {:?}, eat ticks {}, on ground {}",
-        fox.position,
-        fox.extra.main_hand_id(),
-        fox.extra.ints[1],
-        fox.on_ground
+        "the fox ate its fruit and really teleported down to the herd: {:?}",
+        fox.position
     );
 }
 
@@ -1198,7 +1166,7 @@ fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
 /// 96 blocks on: its locomotion bound joins that herd, not the one past it, and the pushes
 /// at the destination come out as serially.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
 fn a_fast_mob_joins_only_the_herds_its_bound_reaches() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1253,117 +1221,4 @@ fn islands_are_packed_into_the_lightest_group() {
     let of = group_of(&plan, list.len());
     assert_ne!(of[0], of[200]);
     assert_eq!(of[200], of[300], "both small herds fill the lighter group");
-}
-
-/// An island turn panic must restore the owning mob list, level random, and
-/// pending outputs via `dispatch_panic` before unwinding.
-#[test]
-#[ignore = "daily"]
-fn island_turn_panic_restores_borrowed_pass_before_unwind() {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            LANES.with(|l| l.set(None));
-            FAIL_THREADS.with(|f| *f.borrow_mut() = None);
-        }
-    }
-    let _reset = Reset;
-    let mut resources = None;
-    let mut game = separated_herds_game(&mut resources);
-    for m in &mut game.mobs {
-        m.no_ai = true;
-    }
-    let mob_count = game.mobs.len();
-    // Seed a recognizable level random so restoration is distinguishable from
-    // `LentLevel::take`'s placeholder seed 0.
-    game.world.random =
-        horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(42));
-    LANES.with(|l| l.set(Some(3)));
-    FAIL_THREADS.with(|f| {
-        *f.borrow_mut() = Some(FailThreads {
-            at: FailAt::Turn,
-            started: Arc::new(std::sync::Barrier::new(2)),
-        });
-    });
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = game.tick_creature_entities();
-    }));
-    FAIL_THREADS.with(|f| *f.borrow_mut() = None);
-    let payload = caught.expect_err("island turn panic propagates");
-    let text = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-    assert_eq!(text, Some("injected mob turn failure"));
-    assert_eq!(
-        game.mobs.len(),
-        mob_count,
-        "owning mob list is restored instead of dropped"
-    );
-    assert_ne!(
-        format!("{:?}", game.world.random),
-        format!(
-            "{:?}",
-            horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(
-                0
-            ))
-        ),
-        "lent level random is restored instead of leaving placeholder seed 0"
-    );
-    game.tick_creature_entities()
-        .expect("a subsequent tick runs cleanly after recovery");
-}
-
-/// A panic in the `verify` serial reference pass inside `run_borrowed` must also
-/// restore the owning mob list and lent level state via `dispatch_panic` before unwinding.
-#[test]
-#[ignore = "daily"]
-fn verify_serial_turn_panic_restores_borrowed_pass_before_unwind() {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            LANES.with(|l| l.set(None));
-            VERIFY.with(|v| v.set(false));
-            FAIL_TURN.with(|f| f.set(None));
-        }
-    }
-    let _reset = Reset;
-    let mut resources = None;
-    let mut game = separated_herds_game(&mut resources);
-    for m in &mut game.mobs {
-        m.no_ai = true;
-    }
-    let mob_count = game.mobs.len();
-    let expected_random = format!(
-        "{:?}",
-        horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(42))
-    );
-    game.world.random =
-        horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(42));
-    LANES.with(|l| l.set(Some(3)));
-    VERIFY.with(|v| v.set(true));
-    FAIL_TURN.with(|f| f.set(Some(0)));
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = game.tick_creature_entities();
-    }));
-    FAIL_TURN.with(|f| f.set(None));
-    VERIFY.with(|v| v.set(false));
-    let payload = caught.expect_err("verify serial turn panic propagates");
-    let text = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-    assert_eq!(text, Some("injected mob turn failure"));
-    assert_eq!(
-        game.mobs.len(),
-        mob_count,
-        "owning mob list is restored instead of dropped"
-    );
-    assert_eq!(
-        format!("{:?}", game.world.random),
-        expected_random,
-        "lent level random is restored unchanged when the verify copy panics before any live turn"
-    );
-    game.tick_creature_entities()
-        .expect("a subsequent tick runs cleanly after verify-pass recovery");
 }

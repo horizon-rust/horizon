@@ -62,8 +62,8 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [The anti-dupe ledger](antidupe.md): opt-in item identity tracking (`[antidupe]`), `/antidupe`, files, checkpoints, and downgrades.
 - [Velocity forwarding](velocity-forwarding.md): player-information exchange behind a Velocity proxy.
 - [Pregeneration](pregeneration.md): `/pregen` for generating, lighting, and saving chunks ahead of players.
-- [Natural spawning and the level random stream](parallel-natural-spawning.md): why natural spawns remain serial until parallel proposals preserve vanilla draws.
-- [Parallel mob tick](mob-islands.md): reach, serial fallbacks and acceptance requirements for grouped mob ticks.
+- [Natural spawning on the parallel tick](parallel-natural-spawning.md): how `HORIZON_PARALLEL_TICK` proposes chunk spawns in parallel and commits serially.
+- [Parallel mob tick](mob-islands.md): reach and acceptance requirements for the opt-in `upstream-parallel-mobs` mob-island loop.
 - [Survival multiplayer](smp.md): the official server's `smp` native mod (economy, market, auction house, trades, spawn, homes, warps, claims).
 - [Hosting a server: design](server.md): `horizon-server` architecture, CLI, web panel, backups, Docker, and bot benchmarks.
 - [Browser status experiment](browser-status.md): checking a local server's protocol, ping, and player counts over WSS.

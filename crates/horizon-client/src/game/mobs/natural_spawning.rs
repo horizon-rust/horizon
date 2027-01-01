@@ -37,7 +37,8 @@ use {
     horizon_world::registry::BlockStateId,
 };
 
-/// Immutable natural-spawn inputs prepared on the parallel tick's helper threads.
+/// The natural spawning pass on the parallel tick's helper threads (docs/parallel-natural-spawning.md).
+#[cfg(feature = "upstream-parallel-mobs")]
 #[path = "natural_spawning/parallel.rs"]
 mod parallel;
 

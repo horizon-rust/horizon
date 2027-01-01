@@ -16,18 +16,9 @@ pub(super) struct Shared<'a> {
     pub level_id: &'static str,
     /// The blocks whose collision changed since the last tick: mobs re-path around them.
     pub path_changes: &'a [([i32; 3], i64)],
-    /// Listed status and local difficulty in the original list order.
-    pub prepared: Option<&'a [Prepared]>,
     /// The guests' entity ids by connection, for the shulker bullets fired at the guest a mob
     /// sees.
     pub guest_ids: &'a [(u32, u32)],
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Prepared {
-    Unlisted,
-    DespawnOnly,
-    Tick(LocalDifficulty),
 }
 
 /// A mob whose body goes this tick: (id, feet, width, height, the grown cube it splits into).
@@ -59,7 +50,6 @@ pub(super) struct Group<M: MobSlot> {
     /// The level random, lent to the mobs (brain behaviours draw from it).
     pub random: LevelRandom,
     pub guests: super::super::lan_mobs::GuestViews,
-    pub selection: Option<horizon_client::mobs::player_selection::PlayerSelection>,
     /// What stands in a guest's slot while a mob holds that guest's view for its tick.
     spare: Option<PlayerView>,
     /// The host's own player, lent to each mob that sees it for its tick.
@@ -76,7 +66,8 @@ pub(super) struct Group<M: MobSlot> {
     pub corpses: Vec<Mob>,
     pub gone: Vec<Gone>,
     pub guest_events: Vec<(u32, u32, MobEvent)>,
-    /// Test override copied from the caller before the groups leave its thread.
+    /// Whether each turn draws its level-random rolls from a stream of its own, so that it waits
+    /// for no other lane (`parallel::mobs_own_random`, read once where the group is made).
     own_random: bool,
 }
 
@@ -88,13 +79,10 @@ thread_local! {
 
 fn own_random() -> bool {
     #[cfg(test)]
-    {
-        OWN_RANDOM.with(std::cell::Cell::get)
+    if OWN_RANDOM.with(std::cell::Cell::get) {
+        return true;
     }
-    #[cfg(not(test))]
-    {
-        horizon_client::parallel::mobs_own_random()
-    }
+    horizon_client::parallel::mobs_own_random()
 }
 
 /// What decides each turn besides the group, read at the turn as the serial loop reads it.
@@ -165,7 +153,6 @@ impl<M: MobSlot> Group<M> {
             events: start.events,
             random: start.random,
             guests: start.guests,
-            selection: None,
             player: start.player,
             bindings: start.bindings,
             died: start.died,
@@ -242,37 +229,20 @@ impl<M: MobSlot> Group<M> {
     fn turn(&mut self, i: usize, turns: &mut Turns, shared: &Shared) {
         let position = self.mobs[i].mob().position;
         let (bx, bz) = (position.x.floor() as i32, position.z.floor() as i32);
-        let (seen_guest, pinned) = self.bind_guest(i);
+        let seen_guest = self.bind_guest(i);
         if !turns.base.world.loaded(bx, bz) {
             self.unloaded(i);
             return;
         }
-        let prepared = shared.prepared.map(|rows| rows[self.at(i)]);
-        if matches!(prepared, Some(Prepared::Unlisted))
-            || (prepared.is_none() && !(turns.ticking)(bx, bz))
-        {
+        // ServerLevel.tick: entities outside entity-ticking chunks do not tick
+        // and do not check despawn (#16553).
+        if !(turns.ticking)(bx, bz) {
             self.keep.push(true);
             return;
         }
         let nearest_player = turns
             .single_player
             .unwrap_or_else(|| turns.nearest.at(self.at(i), position));
-        if matches!(prepared, Some(Prepared::DespawnOnly)) {
-            let m = self.mobs[i].mob_mut();
-            let peaceful = turns.base.world.health_rules.difficulty
-                == horizon_world::food::Difficulty::Peaceful;
-            let keep =
-                horizon_client::mobs::ai::despawn_check(m, turns.base, nearest_player, peaceful);
-            if !keep {
-                self.died.remove(&m.id);
-                self.village.mark(i, &self.snapshot[i], &self.snapshot[i]);
-                self.snapshot[i].alive = false;
-                self.snapshot[i].removed = true;
-            }
-            m.despawn = mod_api::Despawn::default();
-            self.keep.push(keep);
-            return;
-        }
         let controlling = self.controlling(i);
         // A mod canceled its tick: it stays as it is.
         if (turns.canceled)(self.mobs[i].mob().id) {
@@ -282,36 +252,32 @@ impl<M: MobSlot> Group<M> {
         // getCurrentDifficultyAt(blockPosition()): the mob's own chunk,
         // not the local player's (a server thread has no player).
         let chunk_key = (bx >> 4, bz >> 4);
-        let difficulty = if let Some(Prepared::Tick(difficulty)) = prepared {
-            difficulty
-        } else {
-            match turns.cached_difficulty {
-                Some((key, difficulty)) if key == chunk_key => difficulty,
-                _ => {
-                    let difficulty = (turns.difficulty)([position.x, position.y, position.z]);
-                    turns.cached_difficulty = Some((chunk_key, difficulty));
-                    difficulty
-                }
+        let difficulty = match turns.cached_difficulty {
+            Some((key, difficulty)) if key == chunk_key => difficulty,
+            _ => {
+                let difficulty = (turns.difficulty)([position.x, position.y, position.z]);
+                turns.cached_difficulty = Some((chunk_key, difficulty));
+                difficulty
             }
         };
-        let player = (seen_guest, pinned, nearest_player, controlling);
+        let player = (seen_guest, nearest_player, controlling);
         self.tick(i, player, difficulty, turns.base, shared);
     }
 
     /// The guest mob `i` sees now, kept in the bindings: none while no guest is on.
-    fn bind_guest(&mut self, i: usize) -> (Option<u32>, bool) {
+    pub(super) fn bind_guest(&mut self, i: usize) -> Option<u32> {
         if self.guests.is_empty() && self.bindings.is_empty() {
-            return (None, false);
+            return None;
         }
         let m = self.mobs[i].mob();
         let bound = self.bindings.get(&m.id).copied();
-        let (conn, pinned) =
+        let (conn, _) =
             super::super::lan_mobs::player_for(m, self.player.as_ref(), &self.guests, bound);
         match conn {
             Some(conn) => self.bindings.insert(m.id, conn),
             None => self.bindings.remove(&m.id),
         };
-        (conn, pinned)
+        conn
     }
 
     /// Mob `i`'s turn when its chunk isn't loaded: it is kept as it is, unless it would despawn.
@@ -346,9 +312,8 @@ impl<M: MobSlot> Group<M> {
     fn tick(
         &mut self,
         i: usize,
-        (seen_guest, pinned, nearest_player, controlling_player_movement): (
+        (seen_guest, nearest_player, controlling_player_movement): (
             Option<u32>,
-            bool,
             Option<Vec3>,
             Option<Vec3>,
         ),
@@ -358,12 +323,6 @@ impl<M: MobSlot> Group<M> {
     ) {
         let m = self.mobs[i].mob_mut();
         horizon_client::mobs::apply_mob_pushes(m, &mut self.pushes);
-        super::super::inventory_tick::equipment_inventory_tick(
-            base.world,
-            base.facts,
-            shared.level_id,
-            &mut m.extra.equipment,
-        );
         let from = self.events.len();
         // The guest's view is lent to the mob for its tick, not copied:
         // the tick only reads it (`&MobWorld`), and it goes back to the
@@ -380,23 +339,7 @@ impl<M: MobSlot> Group<M> {
         if let (Some(conn), Some(view)) = (seen_guest, &active_player) {
             m.ai.guest_identity = Some((conn, view.uuid));
         }
-        let identity = match seen_guest {
-            None => base.player_identity,
-            Some(conn) => shared
-                .guest_ids
-                .iter()
-                .find(|g| g.0 == conn)
-                .zip(active_player.as_ref())
-                .map(|(g, p)| (p.uuid, g.1)),
-        };
-        let selection = self
-            .selection
-            .as_ref()
-            .filter(|s| identity.is_some_and(|(_, id)| s.reset(id, pinned)));
         let mut w = MobWorld {
-            player_identity: identity,
-            player_selection: selection,
-            dragons: base.dragons.clone(),
             others: &self.snapshot,
             others_grid: Some(&self.grid),
             others_index: Some(&self.index),
@@ -433,8 +376,7 @@ impl<M: MobSlot> Group<M> {
             own.as_mut().unwrap_or(&mut self.random),
             &mut attachments,
             &mut attachment_syncs,
-        )
-        .with_attributes(base.attributes);
+        );
         let kept = horizon_client::mobs::riders::tick_slots(
             &mut self.mobs,
             i,
@@ -444,17 +386,6 @@ impl<M: MobSlot> Group<M> {
         );
         super::super::tick_profile::end_mob(shared.level_id, sampled);
         let m = self.mobs[i].mob_mut();
-        if let Some(selection) = selection
-            && selection.has_switched()
-            && let Some(player) = selection.selected()
-        {
-            if let Some(conn) = player.connection {
-                self.bindings.insert(m.id, conn);
-            } else {
-                self.bindings.remove(&m.id);
-            }
-        }
-        m.despawn = mod_api::Despawn::default();
         if seen_guest.is_none() {
             self.player = w.player;
         } else if let Some(k) = lent {
@@ -469,11 +400,7 @@ impl<M: MobSlot> Group<M> {
         }
         // A killed mob's body is removed: its effects that act on
         // death run (`LivingEntity.remove` with KILLED).
-        if !kept
-            && ((!m.alive() && !m.removed && !m.extra.effects.is_empty())
-                || (m.extra.fuse_discarded
-                    && (!m.extra.effects.is_empty() || m.extra.leash.is_some())))
-        {
+        if !kept && !m.alive() && !m.removed && !m.extra.effects.is_empty() {
             self.corpses.push(m.clone());
         }
         horizon_client::mobs::take_mob_pushes(&mut self.events, from, &mut self.pushes);
@@ -514,7 +441,6 @@ impl<M: MobSlot> Group<M> {
         // ServerLevel ticks entities one after another: the ones
         // after this mob see it as it is now.
         let collisions = self.snapshot[i].collisions;
-        let pushed = std::mem::take(&mut m.pushed);
         let fresh = seen(m, shared.uuid, base.items.expect("mob world has items"));
         self.village.mark(i, &self.snapshot[i], &fresh);
         let reclassified = self.snapshot[i].species != fresh.species;
@@ -524,14 +450,16 @@ impl<M: MobSlot> Group<M> {
                 horizon_client::mobs::species_slots::SpeciesSlots::new(&self.snapshot);
         }
         self.snapshot[i].collisions = collisions;
-        for id in pushed {
+        self.snapshot[i].alive &= kept;
+        // The server's collision cap (`mobs::max_collisions`): each mob `m` pushed in its turn
+        // counts one more for it and for the mob pushed, which the mobs after it see. Off, a turn
+        // leaves no list.
+        for id in std::mem::take(&mut m.pushed) {
             self.snapshot[i].collisions += 1;
             if let Some(&slot) = self.index.get(&id) {
                 self.snapshot[slot as usize].collisions += 1;
             }
         }
-        self.snapshot[i].alive &= kept;
-        self.snapshot[i].removed |= !kept;
         self.grid.update(i, self.snapshot[i].bounds);
         horizon_client::mobs::apply_brain_events_slots(
             &mut self.mobs,

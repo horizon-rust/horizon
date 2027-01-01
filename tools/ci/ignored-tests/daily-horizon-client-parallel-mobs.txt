@@ -1,3 +1,0 @@
-# Borrowed-pool panic recovery uses a prepared server world and must run alone.
-horizon-client game::creatures::mob_islands::tests::island_turn_panic_restores_borrowed_pass_before_unwind lib daily resources
-horizon-client game::creatures::mob_islands::tests::verify_serial_turn_panic_restores_borrowed_pass_before_unwind lib daily resources

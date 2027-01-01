@@ -32,7 +32,7 @@ bytemuck = { version = "1.24", features = ["derive"] }
 png = "0.18"
 
 [features]
-# Legacy feature alias retained for existing build scripts; helper-thread profiling is always compiled.
+# Source retention only, as in horizon-client: the helper-thread profiling hooks.
 upstream-parallel-mobs = []
 # Counters horizon-client's tests read (`api_values::damage`, `api_values::loot_values`, `boats::TYPE_BUILDS`); never in a game build.
 test-support = []
