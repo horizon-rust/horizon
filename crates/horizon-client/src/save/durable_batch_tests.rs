@@ -157,6 +157,7 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
         ])
     };
     let corners = mixed(|block| block & 0x333 == 0);
+    let valley = palette("minecraft:soul_sand_valley");
     // Only cells above the level, which read its highest block, find the forest.
     let forest_on_top = mixed(|block| block >> 8 != 15);
     let crimson = biomes.saved_id("minecraft:crimson_forest");
@@ -169,16 +170,10 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
             Some("minecraft:soul_sand_valley"),
             nothing,
         ),
-        ("blocks", corners.clone(), corners.clone(), None, nothing),
+        ("blocks", corners.clone(), valley.clone(), None, nothing),
         ("top", corners.clone(), forest_on_top, None, &[crimson][..]),
         // The first biome of this table.
-        (
-            "moved",
-            corners.clone(),
-            corners,
-            Some("minecraft:plains"),
-            nothing,
-        ),
+        ("moved", corners, valley, Some("minecraft:plains"), nothing),
     ] {
         let sections = (0..16).map(|y| {
             let per_block = if y == 15 { &top } else { &per_block };
