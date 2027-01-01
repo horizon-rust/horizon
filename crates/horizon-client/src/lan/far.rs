@@ -12,7 +12,11 @@ use super::{
     terrain_view::{self, Faces, Neighbours, Rules},
 };
 use crate::world::World;
-use crate::{biome::Biomes, fast_hash::FxHashMap, save::SaveDir};
+use crate::{
+    biome::Biomes,
+    fast_hash::FxHashMap,
+    save::{SaveDir, Unsaved},
+};
 use horizon_world::registry::BlockRegistry;
 use std::{
     collections::VecDeque,
@@ -44,7 +48,14 @@ pub struct Source {
 
 /// Reads a saved chunk's body: the game's reads it with `SaveDir::load_far`, encoded by
 /// `ChunkEncoder::body_alone`.
-type Reader = Arc<dyn Fn(&Source, i32, i32, Option<&View>) -> Option<ReadBody> + Send + Sync>;
+type ReadOne = Arc<dyn Fn(&Source, i32, i32, Option<&View>) -> Option<ReadBody> + Send + Sync>;
+/// What the save doesn't hold of a column's region (`SaveDir::far_unsaved`), none when it can't say.
+type FindUnsaved = Arc<dyn Fn(&Source, i32, i32) -> Option<Unsaved> + Send + Sync>;
+
+struct Reader {
+    read: ReadOne,
+    unsaved: FindUnsaved,
+}
 
 struct View {
     rules: Arc<Rules>,
@@ -109,6 +120,7 @@ impl Far {
                     None => (source.encoder.body_alone(&chunk), None),
                 })
             }),
+            Arc::new(|source, x, z| source.save.far_unsaved(x, z)),
         )
     }
 
@@ -120,11 +132,12 @@ impl Far {
         Self::start(
             max,
             Arc::new(move |source, x, z, _| read_one(source, x, z).map(|bytes| (bytes, None))),
+            Arc::new(|_, _, _| None),
         )
     }
 
-    fn start(max: i32, read_one: Reader) -> Self {
-        Self::with_pool(max, pool::Pool::start(read_one))
+    fn start(max: i32, read: ReadOne, unsaved: FindUnsaved) -> Self {
+        Self::with_pool(max, pool::Pool::start(Reader { read, unsaved }))
     }
 
     fn with_pool(max: i32, pool: Arc<pool::Pool>) -> Self {
@@ -507,7 +520,10 @@ mod tests {
     fn far_reading(
         read_one: Arc<dyn Fn(&Source, i32, i32) -> Option<Vec<u8>> + Send + Sync>,
     ) -> Far {
-        let mut far = Far::reading(16, read_one);
+        on_a_save(Far::reading(16, read_one))
+    }
+
+    fn on_a_save(mut far: Far) -> Far {
         let save = Arc::new(SaveDir::new(
             std::env::temp_dir().join("horizon-far-ring-test"),
             LevelShape::OVERWORLD,
@@ -688,6 +704,49 @@ mod tests {
         far.pool.age(pool::MISSING_FOR);
         assert!(matches!(read(&mut far, 3, 1), Saved::Missing));
         assert_eq!(reads.load(Ordering::Relaxed), 2);
+    }
+
+    /// One look at a region's header answers for every column it doesn't hold. A saved column that is not full is
+    /// read once, and again only after the region was written.
+    #[test]
+    fn a_region_is_asked_once_for_all_it_does_not_hold() {
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let looks = Arc::new(AtomicUsize::new(0));
+        let revision = Arc::new(AtomicUsize::new(0));
+        let (made, looked, written) = (reads.clone(), looks.clone(), revision.clone());
+        // The save holds the columns at z 0: those at even x are full.
+        let mut far = on_a_save(Far::start(
+            16,
+            Arc::new(move |_, x, _, _| {
+                made.lock().unwrap().push(x);
+                (x % 2 == 0).then(|| (vec![x as u8], None))
+            }),
+            Arc::new(move |_, _, _| {
+                looked.fetch_add(1, Ordering::Relaxed);
+                let mut unsaved = [u64::MAX; 16];
+                unsaved[0] &= !u64::from(u32::MAX);
+                Some(Unsaved {
+                    revision: written.load(Ordering::Relaxed) as u64,
+                    unsaved,
+                    queued: [0; 16],
+                })
+            }),
+        ));
+        let reads = || std::mem::take(&mut *reads.lock().unwrap());
+        for z in 1..32 {
+            assert!(matches!(read(&mut far, 3, z), Saved::Missing));
+        }
+        assert_eq!((looks.load(Ordering::Relaxed), reads()), (1, vec![]));
+        assert!(matches!(read(&mut far, 4, 0), Saved::Body(_)));
+        assert!(matches!(read(&mut far, 3, 0), Saved::Missing));
+        assert_eq!(reads(), [4, 3]);
+        far.pool.age(pool::MISSING_FOR);
+        assert!(matches!(read(&mut far, 3, 0), Saved::Missing));
+        assert_eq!((looks.load(Ordering::Relaxed), reads()), (2, vec![]));
+        revision.store(1, Ordering::Relaxed);
+        far.pool.age(pool::MISSING_FOR);
+        assert!(matches!(read(&mut far, 3, 0), Saved::Missing));
+        assert_eq!((looks.load(Ordering::Relaxed), reads()), (3, vec![3]));
     }
 
     /// The readers can enter a wasm mod (a block entity's update tag): they run on the guest stack.
