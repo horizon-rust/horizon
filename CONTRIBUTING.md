@@ -14,6 +14,8 @@ Its API reference comes from this repository's `docs/api/`.
 - **Bugs** belong in [GitHub issues](https://github.com/horizon-rust/horizon/issues). Include the steps to
   reproduce, what you expected, what happened, your Horizon version and your operating system.
 - **Mod-first design.** Keep specialized algorithms in shared Rust libraries and finished features in mods.
+  When moving [an existing client Extra](docs/design/mod-first.md#moving-an-existing-client-extra),
+  explain whether players control a setting or manage a separate package.
   For new mod APIs, platform capabilities or built-in gameplay, [propose the smallest missing primitive](docs/design/mod-first.md)
   before claiming or coding, even for a small PR. Check the [Modding Roadmap](docs/design/mod-api/roadmap.md)
   and [API direction](docs/design/mod-api/direction.md) first.
@@ -238,17 +240,10 @@ How agents, checks, releases and signed updates keep this safe: [security](docs/
 
 ### Large pull requests
 
-3000 lines of code ([what counts](#pull-requests)) stays the default. A pull request that can't be split below it
-starts from a spec:
-
-1. **Open an issue with the spec** before the code: what changes, the files it touches, the behaviour players and
-   other code will see, and the tests or harnesses that prove it.
-2. **A maintainer approves the spec** in the issue. Code written before that may have to change or wait.
-3. **The pull request links the approved issue** (`Spec: #123` in the description) and stays within it; a change of
-   plan goes back to the issue first.
-4. **An agent check compares the code with the spec**, run by the maintainers' agents: anything the spec doesn't
-   cover, or that it promises and the code doesn't do, comes back to you.
-5. **Then the normal review**, as for any pull request.
+3000 lines of code ([what counts](#pull-requests)) stays the default. If a pull request can't be split below it, put a
+short plan in its issue before the code: what changes, the files it touches and the tests or harnesses that prove it.
+Keep the plan up to date. It needs no approval, unless the change needs a
+[design](docs/design/mod-first.md#before-implementation) at any size: then that issue holds the plan too.
 
 ## Parity checks on forks
 
