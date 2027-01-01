@@ -452,7 +452,7 @@ impl Launcher {
                 &t,
             );
             let b =
-                crate::a11y::role(id, b, gpui::Role::Button).a11y_name(if id.ends_with("fewer") {
+                crate::a11y::role(id, b, gpui::Role::Button).a11y_name(if delta < 0 {
                     tr("Fewer")
                 } else {
                     tr("More")
