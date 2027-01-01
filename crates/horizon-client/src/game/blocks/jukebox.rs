@@ -5,7 +5,7 @@
 use super::Game;
 use horizon_client::{
     block_entity_item,
-    containers::{BlockEntity, Jukebox},
+    containers::{BlockEntity, ENDER_CHEST, Jukebox},
     items::{ItemStack, Song},
     mobs::{Species, Who},
     particles::{ParticleOptions, ParticleType},
@@ -139,7 +139,7 @@ impl Game<'_> {
         let above = [pos[0], pos[1] + 1, pos[2]];
         let state = self.world.block(above[0], above[1], above[2]);
         let name = &*self.res.facts().get(state).name;
-        if !self.items().block_in_tag(PLAYLIST_CONTAINERS_TAG, name) {
+        if name == ENDER_CHEST || !self.items().block_in_tag(PLAYLIST_CONTAINERS_TAG, name) {
             return None;
         }
         let paired = self
@@ -178,7 +178,7 @@ impl Game<'_> {
     /// `JukeboxBlock.setPlacedBy` does not post.
     fn set_has_record_notify(&mut self, pos: [i32; 3], has: bool, notify: bool) -> bool {
         let state = self.world.block(pos[0], pos[1], pos[2]);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let Some(mut s) = registry.state(state).cloned() else {
             return false;
         };
@@ -324,7 +324,7 @@ impl Game<'_> {
         branch: horizon_world::level::UseBranch,
     ) -> Option<mod_api::InteractionResult> {
         use mod_api::InteractionResult as Answer;
-        if &*self.res.facts().get(state).name != "minecraft:jukebox" {
+        if !self.is_jukebox(state) {
             return None;
         }
         let has_record = |state| {
@@ -350,7 +350,7 @@ impl Game<'_> {
             return Some(Answer::TryWithEmptyHand);
         }
         let current = self.world.block(pos[0], pos[1], pos[2]);
-        if &*self.res.facts().get(current).name != "minecraft:jukebox" || has_record(current) {
+        if !self.is_jukebox(current) || has_record(current) {
             return Some(Answer::TryWithEmptyHand);
         }
         let Some(stack) = held else {
@@ -399,11 +399,16 @@ impl Game<'_> {
     /// rest, see `use_jukebox`.
     pub(super) fn jukebox_takes(&self, pos: [i32; 3], held: Option<&ItemStack>) -> bool {
         let state = self.world.block(pos[0], pos[1], pos[2]);
-        if &*self.res.facts().get(state).name != "minecraft:jukebox" {
+        if !self.is_jukebox(state) {
             return false;
         }
         self.jukebox_has_record(pos)
             || held.is_some_and(|stack| jukebox_playable(stack, self.items()).is_some())
+    }
+    /// A jukebox, or a content block templated on it.
+    fn is_jukebox(&self, state: horizon_world::registry::BlockStateId) -> bool {
+        let name = &self.res.facts().get(state).name;
+        horizon_client::block_entity_types::factory_acts_as(name) == "minecraft:jukebox"
     }
     /// Start a local record and send its registry name to guests.
     fn start_song(&mut self, pos: [i32; 3], song: &str) {

@@ -31,7 +31,7 @@ impl Game<'_> {
             loop_context: &self.loop_context,
             foreign: None,
             world: &self.world,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             facts: self.res.facts(),
             fluid_tables: &self.motion.fluids,
             attributes: &self.motion.attributes,
@@ -128,6 +128,7 @@ impl Game<'_> {
             goal_host: (self.native_authoritative()
                 && (mod_api::__private::has_entity_parts()
                     || mod_api::__private::listened(mod_api::HookId::ApplyEffectTick)
+                    || mod_api::__private::listened(mod_api::HookId::EntitySize)
                     || mod_api::__private::listened(mod_api::HookId::LivingChangeTarget)))
             .then_some(self as &dyn horizon_client::mobs::part_goals::GoalHost),
             asks_animal_tame: self.remote.is_none()

@@ -19,14 +19,28 @@ impl Game<'_> {
     pub(super) fn primed_tnt_hit(&self, reach: f64) -> Option<(&PrimedTnt, f64)> {
         let (eye, direction) = self.aim()?;
         let in_chain = self.camera_chain();
+        // Picks run several times a frame. Reject distant centres before
+        // fetching tracked poses. Even cached mod answers fit this envelope:
+        // half the width on either side and the full height above the feet.
+        // Leave an extra block for rounding. Check the actual box on a hit.
+        let size = f64::from(super::entity_sizes::MAX_SIZE);
+        let side = reach + size / 2.0 + 1.0;
         self.tnts
             .iter()
-            .filter(|tnt| tnt.id != 0 && !in_chain(tnt.id))
             .filter_map(|tnt| {
+                let p = tnt.position;
+                if tnt.id == 0
+                    || (p.x - eye[0]).abs() > side
+                    || (p.z - eye[2]).abs() > side
+                    || p.y - eye[1] > reach + 1.0
+                    || eye[1] - p.y > reach + size + 1.0
+                {
+                    return None;
+                }
                 let bounds =
                     self.client_copy_box(tnt.id, tnt.position, [0.98, 0.98, 0.15], tnt.bounds());
                 let distance = ray_box(eye, direction, reach, bounds)?;
-                (distance < reach).then_some((tnt, distance))
+                (distance < reach && !in_chain(tnt.id)).then_some((tnt, distance))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -107,7 +121,9 @@ impl Game<'_> {
             // PrimedTnt.getRandomShortFuse
             r.next_int_bound(20).unwrap_or(0) + 10
         } else {
-            self.audio.play(
+            // TntBlock.prime: BLOCKS, not the primed TNT's own NEUTRAL.
+            self.audio.play_on(
+                horizon_client::sound_engine::BLOCKS,
                 "minecraft:entity.tnt.primed",
                 Some([
                     f64::from(pos.x) + 0.5,
@@ -213,7 +229,7 @@ impl Game<'_> {
             entities,
         )?;
         let (id, snow) = (t.id, (t.previous, t.position, t.bounds(), t.velocity));
-        let support = t.support.supporting_block;
+        let (join, on_ground, support) = (t.join, t.on_ground, t.support.supporting_block);
         // Entity.applyEffectsFromBlocks: TNT is fire immune, so it is never
         // `isOnFire` and its fire ticks are set to `-getFireImmuneTicks()`, 0.
         if let Some(horizon_core::nbt::Tag::Compound(raw)) = self.persist.raw.get_mut(&id)
@@ -221,6 +237,13 @@ impl Game<'_> {
         {
             *fire = horizon_core::nbt::Tag::Short(0);
         }
+        if on_ground {
+            self.body_steps_on_ore(snow.1, support);
+        }
+        // A mod's hook on the ore's change may have set the TNT off.
+        let Some(i) = self.tnts.locate_hinted(join, i) else {
+            return Ok(());
+        };
         // Entity.checkFallDamage: fallOn and HIT_GROUND after a fall, during the move.
         if let Some(fall) = landed {
             self.flush_ordered_item_removals();
@@ -236,6 +259,8 @@ impl Game<'_> {
         }
         if self.tnts[i].fuse <= 0 {
             self.flush_ordered_item_removals();
+            // `applyEffectsFromBlocks` after its last move.
+            self.body_contacts(super::block_ticks::BodyContact::of(&self.tnts[i]), false);
             self.explode_primed_tnt(i)?;
         }
         Ok(())
@@ -312,7 +337,7 @@ impl Game<'_> {
             t.fall_distance,
             t.fuse,
             t.power,
-            t.block_state_nbt(self.pack.assets.registry),
+            t.block_state_nbt(&self.pack.assets.registry),
             t.rotation,
             uuid,
             owner,
@@ -655,7 +680,7 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = horizon_client::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = horizon_client::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         Some((root, assets, render, facts))
     }
 
@@ -668,7 +693,7 @@ mod tests {
             return;
         };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
-        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
         let world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
         let border =
             horizon_core::geometry::border::BorderGeometry::new([20.0, 20.0], 10.0, 29_999_984)
@@ -714,7 +739,7 @@ mod tests {
             return;
         };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
-        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
         let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
         let mut after = Vec::new();
         // The tops of the blocks: stone 1, soul sand 7/8, honey 15/16.
@@ -768,7 +793,7 @@ mod tests {
             return;
         };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
-        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -894,7 +919,7 @@ mod tests {
             return;
         };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
-        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
         let soul_sand = assets
@@ -980,7 +1005,7 @@ mod tests {
         let Some((root, assets, render, facts)) = movement_blocks() else {
             return;
         };
-        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
         let default = assets
@@ -1028,7 +1053,7 @@ mod tests {
             return;
         };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
-        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
         let soul_sand = assets
@@ -1240,7 +1265,7 @@ mod tests {
         use super::super::explosion::{BlockInteraction, ExplosionSource};
         let mut resources = None;
         let mut game = server_game(&mut resources).expect("set HORIZON_TEST_RESOURCES");
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let portal = registry.default_state("minecraft:nether_portal").unwrap();
         let glass = registry.default_state("minecraft:glass").unwrap();
         let air = game.world.air;
@@ -1387,7 +1412,7 @@ mod tests {
             cube.extra.set_body(Some("minecraft:tnt".into()));
             cube.extra.counter2 = 2; // fuse 1: explodes on this tick.
             game.mobs.push(cube);
-            game.portals.entities.insert(
+            game.portals.level.entities.insert(
                 9123,
                 PortalState {
                     cooldown,
@@ -1482,7 +1507,7 @@ mod tests {
             assert_eq!(t.velocity, Vec3::new(0.125, 0.0, 0.0));
             assert!(t.no_gravity);
             assert_eq!(t.power, 2.5);
-            let state = t.block_state_nbt(game.pack.assets.registry);
+            let state = t.block_state_nbt(&game.pack.assets.registry);
             assert_eq!(state, Tag::String("minecraft:stone".into()));
             let saved = crate::entity_nbt::tnt_to_nbt(
                 t.position,

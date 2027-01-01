@@ -845,7 +845,7 @@ fn an_io_error_refuses_login_before_fallback_and_allows_a_later_join() {
     let before = std::fs::read(&fallback).unwrap();
     let mut g = guest();
     g.uuid = 45;
-    let error = try_load_disk(&mut g, world, &Default::default(), false).unwrap_err();
+    let error = try_load_disk(&mut g, world, &Default::default(), None, false).unwrap_err();
     assert!(error.to_string().contains(&file.display().to_string()));
     assert!(Level::try_read_with_registry(world, Default::default(), true).is_err());
     assert!(
@@ -857,7 +857,7 @@ fn an_io_error_refuses_login_before_fallback_and_allows_a_later_join() {
     assert_eq!(std::fs::read(&fallback).unwrap(), before);
     std::fs::remove_dir(&file).unwrap();
     std::fs::rename(&held, &file).unwrap();
-    assert!(try_load_disk(&mut g, world, &Default::default(), false).unwrap());
+    assert!(try_load_disk(&mut g, world, &Default::default(), None, false).unwrap());
     assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
 }
 
@@ -897,7 +897,7 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     std::fs::write(&destination, b"planted").unwrap();
     let mut g = guest();
     g.uuid = 44;
-    let error = try_load_disk(&mut g, &dir, &Default::default(), false).unwrap_err();
+    let error = try_load_disk(&mut g, &dir, &Default::default(), None, false).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(first_item(&g), None, "the fallback must not be applied");
     assert!(!g.placed);
@@ -1156,6 +1156,7 @@ fn saved_body() -> SavedBody {
         velocity: [0.0; 3],
         food_exhaustion: 0.0,
         food_tick_timer: 0,
+        hurt_time: 0,
         ticks_frozen: 0,
         tick_count: 0,
         invulnerable: false,
@@ -1179,6 +1180,40 @@ fn a_saved_burn_and_fall_come_back() {
     });
     let (_, back) = round_trip(&g);
     assert_eq!(back.loaded_body, g.loaded_body);
+}
+
+/// The file's `HurtTime`, `DeathTime` and `SleepTimer` are the live ones, not those it was
+/// loaded with, and the first two come back.
+#[test]
+fn live_hurt_death_and_sleep_times_are_saved() {
+    let mut g = guest();
+    g.saved = Some(Tag::compound([
+        ("HurtTime", Tag::Short(9)),
+        ("DeathTime", Tag::Short(9)),
+        ("SleepTimer", Tag::Short(9)),
+    ]));
+    g.loaded_body = Some(SavedBody {
+        hurt_time: 4,
+        ..saved_body()
+    });
+    g.sleep_timer = 7;
+    g.death_time = 15;
+    let (tag, back) = round_trip(&g);
+    assert_eq!(tag.get("HurtTime"), Some(&Tag::Short(4)));
+    assert_eq!(tag.get("DeathTime"), Some(&Tag::Short(15)));
+    assert_eq!(tag.get("SleepTimer"), Some(&Tag::Short(7)));
+    assert_eq!(back.death_time, 15);
+    assert_eq!(back.loaded_body, g.loaded_body);
+
+    // Between two bodies, the values the next one takes over.
+    g.loaded_body = None;
+    g.carried_hurt_time = 6;
+    g.carried_hunger = Some((2.5, 30));
+    let (tag, back) = round_trip(&g);
+    assert_eq!(tag.get("HurtTime"), Some(&Tag::Short(6)));
+    assert_eq!(tag.get("DeathTime"), Some(&Tag::Short(15)));
+    let body = back.loaded_body.unwrap();
+    assert_eq!((body.food_exhaustion, body.food_tick_timer), (2.5, 30));
 }
 
 /// arismoko/horizon#916, coderabbit: a guest's `Invulnerable` flag and its window ride
@@ -1363,6 +1398,7 @@ fn a_saved_exhaustion_and_food_timer_come_back() {
     g.loaded_body = Some(SavedBody {
         food_exhaustion: 2.75,
         food_tick_timer: 37,
+        hurt_time: 0,
         ..saved_body()
     });
     let (tag, back) = round_trip(&g);
@@ -1913,4 +1949,40 @@ fn a_saved_impulse_context_comes_back_and_an_ended_one_leaves_no_impact_point() 
         Some(&Tag::Int(0))
     );
     assert_eq!(back.loaded_body.unwrap().impulse, ImpulseContext::default());
+}
+
+#[test]
+fn saved_player_items_are_decoded_against_the_worlds_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(save(&holding(45, "minecraft:diamond", 5), dir.path()));
+    let file = path(dir.path(), 45);
+    let mut tag = crate::save::read_player_dat(&file).unwrap();
+    let Tag::Compound(player) = &mut tag else {
+        panic!("player data must be a compound");
+    };
+    let egg = r#"{Slot:0b,id:"minecraft:bat_spawn_egg",count:3,components:{"minecraft:entity_data":{id:"Bat"}}}"#;
+    player.insert(
+        "Inventory".into(),
+        Tag::List(vec![horizon_core::nbt::parse_snbt(egg).unwrap().0]),
+    );
+    write_dat(&file, tag).unwrap();
+    let mut g = guest();
+    g.uuid = 45;
+    let registry = Default::default();
+    assert!(
+        try_load_disk(
+            &mut g,
+            dir.path(),
+            &Default::default(),
+            Some(&registry),
+            false
+        )
+        .unwrap()
+    );
+    assert_eq!(first_item(&g), Some(("minecraft:bat_spawn_egg", 3)));
+    let saved = player_tag(&g);
+    let Some(Tag::List(inventory)) = saved.get("Inventory") else {
+        panic!("saved inventory");
+    };
+    assert_eq!(inventory[0].get("components"), None);
 }

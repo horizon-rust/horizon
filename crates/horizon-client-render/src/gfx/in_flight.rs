@@ -1,6 +1,8 @@
 //! Frames in flight: the readbacks a submission starts, landing frames the submit thread
-//! submitted, keeping frames no swapchain paces at most two ahead of the GPU, and a
+//! submitted, keeping frames no swapchain paces one or two ahead of the GPU, and a
 //! screenshot's copy.
+
+use crate::low_latency::{self, Mode};
 
 use super::{Renderer, ScreenshotRequest, copy_frame, gpu_wait, submit};
 
@@ -97,13 +99,56 @@ impl Renderer {
     pub(super) fn unpaced(&self) -> bool {
         self.config.present_mode != wgpu::PresentMode::Fifo
     }
+    /// How long to wait before the next frame reads its input, after a frame that was drawn
+    /// (`drawn`) or not. Frame generation, splitscreen and video export pace their frames
+    /// themselves and keep two queued. `low_latency`: the setting.
+    pub fn hold_next_frame(&mut self, drawn: bool, low_latency: bool) -> std::time::Duration {
+        let mode = low_latency::mode(low_latency);
+        let own_pace = drawn && !self.paced_elsewhere && !self.frame_gen.shown();
+        let paced = own_pace && mode != Mode::Off;
+        self.queue_one = paced && mode == Mode::On;
+        let blocked = std::mem::take(&mut self.blocked);
+        if !own_pace || !self.queue.threaded() {
+            self.early_wait = Default::default();
+        } else if self
+            .early_wait
+            .frame(blocked + self.pacer.delay(), self.queue.worked())
+        {
+            // The frames after it have another room.
+            self.pacer.reset();
+        }
+        let thread_blocked = std::mem::take(&mut self.thread_blocked);
+        self.held = if !paced {
+            self.pacer.reset();
+            self.thread_pacer.reset();
+            std::time::Duration::ZERO
+        } else if self.early_wait.on() || !self.queue.threaded() {
+            self.thread_pacer.reset();
+            self.pacer.frame(blocked)
+        } else {
+            self.pacer
+                .frame(blocked)
+                .max(self.thread_pacer.frame(thread_blocked))
+        };
+        self.held
+    }
+    /// The last frame's waits for the GPU and the display, before its input was read and after.
+    /// Only until `hold_next_frame` is asked about the frame after it.
+    pub fn waited(&self) -> std::time::Duration {
+        self.held + self.last_wait
+    }
     pub(super) fn wait_frames(&mut self) {
-        while self.in_flight.len() > 2 {
+        let most = if self.queue_one { 1 } else { 2 };
+        while self.in_flight.len() > most {
             let index = self.in_flight.pop_front();
+            // Work for finished frames (callbacks, freeing) first, so only the wait is timed.
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            let waiting = std::time::Instant::now();
             let _ = self.device.poll(wgpu::PollType::Wait {
                 submission_index: index,
                 timeout: Some(std::time::Duration::from_secs(5)),
             });
+            self.blocked += waiting.elapsed();
         }
     }
     /// Take a screenshot request: queue the frame's copy, or report why the

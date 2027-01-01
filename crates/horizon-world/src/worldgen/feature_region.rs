@@ -55,9 +55,9 @@ impl From<RegionError> for PlacementQueryError {
         Self::Failed(error.to_string())
     }
 }
-pub struct TerrainRegion<'r, B: TerrainBlockStates> {
+pub struct TerrainRegion<B: TerrainBlockStates> {
     /// Ordered by X then Z.
-    chunks: Vec<TerrainChunk<'r, B>>,
+    chunks: Vec<TerrainChunk<B>>,
     /// Each chunk's index in `chunks`: every block access looks one up.
     index: ChunkIndex,
     min_y: i32,
@@ -73,10 +73,16 @@ pub struct TerrainRegion<'r, B: TerrainBlockStates> {
     /// (the registry resolves those by name).
     tick_defaults: Vec<(BlockStateId, BlockStateId)>,
 }
-/// Where each chunk of a region sits in its list: a grid over the chunks'
-/// bounding box while it is small (the usual square of neighbours), else a
+/// Where each chunk of a region sits in its list, which is ordered by X then Z:
+/// computed where the chunks fill a rectangle (the usual square of
+/// neighbours), else a grid over their bounding box while it is small, else a
 /// map (chunks spread far apart).
 enum ChunkIndex {
+    Full {
+        origin: (i32, i32),
+        columns: u32,
+        rows: u32,
+    },
     Grid {
         origin: (i32, i32),
         columns: i64,
@@ -89,12 +95,24 @@ enum ChunkIndex {
 impl ChunkIndex {
     /// The largest grid, in chunk columns.
     const GRID_CELLS: i64 = 1 << 20;
-    /// `None` when two chunks share a position.
+    /// `positions` in the list's order. `None` when two chunks share a position.
     fn new(positions: &[(i32, i32)]) -> Option<Self> {
         let x0 = positions.iter().map(|p| p.0).min()?;
         let z0 = positions.iter().map(|p| p.1).min()?;
         let columns = i64::from(positions.iter().map(|p| p.0).max()?) - i64::from(x0) + 1;
         let rows = i64::from(positions.iter().map(|p| p.1).max()?) - i64::from(z0) + 1;
+        if columns * rows == positions.len() as i64
+            && positions.iter().enumerate().all(|(i, &(x, z))| {
+                let (dx, dz) = (i as i64 / rows, i as i64 % rows);
+                (i64::from(x), i64::from(z)) == (i64::from(x0) + dx, i64::from(z0) + dz)
+            })
+        {
+            return Some(Self::Full {
+                origin: (x0, z0),
+                columns: columns as u32,
+                rows: rows as u32,
+            });
+        }
         if columns * rows > Self::GRID_CELLS {
             let mut map = HashMap::with_capacity(positions.len());
             for (i, &p) in positions.iter().enumerate() {
@@ -125,6 +143,16 @@ impl ChunkIndex {
     #[inline(always)]
     fn get(&self, x: i32, z: i32) -> Option<usize> {
         match self {
+            Self::Full {
+                origin,
+                columns,
+                rows,
+            } => {
+                // Below or past the rectangle wraps to at least its size.
+                let dx = x.wrapping_sub(origin.0) as u32;
+                let dz = z.wrapping_sub(origin.1) as u32;
+                (dx < *columns && dz < *rows).then(|| (dx * rows + dz) as usize)
+            }
             Self::Grid {
                 origin,
                 columns,
@@ -147,9 +175,9 @@ impl ChunkIndex {
         }
     }
 }
-impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
+impl<B: TerrainBlockStates> TerrainRegion<B> {
     pub fn new(
-        chunks: Vec<TerrainChunk<'r, B>>,
+        chunks: Vec<TerrainChunk<B>>,
         generator: WorldGenerationContext,
     ) -> Result<Self, RegionError> {
         if chunks.is_empty() || chunks.len() > 4096 {
@@ -158,7 +186,7 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
         let first = &chunks[0];
         let (min_y, height, registry) = (first.min_y(), first.height(), first.registry());
         if chunks.iter().any(|c| {
-            c.min_y() != min_y || c.height() != height || !std::ptr::eq(c.registry(), registry)
+            c.min_y() != min_y || c.height() != height || !c.registry().same_installation(registry)
         }) {
             return Err(RegionError::InvalidChunks);
         }
@@ -194,9 +222,12 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
     /// Tables are shared with configured features; registry identities must match.
     pub fn with_block_bindings(
         mut self,
-        bindings: &super::block_feature::FeatureBlockBindings<'r>,
+        bindings: &super::block_feature::FeatureBlockBindings,
     ) -> Result<Self, RegionError> {
-        if !std::ptr::eq(self.chunks[0].registry(), bindings.registry()) {
+        if !self.chunks[0]
+            .registry()
+            .same_installation(bindings.registry())
+        {
             return Err(RegionError::InvalidBindings);
         }
         self.block_queries = Some(RegionBlockQueries {
@@ -252,10 +283,10 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
         Ok(())
     }
     /// Release the resident chunks, ordered by X then Z; match them by position.
-    pub fn into_chunks(self) -> Vec<TerrainChunk<'r, B>> {
+    pub fn into_chunks(self) -> Vec<TerrainChunk<B>> {
         self.chunks
     }
-    pub fn chunks(&self) -> impl Iterator<Item = &TerrainChunk<'r, B>> {
+    pub fn chunks(&self) -> impl Iterator<Item = &TerrainChunk<B>> {
         self.chunks.iter()
     }
     #[inline]
@@ -263,13 +294,13 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
         self.index.get(x, z)
     }
     #[inline]
-    pub fn chunk(&self, x: i32, z: i32) -> Result<&TerrainChunk<'r, B>, RegionError> {
+    pub fn chunk(&self, x: i32, z: i32) -> Result<&TerrainChunk<B>, RegionError> {
         match self.index(x, z) {
             Some(i) => Ok(&self.chunks[i]),
             None => Err(RegionError::MissingChunk([x, z])),
         }
     }
-    pub fn chunk_mut(&mut self, x: i32, z: i32) -> Result<&mut TerrainChunk<'r, B>, RegionError> {
+    pub fn chunk_mut(&mut self, x: i32, z: i32) -> Result<&mut TerrainChunk<B>, RegionError> {
         match self.index(x, z) {
             Some(i) => Ok(&mut self.chunks[i]),
             None => Err(RegionError::MissingChunk([x, z])),
@@ -378,11 +409,11 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
             .set_block_worldgen(x, y, z, state)?)
     }
 }
-struct RegionTickContainers<'a, 'r, B: TerrainBlockStates> {
-    region: &'a mut TerrainRegion<'r, B>,
+struct RegionTickContainers<'a, B: TerrainBlockStates> {
+    region: &'a mut TerrainRegion<B>,
     kind: TickKind,
 }
-impl<B: TerrainBlockStates> WorldGenTickContainers for RegionTickContainers<'_, '_, B> {
+impl<B: TerrainBlockStates> WorldGenTickContainers for RegionTickContainers<'_, B> {
     type Container = ProtoChunkTicks;
     type Error = RegionError;
     fn container_at(&mut self, p: BlockPos) -> Result<&mut ProtoChunkTicks, RegionError> {
@@ -393,7 +424,7 @@ impl<B: TerrainBlockStates> WorldGenTickContainers for RegionTickContainers<'_, 
         })
     }
 }
-impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<'_, B> {
+impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<B> {
     fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
         self.chunks.first().map(|chunk| chunk.registry())
     }
@@ -542,8 +573,8 @@ impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<'_, B> {
 }
 /// Gives feature algorithms and placement queries one region. All update flags
 /// reach the supplied write function, which owns world mutation policy/effects.
-pub struct TerrainFeatureAccess<'a, 'r, B: TerrainBlockStates, F> {
-    region: &'a mut TerrainRegion<'r, B>,
+pub struct TerrainFeatureAccess<'a, B: TerrainBlockStates, F> {
+    region: &'a mut TerrainRegion<B>,
     write: F,
     write_zone: Option<super::write_zone::GenerationWriteZone>,
     upgrade_height: UpgradeHeightPolicy,
@@ -553,8 +584,8 @@ enum UpgradeHeightPolicy {
     Fixed(super::write_zone::UpgradeWriteHeight),
     Center(horizon_core::position::ChunkPos),
 }
-impl<'a, 'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'a, 'r, B, F> {
-    pub fn new(region: &'a mut TerrainRegion<'r, B>, write: F) -> Self {
+impl<'a, B: TerrainBlockStates, F> TerrainFeatureAccess<'a, B, F> {
+    pub fn new(region: &'a mut TerrainRegion<B>, write: F) -> Self {
         Self {
             region,
             write,
@@ -585,9 +616,9 @@ impl<'a, 'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'a, 'r, B, F> {
         Ok(self)
     }
 }
-impl<'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'_, 'r, B, F>
+impl<B: TerrainBlockStates, F> TerrainFeatureAccess<'_, B, F>
 where
-    F: FnMut(&mut TerrainRegion<'r, B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
+    F: FnMut(&mut TerrainRegion<B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
 {
     fn write_block(
         &mut self,
@@ -601,7 +632,7 @@ where
         (self.write)(self.region, position, state, flags)
     }
 }
-impl<'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'_, 'r, B, F> {
+impl<B: TerrainBlockStates, F> TerrainFeatureAccess<'_, B, F> {
     /// WorldGenRegion.ensureCanWrite without its diagnostic logging.
     fn can_write(&mut self, position: [i32; 3]) -> Result<bool, RegionError> {
         if self.write_zone.is_some_and(|zone| {
@@ -623,9 +654,9 @@ impl<'r, B: TerrainBlockStates, F> TerrainFeatureAccess<'_, 'r, B, F> {
         Ok(height.is_none_or(|height| height.contains(position[1])))
     }
 }
-impl<'r, B: TerrainBlockStates, F> PlacementContext for TerrainFeatureAccess<'_, 'r, B, F>
+impl<B: TerrainBlockStates, F> PlacementContext for TerrainFeatureAccess<'_, B, F>
 where
-    F: FnMut(&mut TerrainRegion<'r, B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
+    F: FnMut(&mut TerrainRegion<B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
 {
     fn block_registry(&self) -> Option<&crate::registry::BlockRegistry> {
         self.region.block_registry()
@@ -749,9 +780,9 @@ where
         self.region.layer_block(position)
     }
 }
-impl<'r, B: TerrainBlockStates, F> FeatureWorld for TerrainFeatureAccess<'_, 'r, B, F>
+impl<B: TerrainBlockStates, F> FeatureWorld for TerrainFeatureAccess<'_, B, F>
 where
-    F: FnMut(&mut TerrainRegion<'r, B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
+    F: FnMut(&mut TerrainRegion<B>, [i32; 3], BlockStateId, i32) -> Result<bool, RegionError>,
 {
     type Error = RegionError;
     fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, Self::Error> {

@@ -68,7 +68,7 @@ fn the_crosshair_picks_only_visible_in_reach_primed_tnt() {
                 game.world
                     .set(0, 65, 4, if case == "wall" { stone } else { air })
                     .unwrap();
-                game.tick_hit.set(None);
+                game.crosshair.invalidate_block();
                 game.mobs.clear();
                 if case.ends_with("_cow") {
                     let z = if case == "nearer_cow" { 4.5 } else { 6.5 };
@@ -227,8 +227,8 @@ fn print_falling_and_chain_clicks(game: &mut Game<'_>, tnt: i32) {
     };
     let fresh = |game: &mut Game<'_>| {
         game.mobs.clear();
-        game.tick_hit.set(None);
-        game.tick_mob = None;
+        game.crosshair.invalidate_block();
+        game.crosshair.mob = crate::game::client_targeting::Pick::Live;
     };
     for case in ["open", "nearer_cow", "farther_cow", "wall", "out_of_reach"] {
         fresh(game);
@@ -247,7 +247,7 @@ fn print_falling_and_chain_clicks(game: &mut Game<'_>, tnt: i32) {
         game.world
             .set(0, 65, 4, if case == "wall" { stone } else { air })
             .unwrap();
-        game.tick_hit.set(None);
+        game.crosshair.invalidate_block();
         println!("tnt-crosshair: falling {case} {}", picked(game));
     }
     game.world.set(0, 65, 4, air).unwrap();
@@ -700,6 +700,41 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
             );
             assert!(game.attack());
             assert_eq!(game.attack_ticks, 0);
+
+            let at = game.tnts[0].position;
+            game.add_primed_tnt(BlockPos::new(0, 65, 4), 0.0, 80, None, None);
+            game.tnts[1].position = at;
+            let tied_id = game.tnts[1].id;
+            assert_eq!(game.primed_tnt_hit(3.0).map(|(t, _)| t.id), Some(tnt_id));
+            game.remove_entity(tied_id as i32);
+
+            // At the size limit, the box can still reach the ray from a distant position.
+            let vanilla = [0.98, 0.98, 0.15];
+            for (position, size) in [
+                (Vec3::new(at.x, at.y, at.z + 16.0), [32.0, 0.98, 0.15]),
+                (Vec3::new(at.x, at.y - 31.0, at.z), [0.98, 32.0, 0.15]),
+            ] {
+                game.tnts[0].position = position;
+                track_test_entity(
+                    game,
+                    tnt_id,
+                    "minecraft:tnt",
+                    [position.x, position.y, position.z],
+                );
+                assert!(game.primed_tnt_hit(3.0).is_none());
+                game.remote
+                    .as_mut()
+                    .unwrap()
+                    .entities
+                    .get_mut(&(tnt_id as i32))
+                    .unwrap()
+                    .size_answer = Some(horizon_client::pose::SizeAnswer {
+                    pose: mod_api::Pose::Standing,
+                    vanilla,
+                    size: Some(size),
+                });
+                assert_eq!(game.primed_tnt_hit(3.0).map(|(t, _)| t.id), Some(tnt_id));
+            }
             game.remove_entity(tnt_id as i32);
 
             // A block a size answer made wider than the reach is picked by its box,
@@ -725,11 +760,11 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
 
             // Occluded by a wall in front.
             game.world.set(0, 65, 4, stone).unwrap();
-            game.tick_hit.set(None);
+            game.crosshair.invalidate_block();
             assert_eq!(game.pick_entity_hit_at(), None);
             assert!(game.crosshair_entity(true).is_none());
             game.world.set(0, 65, 4, air).unwrap();
-            game.tick_hit.set(None);
+            game.crosshair.invalidate_block();
 
             // Spectator crosshair: falling block occludes chest cart and barrel behind it.
             game.set_mode_id(3);

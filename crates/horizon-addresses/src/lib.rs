@@ -50,9 +50,12 @@ pub const MICROSOFT_FAMILY: &str = "https://account.microsoft.com/family";
 /// The GitHub repository whose main branch is trusted for prebuilt native-mod base commits.
 pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
 
-/// Horizon's license and issue tracker, offered by the official build's Mods screen.
+/// Horizon's license, offered by the official build's Mods screen.
 pub const LICENSE: &str = "https://github.com/horizon-rust/horizon/blob/main/LICENSE";
+/// Horizon's issue tracker.
 pub const ISSUES: &str = "https://github.com/horizon-rust/horizon/issues";
+/// The guided bug-report form used by the game's Report Bugs and Mods buttons.
+pub const BUG_REPORT_FORM: &str = "https://playhorizon.dev/docs/troubleshooting#report";
 /// The launcher's README, linked from its settings.
 pub const LAUNCHER_README: &str =
     "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
@@ -122,6 +125,14 @@ pub const LAUNCHER_ABOUT: &str = "https://playhorizon.dev";
 
 /// Cargo's canonical source identity for the crates.io registry.
 pub const CARGO_CRATES_IO_SOURCE: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+/// What cargo downloads a native mod's build from: the crates, and the repositories of patched ones.
+pub const CARGO_HOSTS: &[&str] = &[
+    "index.crates.io",
+    "static.crates.io",
+    "crates.io",
+    "github.com",
+];
 
 /// Where Horizon's signed lists and the files they pin are fetched from, tried in order: URL
 /// templates with `{tag}` and `{file}` (`horizon_release_sign::dist::fill`). The lists name their

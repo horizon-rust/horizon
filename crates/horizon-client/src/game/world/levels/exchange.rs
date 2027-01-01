@@ -261,7 +261,7 @@ impl Game<'_> {
         if dim == self.dim {
             write!(
                 self,
-                &mut self.portals.entities,
+                &mut self.portals.level.entities,
                 self.lan.as_mut().map(|h| &mut h.mob_players),
                 &mut self.be_anims
             )
@@ -269,7 +269,7 @@ impl Game<'_> {
             let p = self.levels.parked_mut(dim).expect("preflighted open level");
             write!(
                 p,
-                &mut p.portal_states,
+                &mut p.portals.entities,
                 Some(&mut p.mob_players),
                 &mut p.anims
             )

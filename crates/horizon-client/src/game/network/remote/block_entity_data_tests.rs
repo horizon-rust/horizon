@@ -1,4 +1,5 @@
 //! End-to-end client receive notices with independent tag values.
+use super::super::remote_chunks::DecodedColumn;
 use super::*;
 use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
 use mod_api::{BlockEntityPart, BlockPart, Hooks, Registrar};
@@ -120,10 +121,17 @@ fn block_entity_data_received_after_merge() {
                 },
             };
             let format = game.remote.as_ref().unwrap().chunk_format.clone();
-            game.remote_chunk(&packet, Some((&format, Ok(column.clone()))));
+            let decoded = |column| {
+                Some(DecodedColumn::new(
+                    format.clone(),
+                    horizon_client::chunk::shared_generation(),
+                    Ok(column),
+                ))
+            };
+            game.remote_chunk(&packet, decoded(column.clone()));
             assert_eq!(seen.lock().unwrap().len(), 0, "chunk empty");
             packet.chunk.block_entities[0].tag = tag(3);
-            game.remote_chunk(&packet, Some((&format, Ok(column.clone()))));
+            game.remote_chunk(&packet, decoded(column.clone()));
             assert_eq!(seen.lock().unwrap().len(), 1, "chunk content");
             assert_eq!(seen.lock().unwrap()[0].0, Chunk);
             seen.lock().unwrap().clear();
@@ -136,6 +144,31 @@ fn block_entity_data_received_after_merge() {
             assert_eq!(seen.lock().unwrap().len(), 1, "packet empty");
             assert_eq!(seen.lock().unwrap()[0].0, UpdatePacket);
             assert!(seen.lock().unwrap()[0].2.is_empty());
+            assert_eq!(
+                seen.lock().unwrap()[0].3.get(&"count".into()),
+                Some(&Tag::Int(3))
+            );
+            seen.lock().unwrap().clear();
+            // The column still owns its slot, but getChunk outside the view is empty.
+            use horizon_protocol::packets::play::{self, Clientbound as C};
+            let center = |x| C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z: 0 });
+            game.handle_packet(center(100)).unwrap();
+            game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [0, 0] }))
+                .unwrap();
+            game.handle_packet(C::BlockEntityData(play::BlockEntityData {
+                pos: [1, 64, 1],
+                kind: 0,
+                tag: tag(9),
+            }))
+            .unwrap();
+            game.handle_packet(center(0)).unwrap();
+            assert!(seen.lock().unwrap().is_empty(), "late packet");
+            game.handle_packet(C::BlockEntityData(play::BlockEntityData {
+                pos: [1, 64, 1],
+                kind: 0,
+                tag: Tag::Compound(Default::default()),
+            }))
+            .unwrap();
             assert_eq!(
                 seen.lock().unwrap()[0].3.get(&"count".into()),
                 Some(&Tag::Int(3))
@@ -174,7 +207,7 @@ fn block_entity_data_received_after_merge() {
                     ),
                 },
             ];
-            game.remote_chunk(&packet, Some((&format, Ok(column))));
+            game.remote_chunk(&packet, decoded(column));
             {
                 let records = seen.lock().unwrap();
                 assert_eq!(records.len(), 2);

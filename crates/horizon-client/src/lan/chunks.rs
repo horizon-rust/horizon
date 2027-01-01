@@ -61,7 +61,7 @@ pub struct ChunkEncoder {
     /// The block registry id of each state's block, for BlockEvent.
     pub block_ids: Arc<[i32]>,
     /// State definitions for checking debug stick selections on inventory stacks.
-    pub blocks: Option<&'static horizon_world::registry::BlockRegistry>,
+    pub blocks: Option<horizon_world::registry::BlockRegistry>,
     /// The save's tables, for the heightmaps.
     pub tables: Option<Arc<crate::save::SaveTables>>,
     /// Sections already looked at, by address (see `Encoded`).
@@ -1224,10 +1224,10 @@ impl Bodies {
             };
             self.done[i].get_or_init(|| {
                 let body = column.write_body(*shared);
-                // Compression is the other big cost of a column: do it here, on every core,
-                // not on each connection's writer thread.
+                // Warm reusable compressed frames on the encoding threads, not the
+                // connection's writer thread. Private frames stay the writer's work.
                 if !self.later.contains(&i) {
-                    super::conn::precompress(&body);
+                    super::conn::precompress(&body, *shared);
                 }
                 std::sync::Mutex::new(body)
             });
@@ -1316,6 +1316,7 @@ fn warm_pool() -> Option<&'static WarmPool> {
                                         && horizon_threads::release_asked(&mut release_seen)
                                     {
                                         drop(slot);
+                                        horizon_protocol::frame::release_compressor();
                                         horizon_threads::release_free_memory();
                                         slot = pool.job.lock().unwrap();
                                     }
@@ -2087,7 +2088,7 @@ impl ChunkEncoder {
             mod_level: self.mod_level,
             trial_active: self.trial_active.clone(),
             block_ids: self.block_ids.clone(),
-            blocks: self.blocks,
+            blocks: self.blocks.clone(),
             tables: self.tables.clone(),
             cache: Default::default(),
             heights: Default::default(),

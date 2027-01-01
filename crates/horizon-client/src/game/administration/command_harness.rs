@@ -325,6 +325,7 @@ impl Game<'_> {
                 return Ok(Some(row));
             }
             "mob_repellent" => return self.harness_mob_repellent(op).map(Some),
+            "mob_hoglin_follow" => return self.harness_mob_hoglin_follow(op).map(Some),
             "mob_anger" => return self.harness_mob_anger(op).map(Some),
             "server_distances" => {
                 let state = self.harness_owner(|g| {
@@ -575,6 +576,77 @@ impl Game<'_> {
         let row = json!({"cmd":format!("#mob_repellent {uuid:032x}"),
             "messages":[],"results":[],"state":{"repellent":present}});
         Ok(row)
+    }
+
+    fn harness_mob_hoglin_follow(&mut self, op: &Value) -> Result<Value> {
+        let uuid = |key: &str| -> Result<u128> {
+            u128::from_str_radix(
+                &op[key]
+                    .as_str()
+                    .ok_or("hoglin follow: missing UUID")?
+                    .replace('-', ""),
+                16,
+            )
+            .map_err(|_| "hoglin follow: bad UUID".into())
+        };
+        let (baby_uuid, adult_uuid) = (uuid("baby")?, uuid("adult")?);
+        let ticks = op["ticks"].as_u64().unwrap_or(0) as usize;
+        let (mut nearest, mut followed, mut arrived) = (false, false, false);
+        for i in 0..=ticks {
+            let (near, following, block_dist) = self.harness_owner(|g| {
+                let Some(super::commands::Target::Mob(baby_id)) = g.target_by_uuid(baby_uuid)
+                else {
+                    return Err("hoglin follow: missing live baby".into());
+                };
+                let Some(super::commands::Target::Mob(adult_id)) = g.target_by_uuid(adult_uuid)
+                else {
+                    return Err("hoglin follow: missing live adult".into());
+                };
+                let baby = g
+                    .mobs
+                    .iter()
+                    .find(|m| m.id == baby_id && m.alive() && !m.removed)
+                    .ok_or("hoglin follow: missing live baby")?;
+                let adult = g
+                    .mobs
+                    .iter()
+                    .find(|m| m.id == adult_id && m.alive() && !m.removed)
+                    .ok_or("hoglin follow: missing live adult")?;
+                let block = [
+                    adult.position.x.floor() as i32,
+                    adult.position.y.floor() as i32,
+                    adult.position.z.floor() as i32,
+                ];
+                let near = baby.extra.piglin.adults.first() == Some(&adult_id);
+                let following = baby.ai.goals.is_running("BabyFollowAdult")
+                    && baby.ai.nav.is_in_progress()
+                    && baby.ai.nav.speed_modifier == 0.6
+                    && baby.ai.nav.path.as_ref().is_some_and(|p| p.target == block);
+                let here = [
+                    baby.position.x.floor() as i32,
+                    baby.position.y.floor() as i32,
+                    baby.position.z.floor() as i32,
+                ];
+                let block_dist = (0..3).map(|i| (here[i] - block[i]).abs()).sum::<i32>();
+                Ok((near, following, block_dist))
+            })?;
+            nearest = near;
+            if following {
+                followed = true;
+            }
+            if followed && !following && block_dist <= 4 {
+                arrived = true;
+            }
+            if i < ticks {
+                self.tick_server(false)?;
+            }
+        }
+        Ok(json!({
+            "cmd": format!("#mob_hoglin_follow {}", op["label"].as_str().unwrap_or("")),
+            "messages": [],
+            "results": [],
+            "state": {"nearest": nearest, "followed": followed, "arrived": arrived},
+        }))
     }
 
     fn harness_mob_anger(&mut self, op: &Value) -> Result<Value> {
@@ -885,7 +957,7 @@ impl Game<'_> {
     }
 
     fn harness_mob_interact(&mut self, op: &Value) -> Result<()> {
-        // The owner's real Interact packet on a live mob, by UUID.
+        // The owner's real Interact packet on a live mob, by UUID, with the off hand for `hand` 1.
         let uuid = u128::from_str_radix(
             &op["uuid"]
                 .as_str()
@@ -915,7 +987,7 @@ impl Game<'_> {
                 horizon_protocol::packets::play::Serverbound::Interact(
                     horizon_protocol::packets::play::Interact {
                         id: id as i32,
-                        hand: 0,
+                        hand: op["hand"].as_i64().unwrap_or(0) as _,
                         location: [0.0; 3],
                         secondary: false,
                     },
@@ -1192,7 +1264,7 @@ impl Game<'_> {
             if !g.stats.loaded {
                 return Err("merchant stats not loaded".into());
             }
-            g.save_stats();
+            g.save_stats(true);
             let uuid = g.level.player_uuid.ok_or("merchant stats UUID")?;
             let path = super::stats::player_json(&g.world_root, "stats", uuid);
             let raw = std::fs::read_to_string(path)?;
@@ -1331,16 +1403,26 @@ impl Game<'_> {
     }
 
     fn harness_entity_interact(&mut self, op: &Value, deadline: Instant) -> Result<()> {
-        // The owner's real Interact packet on any live entity, by UUID.
+        // The owner's real Interact packet on any live entity, by UUID, or on the leash knot
+        // of the fence at `knot`.
         self.harness_accept_teleport(deadline)?;
-        let uuid = op["uuid"].as_str().ok_or("entity click: missing UUID")?;
-        let uuid = u128::from_str_radix(&uuid.replace('-', ""), 16)?;
+        let uuid = match op["uuid"].as_str() {
+            Some(uuid) => Some(u128::from_str_radix(&uuid.replace('-', ""), 16)?),
+            None if op["knot"].is_array() => None,
+            None => return Err("entity click: missing UUID".into()),
+        };
+        let fence = std::array::from_fn(|i| op["knot"][i].as_i64().unwrap_or(0) as i32);
         let location = std::array::from_fn(|i| op["at"][i].as_f64().unwrap_or(0.0));
         let conn = self.harness_owner_menu()?.0;
         self.in_owner_level(|g| -> Result<()> {
             // One that is gone takes no click, as in the oracle.
-            let target = g.target_by_uuid(uuid);
-            if let Some(id) = target.and_then(super::native_entities::target_id) {
+            let id = match uuid {
+                Some(uuid) => g
+                    .target_by_uuid(uuid)
+                    .and_then(super::native_entities::target_id),
+                None => g.knot_ids.get(&fence).copied(),
+            };
+            if let Some(id) = id {
                 g.lan_guest_packet(
                     conn,
                     horizon_protocol::packets::play::Serverbound::Interact(

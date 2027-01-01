@@ -131,6 +131,50 @@ fn rejects_incompatible_regions_and_routes_negative_chunk_coordinates() {
     ));
     assert_eq!(region.block([0, 7, 0]).unwrap(), BlockStateId(0));
 }
+/// A block is found in its own chunk whatever order the chunks came in, in a
+/// full rectangle and in one with a gap; a chunk outside on any side is missing.
+#[test]
+fn finds_each_chunk_of_a_rectangle_and_none_outside_it() {
+    let registry = registry();
+    let context = WorldGenerationContext::new(0, 16, 8);
+    let rectangle: Vec<(i32, i32)> = (-2..1).flat_map(|x| (4..6).map(move |z| (x, z))).collect();
+    let gapped: Vec<(i32, i32)> = rectangle
+        .iter()
+        .copied()
+        .filter(|&c| c != (-1, 5))
+        .collect();
+    for positions in [&rectangle, &gapped] {
+        let chunks = (positions.iter().rev())
+            .map(|&(x, z)| {
+                TerrainChunk::new(ChunkPos::new(x, z), 0, 16, &registry, Properties).unwrap()
+            })
+            .collect();
+        let mut region = TerrainRegion::new(chunks, context).unwrap();
+        let state = |i: usize| BlockStateId([2, 3, 4, 5, 6, 7][i]);
+        for (i, &(x, z)) in positions.iter().enumerate() {
+            region
+                .set_block_worldgen([x * 16, 3, z * 16 + 15], state(i))
+                .unwrap();
+        }
+        for x in -3..3 {
+            for z in 2..8 {
+                let read = region.block([x * 16, 3, z * 16 + 15]);
+                match positions.iter().position(|&c| c == (x, z)) {
+                    Some(i) => assert_eq!(read.unwrap(), state(i), "{x} {z}"),
+                    None => assert!(read.is_err(), "{x} {z}"),
+                }
+            }
+        }
+        assert!(region.block([i32::MAX, 3, 79]).is_err());
+        assert!(region.block([i32::MIN, 3, 79]).is_err());
+        // The chunks themselves have the blocks too, not only a lookup that agrees with itself.
+        for chunk in region.into_chunks() {
+            let at = (chunk.position().x, chunk.position().z);
+            let i = positions.iter().position(|&c| c == at).unwrap();
+            assert_eq!(chunk.block(0, 3, 15), state(i), "{at:?}");
+        }
+    }
+}
 /// The column scan matches reading block by block: from inside and outside
 /// the build range, both ways, across all-air and mixed sections.
 #[test]
@@ -189,7 +233,7 @@ fn write_callback_controls_mutation_and_receives_all_flags() {
     {
         let mut world = TerrainFeatureAccess::new(
             &mut region,
-            |region: &mut TerrainRegion<'_, Properties>, p, state, flag| {
+            |region: &mut TerrainRegion<Properties>, p, state, flag| {
                 flags.push(flag);
                 if flag == 2 {
                     return Ok(false);
@@ -215,7 +259,7 @@ fn postprocessing_routes_to_resident_chunks_and_preserves_partial_marks() {
     {
         let mut world = TerrainFeatureAccess::new(
             &mut region,
-            |_: &mut TerrainRegion<'_, Properties>, _: [i32; 3], _: BlockStateId, _: i32| {
+            |_: &mut TerrainRegion<Properties>, _: [i32; 3], _: BlockStateId, _: i32| {
                 Ok::<_, RegionError>(false)
             },
         );
@@ -292,6 +336,26 @@ fn query_bindings_reject_foreign_registries_and_preserve_resolved_tag_snapshot()
 }
 
 #[test]
+fn proto_ticks_share_one_fluid_identity_across_flowing_and_source_levels() {
+    use horizon_core::{position::BlockPos, ticks::TickTypeId};
+    use horizon_world::fluid::FluidKind;
+
+    let registry = registry();
+    let chunk = TerrainChunk::new(ChunkPos::new(0, 0), 0, 16, &registry, Properties).unwrap();
+    let mut region =
+        TerrainRegion::new(vec![chunk], WorldGenerationContext::new(0, 16, 8)).unwrap();
+    for fluid in [FluidKind::FlowingWater, FluidKind::Water] {
+        region.schedule_fluid_tick([2, 3, 4], fluid, 5).unwrap();
+    }
+    let ticks = region.chunk(0, 0).unwrap().fluid_ticks();
+    assert_eq!(ticks.count(), 1);
+    assert!(ticks.has_scheduled(
+        BlockPos::new(2, 3, 4),
+        TickTypeId(FluidKind::Water.tick_id())
+    ));
+}
+
+#[test]
 fn upgrade_height_rejects_mutations_before_callbacks_but_preserves_reads_and_ticks() {
     use horizon_world::worldgen::write_zone::{GenerationWriteZone, UpgradeWriteHeight};
     use std::cell::Cell;
@@ -304,7 +368,7 @@ fn upgrade_height_rejects_mutations_before_callbacks_but_preserves_reads_and_tic
         TerrainRegion::new(vec![chunk], WorldGenerationContext::new(-64, 128, 0)).unwrap();
     let calls = Cell::new(0);
     {
-        let write = |region: &mut TerrainRegion<'_, Properties>, p, state, _| {
+        let write = |region: &mut TerrainRegion<Properties>, p, state, _| {
             calls.set(calls.get() + 1);
             region.set_block_worldgen(p, state)?;
             Ok(true)
@@ -329,7 +393,7 @@ fn upgrade_height_rejects_mutations_before_callbacks_but_preserves_reads_and_tic
     }
     assert_eq!(region.block([0, 0, 0]).unwrap(), stone);
     assert_eq!(region.chunk(0, 0).unwrap().block_ticks().count(), 1);
-    let write = |_: &mut TerrainRegion<'_, Properties>, _, _, _| {
+    let write = |_: &mut TerrainRegion<Properties>, _, _, _| {
         calls.set(calls.get() + 1);
         Ok(true)
     };
@@ -354,7 +418,7 @@ fn live_center_upgrade_policy_observes_callback_transitions() {
     let mut region = TerrainRegion::new(chunks, WorldGenerationContext::new(-64, 128, 0)).unwrap();
     let mut calls = Vec::new();
     {
-        let write = |region: &mut TerrainRegion<'_, Properties>, p, _, flags| {
+        let write = |region: &mut TerrainRegion<Properties>, p, _, flags| {
             calls.push((p, flags));
             let center = region.chunk_mut(0, 0)?;
             match flags {
