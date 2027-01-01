@@ -65,6 +65,8 @@ struct Job {
     next_run: AtomicUsize,
     runs_left: AtomicUsize,
     prepared: Vec<Mutex<Option<Prepared>>>,
+    /// The chunks that don't wait to be taken any more: taken, or read from disk.
+    left: Vec<AtomicBool>,
     untaken: AtomicUsize,
     /// Who waits for the tile; None once it is there.
     waiting: Mutex<Option<Vec<Ready>>>,
@@ -80,6 +82,15 @@ impl Job {
         let (x, z) = (pos.x - self.corner.x, pos.z - self.corner.z);
         let inside = (0..self.size[0]).contains(&x) && (0..self.size[1]).contains(&z);
         inside.then(|| (x * self.size[1] + z) as usize)
+    }
+    fn position(&self, index: usize) -> ChunkPos {
+        let (x, z) = (index / self.size[1] as usize, index % self.size[1] as usize);
+        ChunkPos::new(self.corner.x + x as i32, self.corner.z + z as i32)
+    }
+    /// Counts the chunk as no longer waiting to be taken: how many did before, unless it already didn't.
+    fn leave(&self, index: usize) -> Option<usize> {
+        let first = !self.left[index].swap(true, Relaxed);
+        first.then(|| self.untaken.fetch_sub(1, Relaxed))
     }
     /// Whether `pos` is in the tile or at most a [`SIZE`] tile beside it.
     fn near(&self, pos: ChunkPos) -> bool {
@@ -183,6 +194,8 @@ struct Tiles {
     send: Mutex<Option<Sender<Option<Arc<Job>>>>>,
     order: AtomicU64,
     ahead: Mutex<Ahead>,
+    /// The view's chunks that were read from disk, which no one takes from a tile. Locked after `jobs`.
+    disk: Mutex<HashSet<(i32, i32)>>,
     more: Condvar,
 }
 impl Tiles {
@@ -193,6 +206,8 @@ impl Tiles {
     /// The tile to make `pos` with: a [`SMALL`] one around it where no tile is near, else its [`SIZE`] one.
     fn job(&self, pos: ChunkPos) -> Arc<Job> {
         let mut jobs = lock(&self.jobs);
+        // It is to be made, whatever was read before.
+        lock(&self.disk).remove(&(pos.x, pos.z));
         if let Some(job) = find(&jobs, pos) {
             return job;
         }
@@ -230,13 +245,36 @@ impl Tiles {
             next_run: AtomicUsize::new(0),
             runs_left: AtomicUsize::new(chunks / RUN),
             prepared: (0..chunks).map(|_| Mutex::default()).collect(),
+            left: (0..chunks).map(|_| AtomicBool::new(false)).collect(),
             untaken: AtomicUsize::new(chunks),
             waiting: Mutex::new(Some(Vec::new())),
             tile: OnceLock::new(),
             order: self.order.fetch_add(1, Relaxed),
         });
+        let disk = lock(&self.disk);
+        for index in 0..chunks {
+            let at = job.position(index);
+            if disk.contains(&(at.x, at.z)) {
+                job.leave(index);
+            }
+        }
         jobs.insert(key(&job), job.clone());
         job
+    }
+    /// The chunk was read from disk. Its tile no longer waits for it to be taken, which would keep it
+    /// among those [`Self::refill`] has no room beside.
+    fn loaded(&self, pos: ChunkPos) {
+        let view = lock(&self.ahead).view;
+        if !view.is_some_and(|(center, radius)| sees(center, radius, pos, [1, 1])) {
+            return;
+        }
+        let jobs = lock(&self.jobs);
+        lock(&self.disk).insert((pos.x, pos.z));
+        for job in jobs.values() {
+            if let Some(index) = job.index(pos) {
+                job.leave(index);
+            }
+        }
     }
     /// Forgets a tile whose chunks are all taken, and notes it as asked for. Unless a newer one of its
     /// place has replaced it, which chunks may be waiting for.
@@ -265,9 +303,7 @@ impl Tiles {
             return;
         }
         for index in run * RUN..(run + 1) * RUN {
-            let (x, z) = (index / job.size[1] as usize, index % job.size[1] as usize);
-            let at = ChunkPos::new(job.corner.x + x as i32, job.corner.z + z as i32);
-            *lock(&job.prepared[index]) = worker.gpu_prepare(at);
+            *lock(&job.prepared[index]) = worker.gpu_prepare(job.position(index));
         }
         let last = job.runs_left.fetch_sub(1, AcqRel) == 1;
         if last && job.tile.get().is_none() && !self.send(Some(job.clone())) {
@@ -283,6 +319,7 @@ impl Tiles {
         ahead.view = Some((center, radius));
         ahead.moved = true;
         ahead.next.clear();
+        lock(&self.disk).retain(|&(x, z)| sees(center, radius, ChunkPos::new(x, z), [1, 1]));
         ahead
             .asked
             .retain(|&(x, z)| sees(center, radius, ChunkPos::new(x, z), SIZE));
@@ -330,10 +367,17 @@ impl Tiles {
         while untouched < KEPT_TILES / 2
             && let Some(corner) = ahead.next.pop()
         {
+            // Nothing to make of a tile that is all on disk.
+            let disk = lock(&self.disk);
+            let mut of_tile = (0..SIZE[0]).flat_map(|x| (0..SIZE[1]).map(move |z| (x, z)));
+            if of_tile.all(|(x, z)| disk.contains(&(corner.x + x, corner.z + z))) {
+                continue;
+            }
+            drop(disk);
             ahead.asked.insert((corner.x, corner.z));
             if !jobs.contains_key(&(corner.x, corner.z, false)) {
-                self.insert(&mut jobs, corner, SIZE);
-                untouched += 1;
+                let job = self.insert(&mut jobs, corner, SIZE);
+                untouched += usize::from(job.untaken.load(Relaxed) == job.chunks());
             }
         }
     }
@@ -449,6 +493,10 @@ impl GpuTerrain {
     pub fn set_view(&self, center: ChunkPos, radius: i32) {
         self.tiles.set_view(center, radius);
     }
+    /// A chunk of the view was read from disk, so nothing will ask its tile for it.
+    pub fn loaded(&self, pos: ChunkPos) {
+        self.tiles.loaded(pos);
+    }
     /// Forgets the finished tiles: chunks no one has asked for yet, past the edge of the view.
     pub fn forget(&self) {
         lock(&self.tiles.jobs).retain(|_, job| job.tile.get().is_none());
@@ -503,13 +551,13 @@ impl GpuTerrain {
         let index = job.index(pos)?;
         let tile = job.tile.get()?;
         let prepared = lock(&job.prepared[index]).take()?;
-        let untaken = job.untaken.fetch_sub(1, Relaxed);
-        if untaken == job.chunks() {
+        let untaken = job.leave(index);
+        if untaken == Some(job.chunks()) {
             // Room for another tile. The lock, so that who prepares them doesn't miss it.
             drop(lock(&self.tiles.ahead));
             self.tiles.more.notify_all();
         }
-        if untaken == 1 {
+        if untaken == Some(1) {
             self.tiles.done(&job);
         }
         let tile = tile.as_ref()?;
@@ -857,6 +905,37 @@ mod tests {
         tiles.done(&new);
         assert!(lock(&tiles.jobs).is_empty());
         assert!(lock(&tiles.ahead).asked.contains(&(0, 0)));
+    }
+
+    /// Saved chunks are never taken from their tiles, which would fill the room for tiles ahead.
+    #[test]
+    fn chunks_read_from_disk_make_room_for_tiles_ahead() {
+        let tiles = Tiles::default();
+        let center = ChunkPos::new(8, 8);
+        tiles.set_view(center, 64);
+        // Read before anything was asked for: the middle's tile, all of it.
+        for x in 0..SIZE[0] {
+            for z in 0..SIZE[1] {
+                tiles.loaded(ChunkPos::new(x, z));
+            }
+        }
+        tiles.ask_for_view();
+        let jobs = || lock(&tiles.jobs).values().cloned().collect::<Vec<_>>();
+        let first = jobs();
+        assert_eq!(first.len(), KEPT_TILES / 2);
+        assert!(first.iter().all(|job| job.index(center).is_none()));
+        // One chunk of each from disk, and again: a tile counts it once.
+        for job in &first {
+            tiles.loaded(job.corner);
+            tiles.loaded(job.corner);
+            assert_eq!(job.untaken.load(Relaxed), job.chunks() - 1);
+        }
+        tiles.refill(&mut lock(&tiles.ahead));
+        assert_eq!(jobs().len(), KEPT_TILES);
+        // One that is to be made after all waits to be taken like any other.
+        let job = tiles.job(ChunkPos::new(0, 0));
+        assert_eq!(job.untaken.load(Relaxed), 1);
+        assert!(!job.left[0].load(Relaxed));
     }
 
     #[test]
