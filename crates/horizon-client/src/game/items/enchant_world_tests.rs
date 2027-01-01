@@ -46,6 +46,11 @@ fn with_pack(effects: Value, run: impl FnOnce(&mut Game<'_>)) {
             "kill @e[type=minecraft:armor_stand,tag=earlier]\nsummon minecraft:oak_boat ~2 ~ ~\n",
         )
         .unwrap();
+        fs::write(
+            data.join("function/replace_hand.mcfunction"),
+            "item replace entity @p weapon.mainhand with minecraft:diamond 3\n",
+        )
+        .unwrap();
         let definition = json!({
             "description":"test", "supported_items":["minecraft:iron_boots","minecraft:bow"],
             "weight":1, "max_level":1, "anvil_cost":1, "slots":["feet","mainhand"],
@@ -285,4 +290,111 @@ fn projectile_spawned_block_event_keeps_the_arrow_and_shooter() {
             assert_eq!(heard.owner, Some(Who::Player));
         },
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn survival_throws_leave_a_launch_functions_replacement_stack_intact() {
+    with_pack(
+        json!({"projectile_spawned":[{"effect":{"type":"run_function","function":"fixture:replace_hand"}}]}),
+        |game| {
+            assert!(game.run_command("gamemode survival"));
+            for item in [
+                "minecraft:snowball",
+                "minecraft:egg",
+                "minecraft:ender_pearl",
+                "minecraft:wind_charge",
+            ] {
+                let stack = enchanted(item);
+                *game.held_mut() = Some(stack.clone());
+                assert!(game.throw_item(&stack).unwrap());
+                assert_eq!(
+                    game.held(),
+                    Some(&ItemStack::new("minecraft:diamond", 3)),
+                    "{item}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn thrown_and_dispensed_tridents_emit_one_particle_at_launch() {
+    with_pack(
+        json!({"projectile_spawned":[{"effect":{
+            "type":"spawn_particles","particle":{"type":"flame"},
+            "horizontal_position":{"type":"entity_position"},
+            "vertical_position":{"type":"entity_position"},
+            "horizontal_velocity":{"base":0.0},
+            "vertical_velocity":{"base":0.0},"speed":0.0
+        }}]}),
+        |game| {
+            let stack = enchanted("minecraft:trident");
+            *game.held_mut() = Some(stack.clone());
+            game.particles.created_requests = Some(Vec::new());
+            game.release_trident(10);
+            game.shoot_trident_item(
+                Vec3::new(5.5, 65.5, 5.5),
+                [1.0, 0.0, 0.0],
+                &stack,
+                2.5,
+                0.0,
+                None,
+            );
+            let flames: Vec<_> = game
+                .particles
+                .created_requests
+                .take()
+                .unwrap()
+                .into_iter()
+                .filter_map(|(p, at, _)| (p.ty == ParticleType::Flame).then_some(at))
+                .collect();
+            assert_eq!(game.tridents.len(), 2);
+            let start = game.tridents[0].position;
+            assert_eq!(flames, [[start.x, start.y, start.z], [5.5, 65.5, 5.5]]);
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn bow_hooks_identify_the_arrow_even_when_launch_summons_a_boat() {
+    use std::sync::Mutex;
+    struct Shots(Arc<Mutex<Vec<u32>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Shots {
+        fn entity_shoot_bow(
+            &self,
+            _: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::EntityShootBowEvent<'_>,
+        ) {
+            self.0.lock().unwrap().push(event.projectile);
+        }
+    }
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![mod_api::ModEntry::new(
+        "shots",
+        Box::new(Shots(heard.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_pack(
+            json!({"projectile_spawned":[{"effect":{"type":"run_function","function":"fixture:obstacle"}}]}),
+            |game| {
+                game.creative = true;
+                let bow = enchanted("minecraft:bow");
+                *game.held_mut() = Some(bow.clone());
+                game.release_bow(&bow, 20);
+                let mut crossbow = enchanted("minecraft:crossbow");
+                crossbow.data_mut().charged = vec![ItemStack::new("minecraft:arrow", 1)];
+                *game.held_mut() = Some(crossbow.clone());
+                assert!(game.use_crossbow(&crossbow));
+                assert_eq!(game.boats.len(), 2);
+                let arrows: Vec<_> = game.creatures.projectiles.iter().map(|p| p.id).collect();
+                assert_eq!(arrows.len(), 2);
+                assert_eq!(*heard.lock().unwrap(), arrows);
+            },
+        );
+    });
 }

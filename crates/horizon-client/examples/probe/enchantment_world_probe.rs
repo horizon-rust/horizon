@@ -45,7 +45,7 @@ pub fn main() -> horizon_client::Result<()> {
             let next = block_transform::enchantment_state(
                 effect,
                 &items,
-                assets.registry,
+                &assets.registry,
                 |_| None,
                 &around,
                 &mut random,

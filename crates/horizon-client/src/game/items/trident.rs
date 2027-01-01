@@ -369,7 +369,7 @@ impl Game<'_> {
             join: Default::default(),
             id,
             loyalty,
-            stack: thrown,
+            stack: thrown.clone(),
             position: start,
             previous: start,
             velocity: projectile.velocity,
@@ -413,6 +413,7 @@ impl Game<'_> {
             last_state: None,
             size_answer: None,
         });
+        self.apply_on_projectile_spawned(id, &thrown);
         self.player_projectile_shot();
         // level.playSound(null, trident, sound, PLAYERS, 1, 1).
         let throw = LevelSound::new(&sound, [start.x, start.y, start.z], 1.0, 1.0)
@@ -492,6 +493,7 @@ impl Game<'_> {
         }
         t.owner_uuid = spawner_owner;
         self.tridents.push(t);
+        self.apply_on_projectile_spawned(id, stack);
     }
     /// The thrower's `PLAYER_HURT_ENTITY` for a trident hit: run as the
     /// guest that threw it, and not at all once they have left.

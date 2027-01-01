@@ -358,6 +358,7 @@ impl Game<'_> {
         let start = Vec3::new(pos.x, eye[1], pos.z);
         let mut proj = Projectile::new(ProjectileKind::WindCharge, start, Some(Who::Player));
         proj.shoot_from_rotation(self.pitch, self.yaw, 0.0, 1.5, 1.0, velocity, on_ground);
+        let slot = self.held_slot();
         self.spawn_projectile(proj, stack);
         let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
         // `level.playSound(null, player.getX/Y/Z, WIND_CHARGE_THROW, NEUTRAL,
@@ -371,14 +372,7 @@ impl Game<'_> {
         );
         self.award_stat("used", "minecraft:wind_charge", 1);
         self.swing_arm();
-        if !self.creative
-            && let Some(s) = self.held_mut().as_mut()
-        {
-            s.count -= 1;
-            if s.count == 0 {
-                *self.held_mut() = None;
-            }
-        }
+        self.consume_thrown_item(slot, stack);
         Ok(true)
     }
     /// A wind charge meeting an entity or a block (or flying too high).

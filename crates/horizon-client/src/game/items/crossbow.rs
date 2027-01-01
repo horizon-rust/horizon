@@ -552,11 +552,10 @@ impl Game<'_> {
                 // Flame: `spawn_projectile` runs EnchantmentHelper.onProjectileSpawned
                 // for the weapon the arrow was fired from.
                 arrow.shoot_own(dir, power, 1.0);
-                self.spawn_projectile(arrow, ammo);
-                let (player, name, projectile) = (
+                let projectile = self.spawn_projectile(arrow, ammo);
+                let (player, name) = (
                     horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid()),
                     self.acting_player_name().to_owned(),
-                    self.next_entity,
                 );
                 self.native_entity_shoot_bow(player, &name, projectile, power as f32);
             }

@@ -80,6 +80,17 @@ pub(super) fn float_provider(v: &Value) -> Option<FloatProvider> {
 }
 
 impl Game<'_> {
+    /// SnowballItem.use and WindChargeItem.use consume the stack they launched
+    /// from. A launch function can switch slots or put a different stack there.
+    pub(super) fn consume_thrown_item(&mut self, slot: usize, original: &ItemStack) {
+        if self
+            .stack_in(slot)
+            .is_some_and(|stack| stack.stack_id == original.stack_id && stack == original)
+        {
+            self.consume_slot_for_transfer(slot);
+        }
+    }
+
     /// `Projectile.spawnProjectile` once the shot is aimed: adds `projectile`
     /// to the level, then runs `applyOnProjectileSpawned` with `stack`, the
     /// item it was made from (the held or dispensed stack, an arrow's ammo).
@@ -183,6 +194,14 @@ impl Game<'_> {
                         )
                     })
                     .or_else(|| {
+                        self.tridents.iter().find(|t| t.id == id).map(|t| {
+                            (
+                                "minecraft:trident",
+                                [t.position.x, t.position.y, t.position.z],
+                            )
+                        })
+                    })
+                    .or_else(|| {
                         self.rockets.iter().find(|r| r.id == id).map(|r| {
                             (
                                 "minecraft:firework_rocket",
@@ -233,6 +252,8 @@ impl Game<'_> {
         if let SpawnedEffect::World = kind {
             let target = if self.spawned_projectile(id).is_some() {
                 Target::Projectile(id)
+            } else if self.tridents.iter().any(|t| t.id == id) {
+                Target::Trident(id)
             } else if self.rockets.iter().any(|r| r.id == id) {
                 Target::Rocket(id)
             } else {
@@ -271,6 +292,34 @@ impl Game<'_> {
                         [p.position.x, p.position.y, p.position.z],
                         volume,
                         pitch,
+                    ))
+                }
+                SpawnedEffect::AllOf | SpawnedEffect::World | SpawnedEffect::Inert => None,
+            }))
+        } else if let Some(index) = self.tridents.iter().position(|t| t.id == id) {
+            Some(self.tridents.update(index, |t| match kind {
+                SpawnedEffect::Ignite => {
+                    let ticks = (level_value(&effect["duration"], level) * 20.0).floor() as i32;
+                    t.fire_ticks = t.fire_ticks.max(ticks);
+                    None
+                }
+                SpawnedEffect::Impulse => {
+                    let impulse = look_impulse(effect, level, t.yaw, t.pitch);
+                    if impulse.is_finite() {
+                        t.velocity = t.velocity.add_vector(impulse);
+                    }
+                    t.needs_sync = true;
+                    None
+                }
+                SpawnedEffect::Sound => {
+                    let sound = level_sound(effect, level)?;
+                    let volume = float_provider(&effect["volume"])?;
+                    let pitch = float_provider(&effect["pitch"])?;
+                    Some((
+                        sound,
+                        origin,
+                        volume.sample(&mut t.random),
+                        pitch.sample(&mut t.random),
                     ))
                 }
                 SpawnedEffect::AllOf | SpawnedEffect::World | SpawnedEffect::Inert => None,
