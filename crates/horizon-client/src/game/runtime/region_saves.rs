@@ -812,16 +812,18 @@ mod tests {
                 game.take_save_ask((1, 1));
                 game.save_region_if_due();
                 assert_eq!(game.regions.saves.saved, 1);
+                // The others still write.
+                let disk = SaveDir::new(root.into(), LevelShape::OVERWORLD);
+                assert!(disk.raw_chunk(320, 0).is_some());
                 // What a neighbour hands over after the flush is written again.
                 game.regions.saves.resave = true;
                 game.write_crossed_entities();
                 let took = began.elapsed();
+                assert_eq!(game.regions.saves.due, None);
                 over.store(true, Ordering::Relaxed);
                 others.into_iter().for_each(|other| other.join().unwrap());
                 faults::set(root, None);
                 assert!(took < Duration::from_secs(10), "{took:?}");
-                let disk = SaveDir::new(root.into(), LevelShape::OVERWORLD);
-                assert!(disk.raw_chunk(320, 0).is_some());
             });
         });
     }

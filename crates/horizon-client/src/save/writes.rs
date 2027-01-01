@@ -877,8 +877,8 @@ impl SaveDir {
         self.sync_behind()
     }
 
-    /// [`Self::flush`] for what is queued by now. The regions of a level share its writer and go on queueing, so there
-    /// may always be something.
+    /// [`Self::flush`] for what is queued by now: all of it has been written or refused then. The regions of a level share
+    /// its writer and go on queueing, so there may always be something.
     pub fn flush_queued(&self) -> Result<()> {
         let last = {
             let count = (self.outstanding.count.lock()).map_err(|_| "writer poisoned")?;
