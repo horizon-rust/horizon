@@ -78,6 +78,19 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Recipe list parts",
+      "owner": "Mod API",
+      "design": 32806,
+      "level": "preview",
+      "items": [
+        "method:Host::recipes_of_type_part",
+        "type:RecipePart"
+      ],
+      "calls": [
+        "Host::recipes_of_type_part"
+      ]
     }
   ]
 }

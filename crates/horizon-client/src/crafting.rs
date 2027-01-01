@@ -483,6 +483,9 @@ fn custom_type(v: &Value) -> Option<&str> {
         .filter(|t| t.contains(':') && !t.starts_with("minecraft:"))
 }
 pub struct Recipes {
+    /// This table's own number, never 0 and never given again: two reads with the same one saw
+    /// the same recipes (`recipes_of_type_part`).
+    pub revision: u64,
     /// Decoded read-only recipes, retained for their serializers when synchronizing.
     pub mod_read_only: Vec<(String, mod_kinds::ModRecipe)>,
     mod_crafting: bool,
@@ -505,6 +508,11 @@ pub struct Recipes {
     cook_index: std::sync::OnceLock<CookIndex>,
     /// What mods added to the recipe property sets this load (`property_set`).
     property_additions: PropertyAdditions,
+}
+/// The `revision` of a new table.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 type CookIndex = HashMap<String, crate::fast_hash::FxHashMap<String, Vec<usize>>>;
 /// `MinMaxBounds.Ints` as (min, max) with the given defaults.
@@ -727,6 +735,7 @@ impl Crafter {
 impl Recipes {
     pub fn empty() -> Self {
         Self {
+            revision: next_revision(),
             mod_read_only: Vec::new(),
             mod_crafting: false,
             crafting: Vec::new().into(),
@@ -1197,6 +1206,7 @@ impl Recipes {
             .remove("minecraft:curse")
             .unwrap_or_default();
         Ok(Self {
+            revision: next_revision(),
             mod_read_only,
             mod_crafting: !mod_api::__private::parts_installation::crafting_recipe_kinds()
                 .is_empty(),

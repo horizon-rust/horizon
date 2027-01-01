@@ -181,18 +181,47 @@ impl TryIntoApi for std::sync::Arc<[horizon_client::crafting::RecipeSnapshot]> {
     type Api = std::sync::Arc<[mod_api::Recipe]>;
     type Error = StackReadError;
     fn try_into_api(&self) -> Result<Self::Api, Self::Error> {
-        let mut recipes = Vec::with_capacity(self.len());
-        for snapshot in self.iter() {
-            match snapshot.try_into_api() {
-                Ok(recipe) => recipes.push(recipe),
-                Err(error) => log::debug!(
-                    "recipes_of_type: skipping unrepresentable recipe {}: {error:?}",
-                    snapshot.id
-                ),
-            }
-        }
-        Ok(recipes.into())
+        Ok(representable_recipes(self).into())
     }
+}
+/// The recipes a mod can be given, in order; one that cannot be represented is left out.
+fn representable_recipes(
+    snapshots: &[horizon_client::crafting::RecipeSnapshot],
+) -> Vec<mod_api::Recipe> {
+    let mut recipes = Vec::with_capacity(snapshots.len());
+    for snapshot in snapshots {
+        match snapshot.try_into_api() {
+            Ok(recipe) => recipes.push(recipe),
+            Err(error) => log::debug!(
+                "recipes_of_type: skipping unrepresentable recipe {}: {error:?}",
+                snapshot.id
+            ),
+        }
+    }
+    recipes
+}
+/// The most positions one `recipes_of_type_part` covers: a wasm mod's call stays well under its
+/// 100 ms with tags of hundreds of items.
+const MAX_RECIPE_PART: u32 = 256;
+/// `recipes_of_type_part` of a type's `snapshots` in the table `revision`. Parts are cut by
+/// position in the table, so a recipe left out never moves the next part.
+pub fn recipe_part(
+    snapshots: &[horizon_client::crafting::RecipeSnapshot],
+    start: u32,
+    max: u32,
+    revision: u64,
+) -> mod_api::RecipePart {
+    let total = u32::try_from(snapshots.len()).unwrap_or(u32::MAX);
+    let start = start.min(total);
+    let end = start
+        .saturating_add(max.clamp(1, MAX_RECIPE_PART))
+        .min(total);
+    mod_api::RecipePart::new(
+        representable_recipes(&snapshots[start as usize..end as usize]),
+        (end < total).then_some(end),
+        total,
+        revision,
+    )
 }
 impl<T: TryIntoApi> TryIntoApi for Vec<T> {
     type Api = Vec<T::Api>;
@@ -1011,6 +1040,88 @@ pub fn block_metadata_table()
 mod recipe_list_tests {
     use super::*;
     use horizon_client::{crafting::RecipeSnapshot, items::ItemStack};
+
+    /// Nine recipes, those at positions 2, 3 and 5 naming an item nobody knows.
+    fn list_with_gaps() -> std::sync::Arc<[RecipeSnapshot]> {
+        mod_api::__private::resolve_items(["minecraft:stick"]).unwrap();
+        (0..9)
+            .map(|n| {
+                let mut recipe = RecipeSnapshot::new(
+                    format!("test:{n}"),
+                    "minecraft:crafting",
+                    serde_json::json!({}).into(),
+                );
+                let item = match n {
+                    2 | 3 | 5 => "unknown:missing_item",
+                    _ => "minecraft:stick",
+                };
+                recipe.results = vec![ItemStack::new(item, 1)];
+                recipe
+            })
+            .collect()
+    }
+    fn ids(recipes: &[mod_api::Recipe]) -> Vec<&str> {
+        recipes.iter().map(|recipe| recipe.id.as_str()).collect()
+    }
+
+    #[test]
+    fn joined_parts_are_the_whole_list_whatever_their_size() {
+        let list = list_with_gaps();
+        let whole = list.try_into_api().unwrap();
+        assert_eq!(
+            ids(&whole),
+            ["test:0", "test:1", "test:4", "test:6", "test:7", "test:8"]
+        );
+        for max in 1..=10 {
+            let (mut joined, mut start) = (Vec::new(), 0);
+            loop {
+                let part = recipe_part(&list, start, max, 7);
+                assert_eq!((part.total, part.revision), (9, 7));
+                joined.extend(part.recipes);
+                match part.next {
+                    Some(next) => {
+                        assert_eq!(next, start + max, "parts of {max}");
+                        start = next;
+                    }
+                    None => break,
+                }
+            }
+            assert_eq!(ids(&joined), ids(&whole), "parts of {max}");
+        }
+    }
+
+    #[test]
+    fn a_skipped_recipe_shortens_its_part_and_moves_no_other() {
+        let list = list_with_gaps();
+        // Left out at the end of one part and at the start of the next.
+        let part = recipe_part(&list, 0, 3, 1);
+        assert_eq!(
+            (ids(&part.recipes), part.next),
+            (vec!["test:0", "test:1"], Some(3))
+        );
+        let part = recipe_part(&list, 3, 3, 1);
+        assert_eq!((ids(&part.recipes), part.next), (vec!["test:4"], Some(6)));
+        // A part with nothing in it is not the end.
+        let part = recipe_part(&list, 2, 2, 1);
+        assert_eq!((part.recipes.len(), part.next), (0, Some(4)));
+    }
+
+    #[test]
+    fn part_bounds_are_limited() {
+        let list = list_with_gaps();
+        for start in [9, 10, u32::MAX] {
+            let part = recipe_part(&list, start, 5, 1);
+            assert_eq!((part.recipes.len(), part.next, part.total), (0, None, 9));
+        }
+        assert_eq!(recipe_part(&list, 0, 0, 1).next, Some(1), "0 counts as 1");
+        let part = recipe_part(&[], 0, 5, 1);
+        assert_eq!((part.recipes.len(), part.next, part.total), (0, None, 0));
+        let long: Vec<_> = list.iter().cloned().cycle().take(600).collect();
+        for max in [256, 257, u32::MAX] {
+            assert_eq!(recipe_part(&long, 0, max, 1).next, Some(256));
+        }
+        assert_eq!(recipe_part(&long, 512, u32::MAX, 1).next, None);
+    }
 
     #[test]
     fn bad_recipe_in_list_is_skipped_without_emptying_good_recipes() {

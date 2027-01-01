@@ -25,6 +25,34 @@ recipe types return `RecipeLookupError::NotMatchable`; use their JSON to build
 your own matching logic. See [Cache reload-stable recipe definitions](reload-stable-recipes.md)
 for a custom-type cache.
 
+## Reading a large list in parts
+
+`recipes_of_type` converts every recipe of the type in one call. A large pack has many
+thousands, and each ingredient carries the names of all its items, so that call can
+stall a tick or use up a Wasm mod's memory. `recipes_of_type_part(kind, start, max)`
+converts only the positions you ask for, at most 256 in a call. Use it to build your
+own smaller index over several ticks. Keeping every `Recipe` costs as much memory as
+reading the list at once.
+
+```rust,ignore
+{{#include ../../../examples/src/recipe_parts.rs:index}}
+```
+
+- Begin at 0 and go on at `next` until it is `None`. A part can be empty before the
+  end, where a recipe cannot be given to mods, so don't stop at an empty one.
+- All parts joined are what `recipes_of_type` answers, in the same order.
+- When `revision` differs from the first part's, the recipes were loaded again. Drop
+  what you have and begin at 0.
+- With many large tags, smaller parts keep a Wasm mod's call short. Measure with your pack.
+
+Begin after the recipes are published, and again after each reload:
+
+```rust,ignore
+{{#include ../../../examples/src/recipe_parts.rs:hooks}}
+```
+
+On a client, begin in `recipes_received` and read a part each client tick.
+
 ## Finding a recipe's recipe book ids
 
 A recipe viewer's "+" and its `transfer_recipe_check` and `place_recipe` take a

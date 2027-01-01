@@ -369,6 +369,21 @@ fn recipes_of_type_lists_only_what_the_game_parsed() {
     assert_eq!(listed[0].results[0].count, 2);
 }
 
+/// A reader of parts tells a reload by the revision, even one that changed no recipe.
+#[test]
+fn every_loaded_table_has_its_own_revision() {
+    let items = registry(&["stone", "stick"]);
+    let load = || {
+        let sources = ResolvedSources::default();
+        Recipes::from_resolved(&std::env::temp_dir(), &items, &PackOverlay::NONE, &sources)
+            .unwrap()
+            .revision
+    };
+    let revisions = [load(), load(), Recipes::empty().revision];
+    assert!(!revisions.contains(&0), "0 is no table");
+    assert_eq!(HashSet::from(revisions).len(), 3, "{revisions:?}");
+}
+
 #[test]
 fn recipe_rule_views_share_station_and_crafting_parses() {
     mod_platform::testing::with_recipe_types(&["example:machine"], || {
@@ -832,6 +847,7 @@ fn cooking_book() -> Recipes {
         })
         .collect::<Vec<_>>();
     Recipes {
+        revision: 0,
         mod_read_only: Vec::new(),
         mod_crafting: false,
         crafting: Vec::new().into(),
@@ -876,6 +892,7 @@ fn run(special: &Special, cells: &[ItemStack]) -> Option<ItemStack> {
 }
 fn run_in(context: &LoopContext, special: &Special, cells: &[ItemStack]) -> Option<ItemStack> {
     let recipes = Recipes {
+        revision: 0,
         mod_read_only: Vec::new(),
         mod_crafting: false,
         crafting: Vec::new().into(),

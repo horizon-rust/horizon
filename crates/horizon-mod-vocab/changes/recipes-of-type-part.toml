@@ -1,0 +1,3 @@
+ids = ["method:prelude::RecipesHost::recipes_of_type_part", "type:RecipePart"]
+why = "Reads a recipe type's list in parts of at most 256 positions, so a mod in a large pack can build its own index over several ticks without converting every recipe at once."
+migrate = "Additive. `recipes_of_type` is unchanged. To read in parts, call `host.recipes_of_type_part(kind, start, max)` from 0 and go on at `next` until it is `None`; begin again when `revision` changes."

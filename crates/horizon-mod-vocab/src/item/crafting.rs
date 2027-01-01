@@ -184,6 +184,40 @@ impl Recipe {
     }
 }
 
+/// One part of a recipe type's list, from `recipes_of_type_part`. Plain data: the game keeps
+/// nothing for its reader.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct RecipePart {
+    /// The part's recipes, in the order of `recipes_of_type`. Shorter than asked, or empty,
+    /// where a recipe cannot be represented; only `next` says whether the list goes on.
+    pub recipes: Vec<Recipe>,
+    /// The `start` of the next part, `None` at the end of the list.
+    pub next: Option<u32>,
+    /// How many positions the type has in the game's table, those of recipes left out included.
+    pub total: u32,
+    /// Which loaded recipe table this part is from: another one after every load. Parts with
+    /// different revisions do not belong together. 0 outside a world.
+    pub revision: u64,
+}
+impl RecipePart {
+    /// A part with these `recipes`, the `next` start, the `total` and the table's `revision`.
+    pub fn new(recipes: Vec<Recipe>, next: Option<u32>, total: u32, revision: u64) -> Self {
+        Self {
+            recipes,
+            next,
+            total,
+            revision,
+        }
+    }
+}
+impl crate::NoBackend for RecipePart {
+    fn no_backend() -> Self {
+        Self::new(Vec::new(), None, 0, 0)
+    }
+}
+
 /// Typed input to the engine's matched recipe lookup. Slot order is significant.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
