@@ -4611,6 +4611,12 @@ fn client_chunk_storage_parity_fixture() {
         use horizon_client::collisions::{SceneCollisions, no_collision_empty};
         use horizon_core::geometry::Aabb;
         let bounds = Aabb::new(Vec3::new(320.1, 64.1, 0.1), Vec3::new(320.9, 64.9, 0.9));
+        let plains = u32::from(game.res.biomes().id("minecraft:plains"));
+        let chunk = Arc::make_mut(game.world.chunks.get_mut(&(20, 0)).unwrap());
+        let section = Arc::make_mut(&mut chunk.sections[8]);
+        for i in 0..64 {
+            section.biomes.set(i, plains);
+        }
         for (x, empty) in [(40, true), (20, false)] {
             game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
                 x,
@@ -4626,6 +4632,7 @@ fn client_chunk_storage_parity_fixture() {
             assert_eq!(scene.cells_without_collision(bounds), empty);
             assert_eq!(game.world.is_air(game.world.block(320, 64, 0)), empty);
             assert_eq!(game.world.loaded(320, 0), !empty);
+            assert_eq!(game.precipitation(320, 64, 0), (!empty).then_some(false));
             assert_eq!(game.world.set(320, 64, 0, game.world.air).is_err(), empty);
         }
     });
