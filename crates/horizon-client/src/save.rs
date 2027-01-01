@@ -174,12 +174,12 @@ use block_entities::{
     known_block_entity_holder, merge_block_entity, normalize_block_entity_component_map,
 };
 pub(crate) use chunk_decode::{SavedNoiseBiomes, retain_entity_metadata};
+use chunk_decode::{
+    biome_at, chunk_status, decode_after_sections, decode_saved_column, decode_structure_refs,
+    fluid_id, holds_saved_blocks, noise_biomes, only_biomes_to_bake, record_status, sampled_biomes,
+};
 #[cfg(test)]
 use chunk_decode::{biome_palette, read_ticks};
-use chunk_decode::{
-    chunk_status, decode_after_sections, decode_saved_column, decode_structure_refs, fluid_id,
-    holds_saved_blocks, noise_biomes, only_biomes_to_bake, record_status, sampled_biomes,
-};
 pub use chunk_decode::{
     decode, decode_lit, decode_proto, decode_rest, decode_saved_full, decode_with, load_light,
 };
