@@ -12,8 +12,9 @@ def cases(cmd, setup):
     ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk},
            *setup(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone')]
     x, z = x0 + 8.5, z0 + 8.5
-    for n, damage in enumerate(('fly_into_wall', 'fall', 'falling_stalactite', f'indirect_magic at {x - 3} {y0} {z - 1}',
-                                f'magic at {x - 3} {y0} {z - 1}'), 1):
+    at = f' at {x - 3} {y0} {z - 1}'  # a source with no place knocks back in a random direction
+    for n, damage in enumerate(('fly_into_wall', 'fall', 'falling_stalactite' + at, 'indirect_magic' + at,
+                                'magic' + at), 1):
         uuid = f'0000d0f1-0000-0000-0000-{n:04x}00000001'
         ops += [cmd(f'/summon zombie {x} {y0} {z} {{UUID:[I;{0xd0f1},0,{n},1],PersistenceRequired:1b,Silent:1b,'
                     'IsBaby:0b,CanPickUpLoot:0b,Health:20f,'
