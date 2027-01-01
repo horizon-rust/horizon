@@ -1,4 +1,7 @@
 {
+  "Could not save mod changes.": "Could not save mod changes.",
+  "Saving mod changes. Try again in a moment.": "Saving mod changes. Try again in a moment.",
+  "The installed mod changed. Try again after the list refreshes.": "The installed mod changed. Try again after the list refreshes.",
   "No packs installed yet.": "No packs installed yet.",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each": "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID": "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID",

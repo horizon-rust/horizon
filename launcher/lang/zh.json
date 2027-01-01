@@ -1,4 +1,7 @@
 {
+  "Could not save mod changes.": "无法保存模组更改。",
+  "Saving mod changes. Try again in a moment.": "正在保存模组更改。请稍后重试。",
+  "The installed mod changed. Try again after the list refreshes.": "已安装的模组发生了变化。请在列表刷新后重试。",
   "No packs installed yet.": "尚未安装任何包。",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each": "批准一个必需的模组（使用 ID@VERSION:SHA256 安装或使用 ID@VERSION:enable 启用）。每个模组需单独指定一次",
   "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID": "批准一个必需的模组（使用 ID@VERSION:SHA256 安装或使用 ID@VERSION:enable 启用）。每个模组需单独指定一次，更新时请指定一个模组 ID",
