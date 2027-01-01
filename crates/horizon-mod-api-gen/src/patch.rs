@@ -27,6 +27,8 @@ pub struct Patched {
     /// The expression that builds the copy's installation result, from the patch crate's root;
     /// none for a published loop's generic function, which has no cell: its entry's copy calls it.
     pub install: Option<String>,
+    /// With a reload-capable SDK, the expression for the same copy without publishing it.
+    pub plan: Option<String>,
 }
 
 /// The patch crate's library source and the copies in it.
@@ -89,6 +91,8 @@ pub struct LoopSlot {
 /// What a mod set adds to the patch crate beside its copies.
 #[derive(Debug, Clone, Default)]
 pub struct Extras {
+    /// The SDK also exposes typed constructors that leave publication to the host.
+    pub plan: bool,
     pub modules: Vec<SupportModule>,
     pub bridges: Vec<Bridge>,
     /// The loops whose entries are among the targets, with their slots.
@@ -871,6 +875,26 @@ pub fn generate(
         let install = format_ident!("__fnr_install_{}", name);
         let constructor = format_ident!("__fnr_{}", name);
         let module_path = found.module.split("::").skip(1).collect::<Vec<_>>();
+        // Method installer names include the original type and trait names.
+        let installer_attrs = quote! {
+            #[doc(hidden)]
+            #[allow(non_snake_case)]
+        };
+        let planner = |install: &syn::Ident,
+                       constructor: &syn::Ident,
+                       owner: proc_macro2::TokenStream,
+                       replacement: proc_macro2::TokenStream| {
+            extras.plan.then(|| {
+                let plan = format_ident!("__fnr_plan{install}");
+                let slot = format_ident!("__fnr_plan{constructor}");
+                quote! {
+                    #installer_attrs
+                    pub fn #plan() -> (&'static ::std::sync::atomic::AtomicPtr<()>, *mut ()) {
+                        #owner::#slot(#replacement)
+                    }
+                }
+            })
+        };
         let (copy, id, install) = match &found.owner {
             None => {
                 node.own.insert(name.to_string());
@@ -880,8 +904,10 @@ pub fn generate(
                 let original: syn::Path =
                     syn::parse_str(&original_path(&source.libraries, &found.module))
                         .expect("a module path");
+                let plan = planner(&install, &constructor, quote!(#original), quote!(#name));
                 (
                     quote! {
+                        #plan
                         #(#attrs)*
                         pub #sig #block
 
@@ -956,9 +982,15 @@ pub fn generate(
                     } else {
                         quote!(#trait_name<#(#trait_args),*>)
                     };
+                    let plan = planner(
+                        &install,
+                        &constructor,
+                        quote!(<#elided>),
+                        quote!(<#elided as #trait_ref>::#method),
+                    );
                     quote! {
-                        #[doc(hidden)]
-                        #[allow(non_snake_case)]
+                        #plan
+                        #installer_attrs
                         pub fn #install() -> bool {
                             <#elided>::#constructor(<#elided as #trait_ref>::#method)
                         }
@@ -997,11 +1029,12 @@ pub fn generate(
             }
         };
         node.copies.push(copy);
+        let path = format!("{patch_name}::{}", module_path.join("::"));
         patched.push(Patched {
             target: target.clone(),
             id,
-            install: (!loop_generic)
-                .then(|| format!("{patch_name}::{}::{install}()", module_path.join("::"))),
+            install: (!loop_generic).then(|| format!("{path}::{install}()")),
+            plan: (extras.plan && !loop_generic).then(|| format!("{path}::__fnr_plan{install}()")),
         });
     }
     for module in &extras.modules {
@@ -2646,8 +2679,7 @@ mod tests {
                 target: "horizon_client::game::Game".into(),
                 member: Some("ticks_until_autosave".into()),
             }],
-            idents: BTreeSet::new(),
-            loops: Vec::new(),
+            ..Extras::default()
         };
         let crate_ = generate_here(
             &["horizon_client::game::autosave::Game<'_>::next_autosave_interval".into()],
@@ -2685,8 +2717,7 @@ mod tests {
                     member: Some("no_such_field".into()),
                     ..extras.bridges[0].clone()
                 }],
-                idents: BTreeSet::new(),
-                loops: Vec::new(),
+                ..Extras::default()
             },
         )
         .unwrap_err();

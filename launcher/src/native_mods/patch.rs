@@ -23,7 +23,14 @@ pub(super) const CRATE: &str = "horizon_patched";
 /// generated `main` installs.
 pub(super) struct Patch {
     pub rlibs: Vec<(String, PathBuf)>,
-    pub installs: Vec<String>,
+    pub installs: Vec<Install>,
+}
+
+/// Both entry points use the same target name and owners. An older SDK
+/// supports only the startup installer.
+pub(super) struct Install {
+    pub startup: String,
+    pub plan: Option<String>,
 }
 
 fn install_expression(target: &str, mods: &[&str], install: &str) -> String {
@@ -138,7 +145,7 @@ fn extras(bundles: &[&Bundle]) -> Result<api_gen::patch::Extras, String> {
 pub(super) struct Prepared<'a> {
     pub dir: PathBuf,
     pub names: Vec<String>,
-    pub installs: Vec<String>,
+    pub installs: Vec<Install>,
     /// The mods whose helpers the crates may call.
     pub bundles: Vec<&'a Bundle>,
     count: usize,
@@ -678,6 +685,8 @@ pub(super) fn prepare<'a>(
     // The generator refuses targets the staged game cannot replace.
     let mut extras = extras(&bundles)?;
     extras.loops = loops;
+    extras.plan =
+        super::api::template(&game.join(super::api_route::TEMPLATE))?.contains("/* MOD_PLAN */");
     let generated = api_gen::patch::generate(&source, CRATE, &targets, &extras, &index);
     let refusals: Vec<String> = match &generated {
         Ok(_) => Vec::new(),
@@ -828,7 +837,11 @@ pub(super) fn prepare<'a>(
                 }
                 mods.sort_unstable();
                 mods.dedup();
-                Some(install_expression(&p.target, &mods, p.install.as_ref()?))
+                let row = |call: &String| install_expression(&p.target, &mods, call);
+                Some(Install {
+                    startup: row(p.install.as_ref()?),
+                    plan: p.plan.as_ref().map(row),
+                })
             })
             .collect(),
         bundles,

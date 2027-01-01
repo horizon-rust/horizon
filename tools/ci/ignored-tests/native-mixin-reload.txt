@@ -1,0 +1,1 @@
+horizon-client game::integrated::tests::a_mixin_reload_waits_for_its_server_task_and_drops_disconnected_requests lib daily resources

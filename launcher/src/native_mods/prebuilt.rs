@@ -421,6 +421,12 @@ pub(super) struct Package {
 }
 
 impl Package {
+    /// Includes the hashes of the SDK artifacts. A republished SDK for the
+    /// same source commit may carry a different Rust ABI.
+    pub(super) fn identity_hash(&self) -> Result<String, String> {
+        library_record::sha256(&self.runtime.join(IDENTITY))
+    }
+
     /// The slices under the build folder `build`.
     pub(super) fn at(build: &Path) -> Self {
         Self {
@@ -1087,50 +1093,14 @@ pub(super) fn compile(
         installed.push(rlibs.remove(id).expect("compiled in resolution order").path);
     }
     if let Some(patch) = patch {
-        let source = out.join("horizon_patch.rs");
-        let template = api::template(&game.join(super::api_route::TEMPLATE))?;
-        let mut entry = library_entry(
-            &template,
-            &[],
-            sdk.commit(),
-            "horizon_patch",
-            "0",
-            &patch.installs,
-        );
-        entry.push_str(PATCH_HOST_LINK);
-        fs::write(&source, &entry).map_err(|e| e.to_string())?;
-        let library = out.join(dylib_name("horizon_patch"));
-        let mut hash = Sha256::new();
-        hash.update(&entry);
-        for (_, path) in &patch.rlibs {
-            hash.update(fs::read(path).map_err(|e| e.to_string())?);
-        }
-        let fingerprint = format!("{:x}", hash.finalize());
-        let saved = library.with_extension("fingerprint");
-        let unchanged =
-            library.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
-        let mut cmd = rustc(rust, game, out, "2024");
-        cmd.args(["--crate-type", "dylib", "--crate-name", "horizon_patch"]);
-        for (name, path) in wrapper_externs(&deps)? {
-            cmd.arg("--extern")
-                .arg(format!("{name}={}", path.display()));
-        }
-        for (name, path) in &patch.rlibs {
-            cmd.arg("--extern")
-                .arg(format!("{name}={}", path.display()));
-        }
-        cmd.arg("-o").arg(&library).arg(source);
-        if !unchanged {
-            super::run_verbose(
-                cmd,
-                tr("Compiling the patch library"),
-                diagnostics.verbose,
-                |_| {},
-            )?;
-            fs::write(saved, fingerprint).map_err(|e| e.to_string())?;
-        }
-        super::library_record::validate_exports(&library, "horizon_patch")?;
-        super::library_record::stamp(&library, sdk.commit(), "horizon_patch", "0", true)?;
+        let library = link_patch(
+            game,
+            out,
+            &sdk,
+            patch,
+            |edition| rustc(rust, game, out, edition),
+            diagnostics.verbose,
+        )?;
         installed.push(library);
     }
     if diagnostics.timings {
@@ -1140,6 +1110,152 @@ pub(super) fn compile(
         package.runtime.join("bin").join(crate::backend::CLIENT),
         installed,
     ))
+}
+
+fn link_patch(
+    game: &Path,
+    out: &Path,
+    sdk: &Identity,
+    patch: super::patch::Patch,
+    compiler: impl Fn(&str) -> Command,
+    verbose: bool,
+) -> Result<PathBuf, String> {
+    let source = out.join("horizon_patch.rs");
+    let template = api::template(&game.join(super::api_route::TEMPLATE))?;
+    let mut entry = library_entry(
+        &template,
+        &[],
+        sdk.commit(),
+        "horizon_patch",
+        "0",
+        &patch.installs,
+    );
+    entry.push_str(PATCH_HOST_LINK);
+    fs::write(&source, &entry).map_err(|e| e.to_string())?;
+    let library = out.join(dylib_name("horizon_patch"));
+    let mut hash = Sha256::new();
+    hash.update(&entry);
+    for (_, path) in &patch.rlibs {
+        hash.update(fs::read(path).map_err(|e| e.to_string())?);
+    }
+    let fingerprint = format!("{:x}", hash.finalize());
+    let saved = library.with_extension("fingerprint");
+    let unchanged =
+        library.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
+    let mut cmd = compiler("2024");
+    cmd.args(["--crate-type", "dylib", "--crate-name", "horizon_patch"]);
+    for (name, path) in wrapper_externs(&game.join("deps"))? {
+        cmd.arg("--extern")
+            .arg(format!("{name}={}", path.display()));
+    }
+    for (name, path) in &patch.rlibs {
+        cmd.arg("--extern")
+            .arg(format!("{name}={}", path.display()));
+    }
+    cmd.arg("-o").arg(&library).arg(source);
+    if !unchanged {
+        super::run_verbose(cmd, tr("Compiling the patch library"), verbose, |_| {})?;
+        fs::write(saved, fingerprint).map_err(|e| e.to_string())?;
+    }
+    super::library_record::validate_exports(&library, "horizon_patch")?;
+    super::library_record::stamp(&library, sdk.commit(), "horizon_patch", "0", true)?;
+    Ok(library)
+}
+
+/// Link the copies against the exact mod images loaded at startup. Nothing in
+/// this path builds a mod, runs Cargo, publishes an installation or changes a profile.
+pub(super) fn reload(
+    rust: &Toolchain,
+    package: &Package,
+    folder: &Path,
+    projects: &[api::Project<'_>],
+    rows: &[library_record::Library],
+    verbose: bool,
+    progress: &dyn Fn(super::Step),
+) -> Result<Option<library_record::Library>, String> {
+    let builds = super::root().join("prebuilt-build");
+    let key = kept_build(rust, package)?;
+    let out = builds.join(format!("reload-{key}"));
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    crate::storage::mark_used(&out).map_err(super::cache_error)?;
+    let game = package.whole(&builds.with_file_name("prebuilt-package"))?;
+    let sdk = identity(&game)?;
+    if !api::template(&game.join(super::api_route::TEMPLATE))?.contains("/* MOD_PLAN */") {
+        return Err(
+            tr("This SDK predates mixin reload. Update the game and restart to apply.").into(),
+        );
+    }
+    let mut libs = std::collections::HashMap::new();
+    let mut names = std::collections::HashMap::new();
+    for project in projects {
+        let id = project.bundle.manifest.id.as_str();
+        let name = project.crate_name();
+        let row = rows
+            .iter()
+            .find(|row| row.kind == "mod" && row.mod_id == id)
+            .ok_or_else(super::reload::restart)?;
+        let path = folder.join(dylib_name(&name));
+        if row.file != dylib_name(&name) || library_record::sha256(&path)? != row.sha256 {
+            return Err(super::reload::restart());
+        }
+        libs.insert(
+            id,
+            Compiled {
+                path,
+                link: Link {
+                    identity: row.identity.clone(),
+                    sha256: row.sha256.clone(),
+                    build: row.sha256.clone(),
+                },
+            },
+        );
+        names.insert(id, name);
+    }
+    // Metadata of providers (registry dependencies and internals facades)
+    // lives in the same SDK-keyed cache as in the original compilation.
+    let registry = builds.join(&key).join("target");
+    let compiler = |edition: &str| {
+        let mut cmd = rustc(rust, &game, &out, edition);
+        for path in [
+            folder.to_owned(),
+            builds.join(format!("rustc-{key}")),
+            registry.join(rust.host.target).join("release/deps"),
+            registry.join("release/deps"),
+        ] {
+            cmd.arg("-L").arg(format!("dependency={}", path.display()));
+        }
+        cmd
+    };
+    let Some(patch) = super::patch::build(
+        rust, &game, &out, projects, &libs, &names, &sdk, compiler, verbose, progress,
+    )
+    .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let library = link_patch(&game, &out, &sdk, patch, compiler, verbose)?;
+    let mut row = library_record::collect(std::slice::from_ref(&library))?
+        .pop()
+        .ok_or_else(super::reload::restart)?;
+    // A fresh copy, never a hard link to a compiler output or an overwrite
+    // of a mapped image. The host also refuses to load a name twice.
+    let mut fresh = tempfile::Builder::new()
+        .prefix("horizon-reload-")
+        .suffix(std::env::consts::DLL_SUFFIX)
+        .tempfile_in(folder)
+        .map_err(|e| e.to_string())?;
+    std::io::copy(
+        &mut fs::File::open(library).map_err(|e| e.to_string())?,
+        &mut fresh,
+    )
+    .map_err(|e| e.to_string())?;
+    let (_, path) = fresh.keep().map_err(|e| e.to_string())?;
+    row.file = path
+        .file_name()
+        .expect("fresh patch file")
+        .to_string_lossy()
+        .into_owned();
+    Ok(Some(row))
 }
 
 pub(super) fn refuse_closure_rlib(id: &str, name: &str, path: &Path) -> Result<(), String> {
@@ -1170,9 +1286,25 @@ pub(super) fn library_entry(
     build: &str,
     id: &str,
     version: &str,
-    installs: &[String],
+    installs: &[super::patch::Install],
 ) -> String {
+    let plan = if id == "horizon_patch" && template.contains("/* MOD_PLAN */") {
+        let rows = installs
+            .iter()
+            .map(|row| format!("{},\n", row.plan.as_ref().expect("reload-capable SDK")))
+            .collect::<String>();
+        format!(
+            r#"
+#[unsafe(no_mangle)]
+pub fn horizon_native_plan_v1() -> Vec<(&'static str, &'static [&'static str], (&'static std::sync::atomic::AtomicPtr<()>, *mut ()))> {{
+    vec![{rows}]
+}}"#
+        )
+    } else {
+        String::new()
+    };
     api::main_rs(template, mods)
+        .replace("/* MOD_PLAN */", &plan)
         .replace("mod_0::", "crate::")
         .replace(
             "/* NATIVE_BUILD */",
@@ -1182,7 +1314,7 @@ pub(super) fn library_entry(
             "/* MOD_REDIRECTS */",
             &installs
                 .iter()
-                .map(|i| format!("{i},\n"))
+                .map(|i| format!("{},\n", i.startup))
                 .collect::<String>(),
         )
 }
@@ -1301,14 +1433,7 @@ pub(super) fn compile_mod<'a>(
     // Compile an isolated copy of the mod crate.
     let staged = out.join("staged").join(id);
     super::copy_bundle(project.bundle, &staged)?;
-    let source = staged.join(
-        project
-            .cargo
-            .get("lib")
-            .and_then(|l| l.get("path"))
-            .and_then(toml::Value::as_str)
-            .unwrap_or("src/lib.rs"),
-    );
+    let source = staged.join(project.lib_path());
     let mut cmd = rustc(edition);
     fs::write(source.with_file_name("__horizon_entry.rs"), entry).map_err(|e| e.to_string())?;
     let mut root = fs::read_to_string(&source).map_err(|e| e.to_string())?;
@@ -1357,7 +1482,10 @@ pub(super) fn compile_mod<'a>(
     let version = &project.bundle.manifest.version;
     let identity = library_record::identity(build, id, version);
     let library = keep_library(library, identity, hash, &links, || {
-        cmd.arg("--out-dir").arg(out).arg(&source);
+        cmd.arg("--emit=link,dep-info")
+            .arg("--out-dir")
+            .arg(out)
+            .arg(&source);
         super::run_verbose(cmd, &compiling(id), verbose, |_| {})
     })?;
     library_record::validate_exports(&library.path, id)?;
@@ -1428,7 +1556,7 @@ pub fn compiling(id: &str) -> String {
 /// builds, with which crates, the cargo arguments, the compiler plan or how it stages. A build
 /// made by other rules is not used again, neither cargo's output nor the finished one: the next
 /// Play builds anew, and a mod those rules left out gets its chance.
-pub(crate) const RULES: u32 = 5;
+pub(crate) const RULES: u32 = 6;
 
 /// The folder a registry build's cargo output is kept in, under `native/prebuilt-build`: one per
 /// game build, Rust toolchain and launcher settings ([`RULES`]). Inside one, cargo's

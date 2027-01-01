@@ -7,6 +7,68 @@ restart" to seconds. It builds on the registry v2 ([registry-v2.md](registry-v2.
 [mods.md](../mods.md), the native mods of [native-mods.md](../native-mods.md) and the plan in
 [#7386](https://github.com/horizon-rust/horizon/issues/7386).
 
+## Developer update for #31100
+
+The prebuilt route now compiles merged copies of the affected functions into a
+separate patch library. This makes [mixin-only reload](../modding/src/how-to/native-mods.md#reload-a-mixin-during-development)
+possible without unloading any Rust library. The sections after this update
+describe the earlier source-build design.
+
+* The launcher records a digest of each installed project's inputs outside its
+  mixin rows and exclusive helpers. Compiler dependency files identify helpers
+  that are also compiled into the mod. The normal startup installer still
+  claims an empty slot once.
+* An opted-in host exposes `reload-mixins info` only through local control. The
+  launcher checks the startup record digest, takes a private source snapshot,
+  verifies the SDK inventory and the hashes of the installed mod libraries,
+  then links only the patch against those libraries. Each candidate gets a
+  new file beside the executable. An explicit empty set clears the last
+  replacement. A missing or malformed patch field fails the request.
+  The host remembers helper files introduced by successful reloads while
+  they remain on disk. Removing their mixin rows can then restore the
+  original functions without changing the startup record.
+* The host validates the filename, hash and build identity before asking the
+  library for its plan. SDK-generated functions type-check each replacement
+  and return its actual slot and address. The socket carries no addresses.
+  The game thread (the server thread in a local world) checks the entire plan,
+  then publishes the new pointers, clears omitted slots and recomputes the
+  mixin contribution to hook dispatch. No hook factories run again. An
+  integrated server sends the control reply when its task completes and
+  skips queued requests whose caller disconnected. Open scenes refresh
+  which block entities can tick on their next draw.
+* Publication is serialized between ticks. The existing acquire read in each
+  function remains unchanged. Each release store changes one slot, so workers
+  may observe different generations during publication. A library is pinned
+  from the moment it opens, including on subsequent refusal.
+
+Run `python3 tools/ci/mixin_reload_check.py LAUNCHER SDK RESOURCES` with a
+local Linux server SDK to measure command-to-observation latency and exercise
+the successful and refused paths. `python3 tools/fn_replace/bench.py BEFORE AFTER`
+compares idle and patched calls in two identically built SDKs.
+
+On Linux x86-64 (Ryzen 5 7500F, Rust 1.99.1, debug launcher, local SDK
+with optimization level 1), a server running the four targets in
+`fnr_alpha` reported the changed helper in 3.60 s
+and vanilla output 2.10 s after removing its overwrite. Clearing the last
+three targets took 0.20 s. These times include starting the launcher, building
+with a warm toolchain, sending the command and observing `tick query`.
+With a locally signed SDK and both `fnr_alpha` and `fnr_beta` (seven mixins
+on four functions), the same edit took 3.50 s. A headless client built by
+the launcher also showed both versions of the helper in the same open world
+over the authenticated loopback endpoint.
+
+The flag-off dispatch benchmark used the default release server SDK settings
+on a Linux x86-64 Blacksmith Testbox with Rust 1.99.1. Each median covers
+15 alternating rounds of 200 million calls to `autosave_interval` on one
+pinned CPU core. Disassembly showed the same dispatch instructions apart
+from relocated addresses. The measurements showed no added cost on this path
+and do not establish a speedup.
+
+| SDK | Idle (ns/call) | With an installed copy (ns/call) |
+| --- | ---: | ---: |
+| Base `0257823f652` | 1.196 | 1.288 |
+| Mixin reload available, flag off | 1.140 | 1.283 |
+
 ## Where things stand
 
 | | Install | Turn on or off | Change |

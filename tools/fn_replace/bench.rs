@@ -41,6 +41,7 @@ fn main() {
         g::autosave_interval
     };
     let check = f(1.0);
+    assert_eq!(check, if mode == "patched" { 600 } else { 300 });
     let started = Instant::now();
     let mut sum = 0i64;
     for i in 0..calls {
@@ -48,7 +49,7 @@ fn main() {
     }
     let elapsed = started.elapsed();
     println!(
-        "{mode}: {:.2} ns/call (f(1.0) = {check}, sum {sum})",
+        "{mode}: {:.3} ns/call (f(1.0) = {check}, sum {sum})",
         elapsed.as_nanos() as f64 / calls as f64
     );
 }

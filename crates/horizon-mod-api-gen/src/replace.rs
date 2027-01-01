@@ -1300,13 +1300,22 @@ fn rewrite(
         };
         let entry = read(&reader, slot);
         let direct = install(slot);
-        let items = quote! {
-            #entry
+        let installer_attrs = quote! {
             #[doc(hidden)]
             #[inline]
             #[allow(dead_code, non_snake_case, clippy::all)]
+        };
+        let plan = quote::format_ident!("__fnr_plan{installer}");
+        let items = quote! {
+            #entry
+            #installer_attrs
             pub fn #installer(replacement: #ty) -> bool {
                 #direct
+            }
+            // Hand the host the same typed replacement, without publishing it yet.
+            #installer_attrs
+            pub fn #plan(replacement: #ty) -> (&'static ::std::sync::atomic::AtomicPtr<()>, *mut ()) {
+                (&crate::__REPLACE[#slot], replacement as *mut ())
             }
         };
         let items = match function.owner {
@@ -1463,7 +1472,10 @@ mod tests {
                 _ => panic!("{out}"),
             })
             .collect();
-        assert_eq!(names, ["__fnr_read_slot_0", "__fnr_next"]);
+        assert_eq!(
+            names,
+            ["__fnr_read_slot_0", "__fnr_next", "__fnr_plan__fnr_next"]
+        );
         assert_eq!(out.lines().count(), 5);
     }
 

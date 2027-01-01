@@ -678,6 +678,28 @@ fn native_build_sync_is_explicit_and_never_selects_an_instance() {
 }
 
 #[test]
+fn native_reload_requires_an_explicit_folder_and_trust_each_time() {
+    let parse = |args: &[&str]| {
+        Cli::try_parse_from(
+            [
+                &[
+                    "horizon-launcher",
+                    "native-build",
+                    "--reload-mixins",
+                    "local.sock",
+                ],
+                args,
+            ]
+            .concat(),
+        )
+    };
+    assert!(parse(&["mods", "--trust-native-code"]).is_ok());
+    assert!(parse(&["mods"]).is_err());
+    assert!(parse(&["--trust-native-code"]).is_err());
+    assert!(parse(&["mods", "--trust-native-code", "--server-output", "engine"]).is_err());
+}
+
+#[test]
 fn native_build_export_mode_needs_a_folder_and_refuses_an_instance() {
     let parse = |args: &[&str]| {
         Cli::try_parse_from(

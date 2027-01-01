@@ -213,6 +213,7 @@ impl LaunchArguments {
                     break;
                 }
                 "--developer-single-player"
+                | "--allow-mixin-reload"
                 | "--game-tests"
                 | "--fullscreen"
                 | "--profile"

@@ -130,7 +130,8 @@ pub(crate) fn installed() -> Option<&'static Installed> {
 
 /// Per-hook "some installed mod subscribes, or a mixin patched it" bits for the production
 /// `listened` fast path: set by `note_patched` at startup and by `install`, which the OnceLock
-/// admits exactly once per process, both before any tick runs. One relaxed load answers `listened` with no OnceLock read and no pointer chase
+/// admits exactly once per process, both before any tick runs. A developer reload
+/// recomputes the union at a tick boundary. One relaxed load answers `listened` with no OnceLock read and no pointer chase
 /// through `Installed` into the subscriber starts. Tests keep the table lookup below: their
 /// thread-local installs can replace the list, which shared bits could not follow.
 #[cfg(not(any(test, feature = "testing")))]
@@ -235,6 +236,10 @@ fn patched_hooks<'a>(hooks: &[&str], targets: impl Iterator<Item = &'a str>) -> 
 /// Record the native functions mixins patched, so a hook a mixin injects into counts as listened.
 /// Each call adds to what earlier calls recorded.
 pub(crate) fn note_patched<'a>(targets: impl Iterator<Item = &'a str>) {
+    update_patched(targets, false);
+}
+
+pub(crate) fn update_patched<'a>(targets: impl Iterator<Item = &'a str>, replace: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let fresh = || {
         (0..generated::HOOK_COUNT)
@@ -253,10 +258,13 @@ pub(crate) fn note_patched<'a>(targets: impl Iterator<Item = &'a str>) {
         .iter()
         .enumerate()
     {
-        if *hit {
-            flags[hook].store(true, Ordering::Relaxed);
+        if *hit || replace {
+            flags[hook].store(*hit, Ordering::Relaxed);
             #[cfg(not(any(test, feature = "testing")))]
-            LISTENED_BITS[hook].store(true, Ordering::Relaxed);
+            LISTENED_BITS[hook].store(
+                *hit || installed().is_some_and(|mods| mods.subscribers.contains_any(hook)),
+                Ordering::Relaxed,
+            );
         }
     }
 }
@@ -810,6 +818,18 @@ mod patched_tests {
             *super::patched_hooks(&hooks, rows.into_iter()),
             [true, false, false]
         );
+    }
+
+    #[test]
+    fn replacing_mixins_closes_removed_gates_and_opens_new_ones() {
+        use crate::generated::{HOOK_TARGETS, HookId};
+        let target = |hook: HookId| HOOK_TARGETS[hook as usize];
+        super::note_patched([target(HookId::ClientChat)].into_iter());
+        crate::__private::replace_patched(&[target(HookId::CraftingRemainder)]);
+        assert!(!super::listened(HookId::ClientChat));
+        assert!(crate::__private::has_part_hook(HookId::CraftingRemainder));
+        crate::__private::replace_patched(&[]);
+        assert!(!crate::__private::has_part_hook(HookId::CraftingRemainder));
     }
 
     #[test]

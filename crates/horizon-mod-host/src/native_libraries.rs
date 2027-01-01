@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod reload;
+
 /// Commit used for the pinned SDK ABI.
 pub const GAME_BUILD_ID: &str = env!("HORIZON_GAME_BUILD_ID");
 /// Compiler release used for the pinned Rust ABI.
@@ -16,6 +18,8 @@ pub const RUSTC_VERSION: &str = env!("HORIZON_RUSTC_VERSION");
 #[derive(Deserialize)]
 struct Record {
     libraries: Vec<Library>,
+    #[serde(default)]
+    mixin_reload: bool,
 }
 #[derive(Deserialize)]
 struct Library {
@@ -188,57 +192,25 @@ fn verify(folder: &Path, libraries: &[Library]) -> Result<(), StartupError> {
 
 fn load(
     folder: &Path,
+    allow_reload: bool,
 ) -> Result<Vec<&'static mod_api::__private::native::NativeMod>, StartupError> {
     let path = folder.join("native-mods.json");
-    let record = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<Record>(&bytes)
-            .map_err(|e| StartupError::ParseRecord(path, e))?,
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(StartupError::ReadRecord(path, e)),
     };
+    let record =
+        serde_json::from_slice::<Record>(&bytes).map_err(|e| StartupError::ParseRecord(path, e))?;
     verify(folder, &record.libraries)?;
     let mut loaded = Vec::new();
     for row in &record.libraries {
         horizon_client::spans::startup::tick("mods.open");
-        let path = folder.join(&row.file);
-        // SAFETY: loading native code is an explicit trust boundary. Keep every handle forever,
-        // including on refusal, so returned Rust references and function pointers never dangle.
-        let library: libloading::Library = unsafe {
-            #[cfg(windows)]
-            {
-                libloading::os::windows::Library::load_with_flags(&path, 0x100 | 0x1000)
-                    .map(Into::into)
-            }
-            #[cfg(not(windows))]
-            {
-                libloading::Library::new(&path)
-            }
-        }
-        .map_err(|e| row.error(folder, LibraryFailure::Open(e)))?;
-        let library = Box::leak(Box::new(library));
-        unsafe {
-            let build = row.build(folder, library)?;
-            let pointer = build();
-            if pointer.is_null() {
-                return Err(row.error(folder, LibraryFailure::NullIdentity));
-            }
-            let identity = CStr::from_ptr(pointer)
-                .to_str()
-                .map_err(|e| row.error(folder, LibraryFailure::DecodeIdentity(e)))?;
-            if identity != row.identity
-                || identity.split_whitespace().next() != Some(GAME_BUILD_ID)
-                || identity.split_whitespace().last() != Some(RUSTC_VERSION)
-            {
-                return Err(row.error(
-                    folder,
-                    LibraryFailure::Identity {
-                        expected: row.identity.clone(),
-                        actual: identity.to_owned(),
-                    },
-                ));
-            }
-        }
+        let library = open_checked(folder, row)?;
         loaded.push((row, library));
+    }
+    if allow_reload {
+        reload::register(folder, &bytes, &record, &loaded);
     }
     // No registration factory is called until every library has passed identity validation.
     loaded
@@ -250,6 +222,51 @@ fn load(
         .collect()
 }
 
+// Only after verify() has checked every row, including its file name and hash.
+fn open_checked(
+    folder: &Path,
+    row: &Library,
+) -> Result<&'static libloading::Library, StartupError> {
+    let path = folder.join(&row.file);
+    // SAFETY: loading native code is an explicit trust boundary. Keep every handle forever,
+    // including on refusal, so returned Rust references and function pointers never dangle.
+    let library: libloading::Library = unsafe {
+        #[cfg(windows)]
+        {
+            libloading::os::windows::Library::load_with_flags(&path, 0x100 | 0x1000).map(Into::into)
+        }
+        #[cfg(not(windows))]
+        {
+            libloading::Library::new(&path)
+        }
+    }
+    .map_err(|e| row.error(folder, LibraryFailure::Open(e)))?;
+    let library = Box::leak(Box::new(library));
+    unsafe {
+        let build = row.build(folder, library)?;
+        let pointer = build();
+        if pointer.is_null() {
+            return Err(row.error(folder, LibraryFailure::NullIdentity));
+        }
+        let identity = CStr::from_ptr(pointer)
+            .to_str()
+            .map_err(|e| row.error(folder, LibraryFailure::DecodeIdentity(e)))?;
+        if identity != row.identity
+            || identity.split_whitespace().next() != Some(GAME_BUILD_ID)
+            || identity.split_whitespace().last() != Some(RUSTC_VERSION)
+        {
+            return Err(row.error(
+                folder,
+                LibraryFailure::Identity {
+                    expected: row.identity.clone(),
+                    actual: identity.to_owned(),
+                },
+            ));
+        }
+    }
+    Ok(library)
+}
+
 /// Start the fixed executable, registering checked native libraries before the engine seal.
 pub fn main() {
     horizon_guest_stack::run_main(|| {
@@ -258,7 +275,12 @@ pub fn main() {
         let startup = horizon_client::entry::prepare();
         let result = std::env::current_exe()
             .map_err(StartupError::Executable)
-            .and_then(|exe| load(exe.parent().expect("executable parent")));
+            .and_then(|exe| {
+                load(
+                    exe.parent().expect("executable parent"),
+                    startup.allow_mixin_reload(),
+                )
+            });
         let libraries = result.unwrap_or_else(|error| {
             eprintln!("Horizon: refusing native startup: {error}");
             std::process::exit(1);
@@ -298,10 +320,10 @@ mod tests {
     fn missing_record_is_optional_but_malformed_record_keeps_json_cause() {
         let folder = std::env::temp_dir().join(format!("native-record-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
-        assert!(load(&folder).unwrap().is_empty());
+        assert!(load(&folder, false).unwrap().is_empty());
         let record = folder.join("native-mods.json");
         std::fs::write(&record, b"{").unwrap();
-        let Err(error) = load(&folder) else {
+        let Err(error) = load(&folder, false) else {
             panic!("malformed native record was accepted");
         };
         assert!(matches!(&error, StartupError::ParseRecord(path, _) if path == &record));

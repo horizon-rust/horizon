@@ -191,6 +191,11 @@ pub fn note_patched(targets: &[&str]) {
     crate::runtime::note_patched(targets.iter().copied());
 }
 
+/// Replace the complete mixin contribution, preserving registered subscribers.
+pub fn replace_patched(targets: &[&str]) {
+    crate::runtime::update_patched(targets.iter().copied(), true);
+}
+
 /// The ids of the installed mods that subscribe to `hook`, in dispatch order: what the game names
 /// when what they wrote together is refused.
 pub fn listening_mods(hook: HookId) -> Vec<&'static str> {
@@ -231,23 +236,40 @@ pub fn block_entity_part_hooked(hook: HookId, name: &'static str, kind: &str) ->
         })
 }
 
+/// The scope used to build a scene's cached tickers. A patch applies to every
+/// registered type, even if a Part already made the hook active for some types.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SceneTickers {
+    patched: bool,
+}
+
+impl SceneTickers {
+    pub fn current() -> Option<Self> {
+        let hook = HookId::BlockEntitySceneTick;
+        let patched = crate::runtime::patched(hook);
+        (patched || crate::parts::installed().is_some_and(|p| p.hook_bits[hook as usize]))
+            .then_some(Self { patched })
+    }
+
+    pub fn ticker(self, kind: &str) -> Option<BlockEntityTypeKey> {
+        if !self.patched {
+            let hook = HookId::BlockEntitySceneTick;
+            let parts = crate::parts::parts(hook, "block_entity_scene_tick");
+            if parts
+                .for_hook(hook)?
+                .block_entity_kind(|| Some(kind))
+                .is_empty()
+            {
+                return None;
+            }
+        }
+        crate::content::registry_keys::block_entity_type_key(kind)
+    }
+}
+
 /// Whether a block entity type has opted into the scene-only ticker, or a mixin patched it.
 pub fn scene_block_entity_ticker(kind: &str) -> Option<BlockEntityTypeKey> {
-    let hook = HookId::BlockEntitySceneTick;
-    if !crate::runtime::patched(hook) {
-        if !crate::parts::has_part_hook(hook) {
-            return None;
-        }
-        let parts = crate::parts::parts(hook, "block_entity_scene_tick");
-        if parts
-            .for_hook(hook)?
-            .block_entity_kind(|| Some(kind))
-            .is_empty()
-        {
-            return None;
-        }
-    }
-    crate::content::registry_keys::block_entity_type_key(kind)
+    SceneTickers::current()?.ticker(kind)
 }
 
 /// A read backend wrapper for a host the game builds narrowed: the mob tick's

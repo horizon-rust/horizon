@@ -19,6 +19,7 @@ use horizon_client::{
     world::World,
 };
 use horizon_core::geometry::Vec3 as Position;
+use mod_api::__private::SceneTickers;
 use mod_api::{
     BlockEntityTypeKey, GuiEntity, GuiEntityError, ModBlockEntity, SCENE_ANIMATE_PICKS,
     SCENE_CATCH_UP, SCENE_MAX_ANIMATING, SCENE_MAX_ENTITIES, SCENE_MAX_PARTICLES, Scene,
@@ -45,14 +46,24 @@ pub(super) struct LiveBlockEntity {
 }
 
 impl LiveBlockEntity {
-    fn new(index: usize, seed: &SceneBlockEntity) -> Self {
-        let id = seed.id.to_string();
-        let ticking = mod_api::__private::scene_block_entity_ticker(&id)
-            .map(|kind| (kind, ModBlockEntity::new(id, seed.fields.clone())));
-        Self {
+    fn new(index: usize, seed: &SceneBlockEntity, tickers: SceneTickers) -> Self {
+        let mut entry = Self {
             index,
             seed: seed.clone(),
-            ticking,
+            ticking: None,
+        };
+        entry.refresh(Some(tickers));
+        entry
+    }
+
+    fn refresh(&mut self, tickers: Option<SceneTickers>) {
+        let id = self.seed.id.to_string();
+        if let Some(kind) = tickers.and_then(|scope| scope.ticker(&id)) {
+            // Keep the animated fields if the type was already ticking.
+            self.ticking
+                .get_or_insert_with(|| (kind, ModBlockEntity::new(id, self.seed.fields.clone())));
+        } else {
+            self.ticking = None;
         }
     }
 }
@@ -66,6 +77,8 @@ struct Live {
     key: u64,
     /// The entities it was made for.
     entities: Vec<GuiEntity>,
+    /// Which types were eligible when we cached the scene's tickers.
+    tickers: Option<SceneTickers>,
     /// The supplied block entities, in input order, separate from their mutable copies.
     block_entities: Vec<LiveBlockEntity>,
     /// The last tick it ran.
@@ -250,8 +263,7 @@ impl Game<'_> {
             return Err(SceneError::Unavailable);
         }
         let ordinary = lives(scene);
-        let can_tick = scene.clock.is_some()
-            && mod_api::__private::has_part_hook(mod_api::HookId::BlockEntitySceneTick);
+        let tickers = scene.clock.and_then(|_| SceneTickers::current());
         if !ordinary && scene.clock.is_none() {
             return self.draw_scene_quads(batch, blocks, frame, None, |_| {});
         }
@@ -271,19 +283,29 @@ impl Game<'_> {
             let l = &scenes.live[i];
             scene.clock.is_some_and(|clock| clock.tick >= l.tick)
                 && l.key == key
-                && (!can_tick || same_block_entities(blocks.cells, &l.block_entities))
+                && (tickers.is_none() || same_block_entities(blocks.cells, &l.block_entities))
                 && l.entities
                     .iter()
                     .eq(scene.entities.iter().map(|e| &e.entity))
         });
+        if let Some(i) = matching {
+            let live = &mut scenes.live[i];
+            if live.tickers != tickers {
+                for entry in &mut live.block_entities {
+                    entry.refresh(tickers);
+                }
+                live.tickers = tickers;
+            }
+        }
         if !ordinary {
-            let ticking = can_tick
-                && matching.map_or_else(
+            let ticking = tickers.is_some_and(|tickers| {
+                matching.map_or_else(
                     || {
-                        blocks.cells.iter().filter_map(|b| b.entity).any(|entity| {
-                            mod_api::__private::scene_block_entity_ticker(&entity.id.to_string())
-                                .is_some()
-                        })
+                        blocks
+                            .cells
+                            .iter()
+                            .filter_map(|b| b.entity)
+                            .any(|entity| tickers.ticker(&entity.id.to_string()).is_some())
                     },
                     |i| {
                         scenes.live[i]
@@ -291,7 +313,8 @@ impl Game<'_> {
                             .iter()
                             .any(|entry| entry.ticking.is_some())
                     },
-                );
+                )
+            });
             let has_particles = matching.is_some_and(|i| {
                 let live = &scenes.live[i];
                 !live.queued_particles.is_empty() || live.engine.group_count() != 0
@@ -345,7 +368,7 @@ impl Game<'_> {
         let i = if let Some(i) = matching {
             i
         } else {
-            let mut made = self.live_scene(blocks.cells, scene, owner, clock, key, can_tick)?;
+            let mut made = self.live_scene(blocks.cells, scene, owner, clock, key, tickers)?;
             made.queued_particles = std::mem::take(&mut added);
             match at {
                 Some(i) => {
@@ -432,7 +455,7 @@ impl Game<'_> {
         owner: &'static str,
         clock: SceneClock,
         key: u64,
-        can_tick: bool,
+        tickers: Option<SceneTickers>,
     ) -> Result<Live, SceneError> {
         let mut mobs = Vec::with_capacity(scene.entities.len());
         for (index, e) in (0u32..).zip(&scene.entities) {
@@ -480,11 +503,15 @@ impl Game<'_> {
             id: clock.id,
             key,
             entities: scene.entities.iter().map(|e| e.entity.clone()).collect(),
-            block_entities: if can_tick {
+            tickers,
+            block_entities: if let Some(tickers) = tickers {
                 blocks
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, b)| b.entity.map(|entity| LiveBlockEntity::new(i, entity)))
+                    .filter_map(|(i, b)| {
+                        b.entity
+                            .map(|entity| LiveBlockEntity::new(i, entity, tickers))
+                    })
                     .collect()
             } else {
                 Vec::new()

@@ -167,6 +167,14 @@ impl<'a> Project<'a> {
             .map_or_else(|| self.package.replace('-', "_"), str::to_owned)
     }
 
+    pub(super) fn lib_path(&self) -> &str {
+        self.cargo
+            .get("lib")
+            .and_then(|lib| lib.get("path"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or("src/lib.rs")
+    }
+
     pub(super) fn read(bundle: &'a Bundle) -> Result<Self, ProjectError> {
         let mod_id = || bundle.manifest.id.clone();
         let mut cargo =

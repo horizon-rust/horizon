@@ -985,6 +985,34 @@ fn a_guide_ticks_another_mods_block_entity_copy_and_draws_its_changed_fields() {
         frame("scene_guide", at(6, 11), 7, time(11));
         assert_eq!(*TICKS.lock().unwrap(), [11]);
 
+        // Rotor keeps the hook active throughout. A chest in an already
+        // animated scene only ticks while the mixin applies to every type.
+        let chest = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:chest")
+            .unwrap();
+        let entity = SceneBlockEntity::new(
+            Identifier::parse("minecraft:chest").unwrap(),
+            Default::default(),
+        );
+        let mut chest_scene = Scene::new(vec![mod_api::SceneBlock::new(
+            [0, 0, 0],
+            chest.try_into_api().unwrap(),
+            Some(entity),
+        )])
+        .with_clock(SceneClock::new(77, 0, 0.0));
+        run(game, &chest_scene, [0]);
+        assert_eq!(game.scene_tick("", 77), Some(0));
+        chest_scene.clock = Some(SceneClock::new(77, 1, 0.0).animate_blocks(false));
+        mod_api::__private::replace_patched(&["Game::native_block_entity_scene_tick"]);
+        run(game, &chest_scene, [1]);
+        assert_eq!(game.scene_tick("", 77), Some(1));
+        mod_api::__private::replace_patched(&[]);
+        run(game, &chest_scene, [2]);
+        assert_eq!(game.scene_tick("", 77), None);
+
         let Some(BlockEntity::Mod(real)) = game.world.block_entities.get(&(0, 64, 0)) else {
             panic!("the scene changed the world's block entity");
         };

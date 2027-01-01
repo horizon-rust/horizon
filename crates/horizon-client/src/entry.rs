@@ -54,6 +54,14 @@ pub struct Startup {
 }
 
 impl Startup {
+    /// Only an explicit switch enables the local native-code control command.
+    pub fn allow_mixin_reload(&self) -> bool {
+        self.launch
+            .rest
+            .iter()
+            .any(|arg| matches!(arg, Argument::Switch(s) if s == "--allow-mixin-reload"))
+    }
+
     /// Validated launch context used by the platform's code loader.
     pub fn launch(&self) -> &LaunchArguments {
         &self.launch
@@ -128,6 +136,21 @@ fn installation_refusals(patched: &[(&str, &[&str], bool)]) -> Vec<String> {
     patched.iter().filter(|(_, _, installed)| !installed).map(|(target, mods, _)| {
         format!("Horizon: {}: {target}: a patched copy was already installed; the game was not started", mods.join(", "))
     }).collect()
+}
+
+type Reload = dyn Fn(&str) -> Result<serde_json::Value, String> + Send + Sync;
+static RELOAD: std::sync::OnceLock<Box<Reload>> = std::sync::OnceLock::new();
+
+/// Installed by the prebuilt native host only for developer sessions.
+pub fn register_mixin_reload(reload: Box<Reload>) {
+    assert!(RELOAD.set(reload).is_ok());
+}
+
+pub(crate) fn reload_mixins(request: &str) -> serde_json::Value {
+    let Some(reload) = RELOAD.get() else {
+        return serde_json::json!({"error": "native mixin reload requires --allow-mixin-reload on a prebuilt game"});
+    };
+    reload(request).unwrap_or_else(|error| serde_json::json!({"error": error}))
 }
 
 /// Code-runtime services supplied by the platform at startup.

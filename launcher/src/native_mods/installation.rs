@@ -40,6 +40,7 @@ pub(super) fn install(
     let mut about = about.clone();
     about["libraries"] =
         serde_json::to_value(library_record::collect(libraries)?).map_err(|e| e.to_string())?;
+    reload::record(&mut about, mods, libraries);
     fs::write(partial.join("native-mods.json"), about.to_string()).map_err(|e| e.to_string())?;
     for bundle in mods {
         package::copy(

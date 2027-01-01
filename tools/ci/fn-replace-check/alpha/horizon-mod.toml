@@ -44,5 +44,6 @@ bindings = [{ name = "value", ty = "i64", value = "$value" }]
 id = "overwrite"
 target = "horizon_client::game::commands::misc::millis"
 kind = "OVERWRITE"
+fingerprint = "76a6324762b0d08ad09502a3762fa8da3bcaddd7abe44a3748a483b3b333c80a"
 helper = "src/mixins/overwrite.rs"
 bindings = [{ name = "nanos", ty = "u64", value = "nanos" }]

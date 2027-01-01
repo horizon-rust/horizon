@@ -35,6 +35,48 @@ build compiles it, and when that fails, switches it off with a message, keeps th
 release for that game again. A release that is known to fit is always preferred. A mod that changes the
 game's own code (mixins, loops, internals) isn't tried: it is refused when that code changed.
 
+## Reload a mixin during development
+
+Build the native mods once with a launcher and prebuilt game that support reload.
+For example, from a test server's game folder, with prepared resources in
+`$RESOURCES` and a new private directory for the local endpoint:
+
+```sh
+horizon-launcher native-build ./mods --server-output ./engine --trust-native-code
+mkdir -m 700 control
+./engine/horizon-engine --resources "$RESOURCES" --allow-mixin-reload \
+    --control-socket "$PWD/control/game.sock" --dedicated --nogui
+```
+
+For a client, pass the same `--allow-mixin-reload` and `--control-socket`
+options to the built client. On Windows use a path ending in `.json` for the
+local endpoint. Keep it private. Anyone with control access in this mode
+can ask the game to load native code with your account's permissions.
+
+Edit a `[[native.mixin]]` row or its helper. In a second terminal in the
+same directory, give the launcher the complete set of native projects used
+to build the game. Review the sources before each invocation.
+
+```sh
+horizon-launcher native-build ./mods --reload-mixins "$PWD/control/game.sock" --trust-native-code
+```
+
+The launcher builds the replacement functions against the running mod libraries.
+The next successful swap replaces the whole set. Deleting the last row for a
+function restores its original body. You can leave the helper file in place,
+including one added by an earlier successful reload. A failed build or refused
+swap leaves the previous copies running. The next launch uses the original
+build, so make a normal build to keep the changes.
+
+Changes to the mod's own Rust crate (including a helper it also imports), hooks,
+registrations, dependencies, resources or other manifest fields need a rebuild
+and restart. Builds with `[[native.loop]]` require a restart too. Keep the SDK
+and build cache available for the session.
+
+A worker can finish a call in an earlier copy or briefly see functions from
+different builds. Each new helper gets fresh statics. Old libraries stay mapped
+until exit, so restart periodically during long sessions to reclaim memory.
+
 ## Checking what the API has, before you port
 
 Before porting a mod, it is worth knowing which of the symbols it needs the

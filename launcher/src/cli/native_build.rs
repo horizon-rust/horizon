@@ -6,6 +6,7 @@ pub(super) struct Options {
     pub(super) catalog_output: Option<PathBuf>,
     pub(super) folder: Option<PathBuf>,
     pub(super) server_output: Option<PathBuf>,
+    pub(super) reload_mixins: Option<PathBuf>,
     pub(super) allow_jar_downloads: bool,
     pub(super) instance: Option<String>,
     pub(super) version: Option<String>,
@@ -24,6 +25,7 @@ pub(super) fn run(options: Options, as_json: bool) -> Result<(), String> {
         catalog_output,
         folder,
         server_output,
+        reload_mixins,
         allow_jar_downloads,
         instance,
         version,
@@ -38,8 +40,8 @@ pub(super) fn run(options: Options, as_json: bool) -> Result<(), String> {
     reject_native_build_json_diagnostics(as_json, timings, verbose)?;
     native_permission(trust_native_code)?;
     native_mods::mixins_from_source(mixins_from_source);
-    // One refreshed snapshot of the lists for the whole command, as the app's builds.
-    let _lists = native_mods::Operation::start();
+    // Reload is pinned to the live SDK and takes its own local snapshot.
+    let _lists = reload_mixins.is_none().then(native_mods::Operation::start);
     if catalog {
         let discovered =
             native_mods::pinned_catalog_with_modules(&folder.expect("required by clap"))?;
@@ -66,6 +68,19 @@ pub(super) fn run(options: Options, as_json: bool) -> Result<(), String> {
             eprintln!("{label}");
         }
     };
+    if let Some(socket) = reload_mixins {
+        let send = |request: &str| crate::game_tools::mixin_request(&socket, request);
+        let count =
+            native_mods::reload_mixins(&folder.expect("required by clap"), verbose, steps, send)?;
+        println!(
+            "{}",
+            trf(
+                "Reloaded mixins. Patched functions: {count}",
+                &[("count", &count.to_string())]
+            )
+        );
+        return Ok(());
+    }
     if let Some(output) = server_output {
         // Export mode records approval against the required source folder.
         // It does not read or change any instance.

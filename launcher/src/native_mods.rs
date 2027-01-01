@@ -31,7 +31,9 @@ mod library_record;
 mod metadata;
 mod pipeline;
 mod recovery;
+mod reload;
 pub use recovery::Recovery;
+pub use reload::reload_mixins;
 mod registry_compile;
 mod registry_generate;
 mod registry_inventory;
@@ -60,6 +62,8 @@ pub mod sdk_cache;
 use installation::install;
 pub(crate) use isolate::needing;
 pub use isolate::{LeftOut, Why};
+#[cfg(test)]
+use metadata::installed_files;
 pub use metadata::{
     about, base_for, bundles, digest, installed_mods, newer_than, registry_lock, revision_of,
     stage_for_build, update_for, version_for, About, Bundle, INSTALLED, MISMATCH,
@@ -71,10 +75,8 @@ pub(crate) use metadata::{
 use metadata::{
     across_targets, build_revision, clear_incoming, files, installed_incoming, is_revision,
     mismatch, newest, scan_bundles, scan_with, source_digest, unlisted_mixins, version_by,
-    warn_legacy, MANIFEST,
+    warn_legacy, MANIFEST, NATIVE_MANIFEST,
 };
-#[cfg(test)]
-use metadata::{installed_files, NATIVE_MANIFEST};
 pub use picker::{Route, Routes};
 pub(crate) use pipeline::copy_base;
 pub use pipeline::{build, build_installed, build_server, build_then, playing, Switch};

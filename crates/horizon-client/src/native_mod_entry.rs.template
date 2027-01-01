@@ -26,6 +26,8 @@ fn installs() -> Vec<(&'static str, &'static [&'static str], bool)> {
 /* MOD_REDIRECTS */
     ]
 }
+// Filled only for a patch library. Older launchers leave the marker alone.
+/* MOD_PLAN */
 static BUILT: &[mod_api::__private::native::BuiltMod] = &[
 /* BUILT_MODS */
 ];

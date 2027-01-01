@@ -22,6 +22,10 @@ pub fn trust_native_code() {
     CLI_TRUSTED.with(|trusted| trusted.set(true));
 }
 
+pub(super) fn cli_trusted() -> bool {
+    CLI_TRUSTED.with(|trusted| trusted.get())
+}
+
 /// Installed and explicitly selected folders both need a decision for the
 /// exact group in the private snapshot. Automatic retries cannot add a
 /// changed dependency to what the command line trusted.

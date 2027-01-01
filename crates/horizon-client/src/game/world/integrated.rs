@@ -2230,6 +2230,41 @@ pub(super) mod tests {
     use mod_api::prelude::*;
 
     #[test]
+    #[ignore = "daily"]
+    fn a_mixin_reload_waits_for_its_server_task_and_drops_disconnected_requests() {
+        use crate::game::event_loop::NoEventLoop;
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let server = serve_in_place(game);
+            let flags = server.flags.clone();
+            game.integrated = Some(server);
+            for disconnect in [true, false] {
+                let (reply, answer) = channel();
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let immediate = game
+                    .control_command_with_cancel(
+                        "reload-mixins info",
+                        &reply,
+                        &cancelled,
+                        &NoEventLoop,
+                    )
+                    .unwrap();
+                drop(reply);
+                assert!(immediate.is_none());
+                assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+                cancelled.store(disconnect, Ordering::Relaxed);
+                game.run_tasks(&flags);
+                if disconnect {
+                    assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
+                } else {
+                    // This fixture has no opted-in host. Only the server task can
+                    // answer with the host's refusal.
+                    assert!(answer.try_recv().unwrap().contains("--allow-mixin-reload"));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn a_late_lod_source_is_used_without_queuing_another_lookup() {
         struct Source;
         impl horizon_client::streaming::LodSource for Source {

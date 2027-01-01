@@ -159,6 +159,75 @@ fn tcp_answers(path: &Path) -> Option<bool> {
     Some(reply.contains("\"ok\""))
 }
 
+/// Private launcher-to-game request, never forwarded through the MCP tools.
+pub fn mixin_request(path: &Path, request: &str) -> Result<Value, String> {
+    use horizon_launcher::i18n::tr;
+    fn exchange<S: std::io::Read + Write>(mut stream: S, line: &str) -> Result<Value, String> {
+        writeln!(stream, "{line}").map_err(|e| e.to_string())?;
+        let mut reply = String::new();
+        // The session also returns the helper paths from earlier reloads.
+        // Match the control socket's 16 MiB request limit.
+        BufReader::new(stream.take(16 * 1024 * 1024))
+            .read_line(&mut reply)
+            .map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
+        if value["ok"] != true {
+            return Err(value["error"]
+                .as_str()
+                .unwrap_or(tr("The game refused the request."))
+                .into());
+        }
+        Ok(value)
+    }
+    let line = format!("reload-mixins {request}");
+    let timeout = Some(Duration::from_secs(30));
+    #[cfg(unix)]
+    if path.extension().is_none_or(|e| e != "json") {
+        if !trusted_socket(path) {
+            return Err(tr("The local game control socket is missing or not private.").into());
+        }
+        let stream = std::os::unix::net::UnixStream::connect(path).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(timeout)
+            .map_err(|e| e.to_string())?;
+        return exchange(stream, &line);
+    }
+    let invalid = tr("Invalid local game control endpoint.");
+    // The game publishes a private token file. Refuse an endpoint supplied
+    // by another local account or a link to an unrelated file.
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return Err(invalid.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 || own_uid() != Some(meta.uid()) {
+            return Err(invalid.into());
+        }
+    }
+    let endpoint: Value = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let port = endpoint["port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .ok_or(invalid)?;
+    let token = endpoint["token"]
+        .as_str()
+        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(invalid)?;
+    let stream = TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        Duration::from_secs(2),
+    )
+    .map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(timeout)
+        .map_err(|e| e.to_string())?;
+    exchange(&stream, &format!("auth {token}"))?;
+    exchange(&stream, &line)
+}
+
 /// Whether the game `play` started answers yet.
 pub fn listening() -> bool {
     answers(&socket_path())

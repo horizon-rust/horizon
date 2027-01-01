@@ -856,6 +856,17 @@ pub(super) enum Cmd {
             requires = "folder"
         )]
         server_output: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "SOCKET",
+            help = tr("Apply only mixin changes to a game started with --allow-mixin-reload"),
+            requires_all = ["folder", "trust_native_code"],
+            conflicts_with_all = [
+                "server_output", "instance", "version", "update", "profile", "catalog",
+                "sync_internals", "back_up_worlds", "timings"
+            ]
+        )]
+        reload_mixins: Option<PathBuf>,
         /// Allow exact-hash jar downloads into the local cache for the server export;
         /// jar bytes are never included in the exported folder
         #[arg(long, requires = "server_output")]
