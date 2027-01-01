@@ -1,6 +1,6 @@
 # Chunk loading on the GPU
 
-**GPU Chunk Loading** (Performance, "Chunk loading"; `gpuChunkLoading` in `horizon-graphics.txt`; off by default)
+**GPU Chunk Loading (Experimental)** (Performance, "Chunk loading"; `gpuChunkLoading` in `horizon-graphics.txt`; off by default)
 makes new terrain and lights new columns in compute shaders, and compresses the chunks `/pregen` saves there. The results
 are the CPU's: every block, biome, heightmap and light level. Chunks compressed on the GPU hold the same data in other
 bytes: any zlib reader opens them, and the files are about 2% bigger. It applies from the next world load.
