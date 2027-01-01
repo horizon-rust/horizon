@@ -1,3 +1,4 @@
+horizon-client game::remote::callback_prediction_tests::a_block_back_before_the_answer_moves_the_player_out_as_the_answer_does lib daily child-process
 horizon-client game::remote::callback_prediction_tests::a_block_swapped_away_and_back_does_not_bring_its_old_entity lib daily child-process
 horizon-client game::remote::callback_prediction_tests::a_call_that_cannot_be_predicted_is_refused_by_name lib daily child-process
 horizon-client game::remote::callback_prediction_tests::a_column_sent_again_a_new_level_and_a_disconnect_end_predictions lib daily child-process

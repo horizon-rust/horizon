@@ -15,6 +15,15 @@ use crate::*;
 /// Nothing is sent and nothing of the server's is written: the server's side of the same callback
 /// makes the real change. What the server says meanwhile is kept, and shown once the server has
 /// answered the click (`ClientboundBlockChangedAckPacket`). A change it did not make goes back.
+///
+/// The listeners of a predicted block change, `on_block_state_change` and `client_block_changed`,
+/// only read, so they predict nothing in turn:
+///
+/// ```compile_fail,E0596
+/// fn client_block_changed(host: &dyn mod_api::ClientHost, state: mod_api::BlockState) {
+///     let _ = host.predict_block([0, 0, 0], state);
+/// }
+/// ```
 #[horizon_mod_api_macros::host_area]
 pub trait ClientPredictionClientHost {
     /// Side: client.

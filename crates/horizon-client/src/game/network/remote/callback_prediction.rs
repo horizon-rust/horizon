@@ -67,6 +67,14 @@ pub(in crate::game) struct CallbackPredictions {
     slots: std::collections::BTreeMap<u32, SlotPrediction>,
 }
 
+/// A click's prediction that ended before its answer.
+pub(super) struct EndedEarly {
+    pos: [i32; 3],
+    /// The block predicted there.
+    shown: BlockStateId,
+    waiting: Prediction,
+}
+
 /// The player inventory slot a menu's screen slot `internal` is (`Inventory`'s numbers).
 pub(super) fn player_slot(internal: usize) -> Option<u32> {
     Some(match internal {
@@ -267,23 +275,25 @@ impl Game<'_> {
     }
 
     /// The server put `state` at `pos`: another block's entity is a new one, so nothing of the old
-    /// one comes back when the prediction there ends.
-    pub(super) fn server_replaced_block_entity(&mut self, pos: [i32; 3], state: BlockStateId) {
-        let kept = self.data_prediction(pos);
-        let Some((old, none_held)) = kept.map(|kept| (kept.state, kept.held.is_empty())) else {
-            return;
-        };
+    /// one comes back when the prediction there ends. Gives the prediction this ends, for
+    /// [`Self::leave_returned_block`] once `state` stands there.
+    pub(super) fn server_replaced_block_entity(
+        &mut self,
+        pos: [i32; 3],
+        state: BlockStateId,
+    ) -> Option<EndedEarly> {
+        let kept = self.data_prediction(pos)?;
+        let (old, none_held) = (kept.state, kept.held.is_empty());
         let name = |game: &Self, state| game.res.facts().get(state).name.clone();
         let new = name(self, state);
         if name(self, old) == new {
-            return;
+            return None;
         }
         // With no block predicted, the server's shows at once with its own entity. So it does when
         // updates of the old entity wait: they are heard while that one is still there.
         let waits = (self.remote.as_ref()).is_some_and(|r| r.predictions.contains_key(&pos));
         if !waits || !none_held {
-            self.end_callback_blocks_early(|at| at == pos);
-            return;
+            return self.end_callback_blocks(|at| at == pos).pop();
         }
         let shown = self.block_name(pos) == new;
         let generation = self
@@ -299,6 +309,7 @@ impl Game<'_> {
             kept.attachments = Some(Attachments::default());
             kept.swapped = !shown;
         }
+        None
     }
 
     /// The player drops from `slot`, one or `all`: the server takes as much from its own stack, so
@@ -341,6 +352,15 @@ impl Game<'_> {
         &mut self,
         leaves: impl Fn([i32; 3]) -> bool,
     ) -> Vec<[i32; 3]> {
+        let settled = self.take_back_callback_blocks(leaves);
+        settled.into_iter().map(|(pos, _)| pos).collect()
+    }
+
+    /// [`Self::settle_callback_blocks`], with the block each position showed until now.
+    fn take_back_callback_blocks(
+        &mut self,
+        leaves: impl Fn([i32; 3]) -> bool,
+    ) -> Vec<([i32; 3], BlockStateId)> {
         let Some(r) = self.remote.as_mut() else {
             return Vec::new();
         };
@@ -350,14 +370,16 @@ impl Game<'_> {
             .extract_if(|&pos, _| leaves(pos))
             .map(|(pos, kept)| (pos, kept, r.predictions.get(&pos).map(|p| p.state)))
             .collect();
+        let mut at = Vec::with_capacity(settled.len());
         for &(pos, _, state) in &settled {
+            let shown = self.world.block(pos[0], pos[1], pos[2]);
             if let Some(state) = state
-                && self.world.block(pos[0], pos[1], pos[2]).0 as i32 != state
+                && shown.0 as i32 != state
             {
                 self.set_block(pos, state, false);
             }
+            at.push((pos, shown));
         }
-        let at = settled.iter().map(|&(pos, ..)| pos).collect();
         for (pos, kept, _) in settled {
             self.settle_block_entity(pos, kept);
         }
@@ -367,11 +389,42 @@ impl Game<'_> {
     /// Ends what callbacks predicted where `ends` says so before the server answers: its blocks
     /// and block entities show, and the clicks' answers find nothing to put back there.
     pub(super) fn end_callback_blocks_early(&mut self, ends: impl Fn([i32; 3]) -> bool) {
-        for pos in self.settle_callback_blocks(ends) {
+        for ended in self.end_callback_blocks(ends) {
+            self.leave_returned_block(&ended, ended.waiting.state);
+        }
+    }
+
+    /// [`Self::end_callback_blocks_early`], the player left where they are.
+    fn end_callback_blocks(&mut self, ends: impl Fn([i32; 3]) -> bool) -> Vec<EndedEarly> {
+        let mut ended = Vec::new();
+        for (pos, shown) in self.take_back_callback_blocks(ends) {
             let waiting = (self.remote.as_mut()).and_then(|r| r.predictions.remove(&pos));
             if let Some(waiting) = waiting {
                 self.settle_cake_bites(pos, waiting.state);
+                ended.push(EndedEarly {
+                    pos,
+                    shown,
+                    waiting,
+                });
             }
+        }
+        ended
+    }
+
+    /// `ClientLevel.syncBlockState`'s snap for a prediction that ended before its answer: the
+    /// server's `state` there may now hold the player.
+    pub(super) fn leave_returned_block(&mut self, ended: &EndedEarly, state: i32) {
+        let Some(last_teleport) = self.remote.as_ref().map(|r| r.last_teleport_sequence) else {
+            return;
+        };
+        let Prediction {
+            sequence,
+            player_pos,
+            ..
+        } = ended.waiting;
+        let meets = ended.shown.0 as i32 != state && self.block_meets_player(ended.pos, state);
+        if let Some(at) = snap_target(player_pos, last_teleport, sequence, meets) {
+            self.snap_player_to(at);
         }
     }
 

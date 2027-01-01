@@ -72,7 +72,7 @@ impl Game<'_> {
     /// predicted state until the server acknowledges the action; the server's state is
     /// remembered for then.
     pub(super) fn server_block_body(&mut self, pos: [i32; 3], state: i32) {
-        self.server_replaced_block_entity(pos, BlockStateId(state as u32));
+        let ended = self.server_replaced_block_entity(pos, BlockStateId(state as u32));
         if let Some(p) = self
             .remote
             .as_mut()
@@ -84,6 +84,9 @@ impl Game<'_> {
             return;
         }
         self.set_block(pos, state, false);
+        if let Some(ended) = ended {
+            self.leave_returned_block(&ended, state);
+        }
     }
     /// The bites predicted from the cake at `pos`, once the server's `state` stands there.
     pub(super) fn settle_cake_bites(&mut self, pos: [i32; 3], state: i32) {

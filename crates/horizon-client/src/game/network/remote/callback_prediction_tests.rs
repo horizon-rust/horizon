@@ -967,3 +967,70 @@ fn more_updates_than_are_kept_end_the_prediction_and_are_each_heard() {
         },
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_block_back_before_the_answer_moves_the_player_out_as_the_answer_does() {
+    with_client(
+        "a_block_back_before_the_answer_moves_the_player_out_as_the_answer_does",
+        |game, callbacks, world| {
+            let air = BlockStateId(0);
+            let position = |game: &Game<'_>| game.player.as_ref().unwrap().position;
+            let center = |game: &mut Game<'_>, x| {
+                let center = play::SetChunkCacheCenter { x, z: 0 };
+                game.handle_packet(C::SetChunkCacheCenter(center)).unwrap();
+            };
+            let stood = position(game);
+            let inside = Vec3::new(1.5, 64.0, 1.5);
+            // The stone goes at once, and the player walks to where it was.
+            let walk_in = |game: &mut Game<'_>| {
+                server_block(game, AT, world.stone);
+                game.player.as_mut().unwrap().position = stood;
+                let gone = World::api(air);
+                callbacks.on("right_click_block", move |host| {
+                    host.predict_block(AT, gone).unwrap();
+                });
+                assert!(game.remote_use_item_on(Hand::Main));
+                assert_eq!(block(game, AT), air);
+                game.player.as_mut().unwrap().position = inside;
+            };
+            let too_many_updates = |game: &mut Game<'_>| {
+                for n in 0..65 {
+                    server_data(game, AT, n);
+                }
+            };
+
+            walk_in(game);
+            let click = sequence(game);
+            ack(game, click);
+            assert_eq!((block(game, AT), position(game)), (world.stone, stood));
+
+            walk_in(game);
+            too_many_updates(game);
+            assert_eq!((block(game, AT), position(game)), (world.stone, stood));
+
+            walk_in(game);
+            center(game, 100);
+            assert_eq!(position(game), stood, "the view left");
+            center(game, 0);
+            assert_eq!(block(game, AT), world.stone);
+
+            // Another block of the server's while updates of the old one wait.
+            walk_in(game);
+            server_data(game, AT, 1);
+            server_block(game, AT, world.dirt);
+            assert_eq!((block(game, AT), position(game)), (world.dirt, stood));
+            walk_in(game);
+            server_data(game, AT, 1);
+            server_block(game, AT, air);
+            assert_eq!((block(game, AT), position(game)), (air, inside));
+
+            // Teleported since: the remembered position is an old one.
+            walk_in(game);
+            stand(game);
+            game.player.as_mut().unwrap().position = inside;
+            too_many_updates(game);
+            assert_eq!((block(game, AT), position(game)), (world.stone, inside));
+        },
+    );
+}
