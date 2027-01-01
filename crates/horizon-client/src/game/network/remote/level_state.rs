@@ -491,6 +491,10 @@ impl Game<'_> {
             // inserts the light and queues fresh meshes for the unlit column.
             self.streaming
                 .light_backlog_first(&mut self.world, retained.iter().copied());
+            // The normal upload prune sees no removal from the chunk map.
+            let mut spent = Vec::new();
+            self.pending_uploads.remove_columns(&retained, &mut spent);
+            self.streaming.free(spent);
             self.clear_remote_column_rendering(&retained);
         }
         self.forget_remote_columns(gone, true);
