@@ -764,17 +764,31 @@ impl Game<'_> {
             // the sculk listeners and the allays around it.
             let state = self.world.block(pos[0], pos[1], pos[2]);
             self.post_block_game_event("minecraft:jukebox_play", pos, None, Some(state));
-            let color = f64::from(self.world.random.next_int_bound(4).unwrap_or(0)) / 24.0;
+            // `spawnMusicParticles`: a block higher over a playlist container.
+            let higher = self.jukebox_in_playlist_mode(pos);
+            let y = 1.2_f32 + if higher { 1.0 } else { 0.0 };
+            let color = self.world.random.next_int_bound(4).unwrap_or(0) as f32 / 24.0;
+            let velocity = [f64::from(color), 0.0, 0.0];
             let at = [
                 f64::from(pos[0]) + 0.5,
-                f64::from(pos[1]) + f64::from(1.2_f32), // add(0.0, 1.2F, 0.0)
+                f64::from(pos[1]) + f64::from(y),
                 f64::from(pos[2]) + 0.5,
             ];
-            self.particles.add(
-                &ParticleOptions::simple(ParticleType::Note),
+            let note = ParticleOptions::simple(ParticleType::Note);
+            self.particles.add(&note, at, velocity);
+            // `ServerLevel.sendParticles(NOTE, .., 0, randomColor, 0, 0, 1)`: a client's own
+            // jukeboxes do not tick, so the players around it get the note from here.
+            self.lan_send_particles(super::lan_particles::QueuedParticle {
+                dimension: self.dim.id(),
+                options: note.into(),
+                state: None,
                 at,
-                [color, 0.0, 0.0],
-            );
+                spread: velocity,
+                speed: [1.0; 3],
+                count: 0,
+                randomization: 0,
+                force: false,
+            });
         }
         if let Some(BlockEntity::Jukebox(j)) = self.world.block_entities.get_mut(&key) {
             j.ticks += 1;

@@ -739,6 +739,44 @@ fn a_disc_loaded_under_a_playlist_chest_posts_no_block_change() {
     });
 }
 
+/// `JukeboxSongPlayer.spawnMusicParticles`: the server sends one note at 1.2F over the
+/// jukebox's floor, and 1.0F higher (over the chest, not in it) in playlist mode.
+#[test]
+#[ignore = "daily"]
+fn a_playing_jukebox_sends_its_notes_over_the_playlist_chest() {
+    use horizon_client::particles::ParticleType;
+    with_game(|game| {
+        let note = |game: &mut Game<'_>| {
+            let Some(BlockEntity::Jukebox(j)) = game.world.block_entities.get_mut(&(0, 64, 0))
+            else {
+                panic!("the jukebox");
+            };
+            (j.playing, j.song_clock_present, j.ticks) = (true, true, 0);
+            game.creatures.lan_particles.clear();
+            game.tick_jukebox((0, 64, 0));
+            let sent = std::mem::take(&mut game.creatures.lan_particles);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].options.ty, ParticleType::Note);
+            assert_eq!((sent[0].count, sent[0].speed), (0, [1.0; 3]));
+            let [color, y, z] = sent[0].spread;
+            let colors = [0.0_f32, 1.0, 2.0, 3.0].map(|n| f64::from(n / 24.0));
+            assert!(colors.contains(&color) && [y, z] == [0.0; 2], "{color}");
+            sent[0].at
+        };
+        place_playlist(game, true, &[]);
+        assert_eq!(note(game), [0.5, 66.200_000_047_683_72, 0.5], "playlist");
+        let air = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:air")
+            .unwrap();
+        game.world.set(0, 65, 0, air).unwrap();
+        game.world.block_entities.remove(&(0, 65, 0));
+        assert_eq!(note(game), [0.5, 65.200_000_047_683_72, 0.5], "alone");
+    });
+}
+
 /// `JukeboxBlockEntity.popOutTheItem` in playlist mode: the disc comes out
 /// above the chest, not inside it, by hand and when the jukebox breaks.
 #[test]
