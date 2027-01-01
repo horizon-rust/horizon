@@ -177,8 +177,9 @@ pub struct ClientPacket {
     pub custom_payload: Option<ClientPayload>,
     /// When the packet was read off the connection, before it waited for the game: nanoseconds
     /// of the game's monotonic clock from an origin of its own, so only differences mean
-    /// anything. None for a packet on its way to the server (`client_packet_send`), and for
-    /// one that was not read off a connection (a replay's).
+    /// anything. None for a packet on its way to the server (`client_packet_send`), for one
+    /// that was not read off a connection (a replay's), and for one read while no mod listened
+    /// yet.
     #[wire(since = 10, absent = None)]
     pub received_nanos: Option<u64>,
 }
