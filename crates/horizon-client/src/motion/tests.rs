@@ -49,22 +49,22 @@ fn horizontal_collision_minor_by_angle() {
     // Yaw 0 looks along +z; forward input.
     let fwd = [0.0, 1.0];
     assert!(horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.02, 0.0, 0.2)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.2, 0.0, 0.05)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.0, 0.0, 0.0)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         [0.0, 0.0],
         Vec3::new(0.0, 0.0, 0.2)
     ));
@@ -3124,6 +3124,18 @@ fn resident_fluid_heights_are_measured_from_the_feet() {
         assert_eq!(w.player.fluids.was_touching_water, water > 0.0, "x {x}");
         assert_eq!(w.player.is_in_lava(), lava > 0.0, "x {x}");
     }
+
+    // EntityFluidInteraction requires the adjacent column for its expanded
+    // scan, even when the player's entire box is in the visible water cell.
+    let water = assets.registry.default_state("minecraft:water").unwrap();
+    scene.set(15, 4, 8, water).unwrap();
+    for (center, wet) in [(-5, false), (0, true)] {
+        scene.client_chunk_window = Some(((center, 0), 5));
+        let mut player = PlayerMotion::new(&v.motion, Vec3::new(15.5, 4.0, 8.5)).unwrap();
+        let mut w = motion_world(v, &mut player, &mut scene);
+        w.fluid_base_tick().unwrap();
+        assert_eq!(w.player.fluid_height(WATER) > 0.0, wet);
+    }
 }
 
 #[test]
@@ -3927,4 +3939,26 @@ fn predict_player_displacement_off_platform_clears_ground_and_supporting_block()
     assert!(!player.ground.on_ground);
     assert_eq!(player.ground.supporting_block, None);
     assert!(!player.ground.on_ground_no_blocks);
+}
+
+#[test]
+fn diagonal_walk_uses_the_connected_versions_yaw() {
+    // First forward packet from rest at (18.5, 70, 0.5), yaw -45, on stone.
+    // 26.3 and 1.21.11 quantize cosine one entry below positive 45 degrees.
+    let first_z = |version, yaw| {
+        let input = Vec3::new(0.0, 0.0, f64::from(0.98_f32));
+        0.5 + living_air::input_vector_with_rotation(
+            input,
+            0.1,
+            movement_trig(version).sin_cos(yaw),
+        )
+        .z
+    };
+    // Earlier versions scale in float, so -45 lands on an exact index.
+    assert_eq!(first_z(ServerVersion::V1_21_8, -45.0), 0.5692964657516201);
+    assert_eq!(first_z(ServerVersion::V1_21_8, 31.7), 0.5833834825797753);
+    assert_eq!(first_z(ServerVersion::V26_3, -45.0), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V1_21_11, -45.0), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V26_4, -45.0), 0.5692964657516201);
+    assert_eq!(first_z(ServerVersion::Current, -45.0), 0.5692964657516201);
 }

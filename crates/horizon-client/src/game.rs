@@ -1164,6 +1164,7 @@ struct TickScratch {
     standing: Vec<(BlockPos, bool, f64, u32)>,
     boat_cells: Vec<BlockPos>,
     touched: Vec<BlockPos>,
+    crossed: Vec<BlockPos>,
     sensing: Vec<BlockPos>,
     rest: Vec<BlockPos>,
     later: Vec<BlockPos>,
@@ -1723,11 +1724,6 @@ struct Game<'a> {
     /// later one was added during that pass and first ticks on the next
     /// (`EntityTickList`). `u32::MAX` until a tick has run.
     ticked_entities_through: u32,
-    /// The items `tick_blocks` dropped while applying the entities' block
-    /// contacts (a boat breaking a lily pad). Vanilla runs those in each
-    /// entity's own tick (`applyEffectsFromBlocks`), inside the entity pass,
-    /// so they too first tick on the next tick.
-    contact_drops: std::ops::Range<u32>,
     particles: horizon_client::particles::ParticleEngine,
     /// `ItemPickupParticle`s: taken items, orbs and arrows flying to their collector.
     pickups: pickups::Pickups,
@@ -1991,6 +1987,9 @@ struct Game<'a> {
     server_trips: Vec<server_travel::Trip>,
     /// Players a command sends to another level, once it has run.
     level_teleports: Vec<server_travel::LevelTeleport>,
+    /// The mob that the click in progress is on, and what it left behind when a reward function
+    /// took it to another level (`mob_took_click`).
+    clicked_mob: Option<(u32, Option<Box<vehicle_teleport::LeftMob>>)>,
     /// Teleports a command made inside a level, for `native_player_teleported`
     /// once the player's move has reached their client (`leave_guest`).
     teleport_notes: Vec<server_travel::TeleportNote>,
