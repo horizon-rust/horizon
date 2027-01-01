@@ -1049,8 +1049,9 @@ fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path
         ),
         backend::StartCrashAction::Skipped { crashed } => trf(
             "Horizon's {crashed} renderer crashed while starting on this graphics card, so the \
-             next start skips {crashed}. Press Play to start the game again. After a graphics \
-             driver update, Horizon tries {crashed} again.",
+             next start skips {crashed}. Press Play to start the game again. Horizon tries \
+             {crashed} again after a graphics driver update, or when you pick it in Video \
+             Settings > Graphics API.",
             &[("crashed", crashed)],
         ),
         backend::StartCrashAction::EnvOverride { crashed, var_name } => trf(

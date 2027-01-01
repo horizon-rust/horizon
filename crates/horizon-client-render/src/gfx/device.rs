@@ -103,7 +103,7 @@ impl wgpu::rwh::HasDisplayHandle for WindowDisplay {
 /// OpenGL. Each is tried when the one before has no surface, adapter or device. A native
 /// crash in the driver can't be caught in the game; the launcher switches the setting to
 /// DirectX 12 after one at the renderer's start on Vulkan (#746) or, on Windows, OpenGL
-/// (#18291), and after one in this search has the next start skip the API (`held` in
+/// (#18291), and after one in this search has the next start skip Vulkan (`held` in
 /// `device_search`, #32817). macOS and iOS have Metal only.
 pub(crate) fn backend_order(
     api: GraphicsApi,
@@ -539,7 +539,7 @@ async fn open_device_search(
                 if let Some(first) = &first {
                     log::warn!(
                         "Horizon renderer: the chosen graphics API gave no GPU ({first}); {}",
-                        if allow_cpu {
+                        if is_software(opened.adapter.get_info().device_type) {
                             "rendering on the CPU, which is slow"
                         } else {
                             "using the GPU through another one"
@@ -610,8 +610,9 @@ pub(super) fn device_search_timed_out(waited: Duration) -> String {
 /// OpenGL crashed in the driver at the renderer's start (#746, #18291), which the game can't
 /// catch, so going back to either would crash again; WARP is slow but runs. `held`: `api` is not
 /// the player's choice but where Auto goes on after another API hung or crashed in this search
-/// (`safe_start::take_watchdog`). Then only that API is left out of the others: a Fermi GPU whose
-/// Vulkan driver crashes goes from DirectX 12 on to OpenGL (#32817).
+/// (`safe_start::take_watchdog`). Then that API alone comes last, after software rendering: a
+/// Fermi GPU whose Vulkan driver crashes goes from DirectX 12 on to OpenGL (#32817), and a PC
+/// where nothing else opens still gets there.
 pub(crate) fn device_search(
     api: GraphicsApi,
     os: &str,
@@ -623,19 +624,24 @@ pub(crate) fn device_search(
     let chosen = backend_order(api, os, arch, wgpu_backend);
     let mut tries = vec![(chosen.clone(), false)];
     if !single_backend && (held || chosen != [wgpu::Backends::DX12]) {
-        let skipped = |b: wgpu::Backends| {
-            let asked = api_for_backends(b, GraphicsApi::Auto);
-            held && super::safe_start::fallback_api_for_hang(asked, os) == Some(api)
-        };
-        let others: Vec<_> = backend_order(GraphicsApi::Auto, os, arch, wgpu_backend)
-            .into_iter()
-            .filter(|b| !chosen.contains(b) && !skipped(*b))
-            .collect();
+        let (skipped, others): (Vec<_>, Vec<_>) =
+            backend_order(GraphicsApi::Auto, os, arch, wgpu_backend)
+                .into_iter()
+                .filter(|b| !chosen.contains(b))
+                .partition(|b| {
+                    let asked = api_for_backends(*b, GraphicsApi::Auto);
+                    held && super::safe_start::fallback_api_for_hang(asked, os) == Some(api)
+                });
         if !others.is_empty() {
             tries.push((others, false));
         }
+        tries.push((chosen, true));
+        if !skipped.is_empty() {
+            tries.push((skipped, true));
+        }
+    } else {
+        tries.push((chosen, true));
     }
-    tries.push((chosen, true));
     tries
 }
 fn api_for_backends(backends: wgpu::Backends, fallback: GraphicsApi) -> GraphicsApi {

@@ -958,27 +958,37 @@ fn a_chosen_api_without_a_gpu_tries_the_others_before_software() {
         );
     }
 }
-/// #32817: after an API hung or crashed in the search, Auto goes on without it: on a Fermi GPU
-/// from DirectX 12, which has only WARP there, to OpenGL.
+/// #32817: after an API hung or crashed in the search, Auto asks it last: a Fermi GPU goes from
+/// DirectX 12, which has only WARP there, to OpenGL.
 #[test]
-fn a_held_api_tries_every_gpu_but_through_the_skipped_api() {
+fn a_held_api_asks_the_skipped_one_last() {
     use super::{GraphicsApi, device_search};
     use wgpu::Backends;
     let (v, d, g) = (Backends::VULKAN, Backends::DX12, Backends::GL);
     let held = |api, os| device_search(api, os, "x86_64", false, false, true);
     assert_eq!(
         held(GraphicsApi::Dx12, "windows"),
-        [(vec![d], false), (vec![g], false), (vec![d], true)]
+        [
+            (vec![d], false),
+            (vec![g], false),
+            (vec![d], true),
+            (vec![v], true)
+        ]
     );
-    // DirectX 12 crashed.
+    // DirectX 12 hung.
     assert_eq!(
         held(GraphicsApi::OpenGl, "windows"),
-        [(vec![g], false), (vec![v], false), (vec![g], true)]
+        [
+            (vec![g], false),
+            (vec![v], false),
+            (vec![g], true),
+            (vec![d], true)
+        ]
     );
-    // Vulkan crashed, and Linux has nothing else.
+    // Vulkan hung or crashed, and a PC without OpenGL has nothing else.
     assert_eq!(
         held(GraphicsApi::OpenGl, "linux"),
-        [(vec![g], false), (vec![g], true)]
+        [(vec![g], false), (vec![g], true), (vec![v], true)]
     );
 }
 #[test]

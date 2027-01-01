@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// Written beside [`FILE`] when the window's graphics device is lost.
 pub const MARKER: &str = "horizon-device-lost";
 /// Written beside [`FILE`] when [`super::device::arm_search_watchdog`] times out (#19573), and by
-/// the launcher after a driver crashed the game in that search (`skip_api_next_start`, #32817).
+/// the launcher after Vulkan's driver crashed the game there (`skip_vulkan_next_start`, #32817).
 pub const WATCHDOG_MARKER: &str = "horizon-gpu-watchdog-hung";
 
 static WATCHDOG_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
@@ -185,11 +185,14 @@ pub fn take(dir: &std::path::Path, g: &mut Graphics) -> Proof {
             Vec::new()
         },
         skipped: Vec::new(),
-        held: g
-            .watchdog_api
-            .filter(|_| no_env && g.api == GraphicsApi::Auto),
+        held: if no_env { held_api(g) } else { None },
     };
     proof
+}
+
+/// The API the watchdog holds Auto on; `None` when the player chose one.
+fn held_api(g: &Graphics) -> Option<GraphicsApi> {
+    g.watchdog_api.filter(|_| g.api == GraphicsApi::Auto)
 }
 
 fn consume(dir: &std::path::Path, g: &mut Graphics, auto: bool) -> Proof {
@@ -604,6 +607,34 @@ mod tests {
 
         own.lost();
         assert!(own.exit());
+    }
+
+    /// #32817: the launcher's note after a Vulkan crash leads the next start's search to OpenGL
+    /// before software rendering; DirectX 12 the player chose stays alone.
+    #[test]
+    fn a_note_about_vulkan_opens_the_search_to_opengl() {
+        use super::super::device::device_search;
+        use wgpu::Backends;
+        let dir = scratch("note");
+        let search = |settings: &str| {
+            std::fs::write(dir.join(FILE), settings).unwrap();
+            std::fs::write(dir.join(WATCHDOG_MARKER), "api:vulkan\n").unwrap();
+            take_watchdog_with_env(&dir, "windows", false);
+            let g = Graphics::load(&dir);
+            let api = g.effective_api();
+            let held = held_api(&g) == Some(api);
+            device_search(api, "windows", "x86_64", false, false, held)
+        };
+        let (dx12, gl) = (vec![Backends::DX12], vec![Backends::GL]);
+        assert_eq!(
+            search("graphicsApi:auto\n")[..3],
+            [(dx12.clone(), false), (gl, false), (dx12.clone(), true)]
+        );
+        assert_eq!(
+            search("graphicsApi:dx12\n"),
+            [(dx12.clone(), false), (dx12, true)]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
