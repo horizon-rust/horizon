@@ -636,6 +636,26 @@ impl Launcher {
         self.account_menu = false;
     }
 
+    /// Opens Settings from the keyboard shortcut or app menu unless a blocking screen is up,
+    /// closing the command palette first if it is open.
+    pub(super) fn open_settings_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcoming()
+            || self.asking_consent()
+            || self.asking_owner()
+            || self.pending_consent.is_some()
+            || self.pending_build_import.is_some()
+        {
+            return;
+        }
+        if self.palette.is_some() {
+            self.palette_toggle(window, cx);
+        }
+        if self.page != Page::Settings {
+            self.go(Page::Settings);
+            cx.notify();
+        }
+    }
+
     /// Opens Settings straight on the Updates section (in both Glass and Blocky), clearing any
     /// active Settings search so Updates is always visible and scrolling after layout completes.
     pub(crate) fn open_settings_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {

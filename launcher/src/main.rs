@@ -766,7 +766,7 @@ struct Launcher {
     scale: f32,
 }
 
-actions!(horizon_launcher, [Quit, CloseWindow]);
+actions!(horizon_launcher, [Quit, CloseWindow, OpenSettings]);
 
 /// What closing the last window does: stop a start whose game isn't running yet and the servers
 /// this launcher started, send the telemetry, exit. A game that is running keeps running. Cmd+Q
@@ -781,18 +781,20 @@ fn shut_down(cx: &mut App) {
     internet::quit(cx)
 }
 
-/// The macOS shortcuts: Cmd+Q quits, Cmd+W closes the window.
+/// The macOS shortcuts: Cmd+Q quits, Cmd+W closes the window, Cmd+, opens Settings.
 #[cfg(target_os = "macos")]
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
     ]
 }
 
+/// Shortcuts on Linux and Windows: Ctrl+, opens Settings.
 #[cfg(not(target_os = "macos"))]
 fn key_bindings() -> Vec<KeyBinding> {
-    Vec::new()
+    vec![KeyBinding::new("ctrl-,", OpenSettings, None)]
 }
 
 impl Launcher {
@@ -871,12 +873,16 @@ fn page_after_startup(page: Page, data_folder_failed: bool) -> Page {
     }
 }
 
-/// The menu bar on macOS, where "Quit" belongs to the app menu.
+/// The menu bar on macOS, where "Settings" and "Quit" belong to the app menu.
 fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Horizon Launcher".into(),
-            items: vec![MenuItem::action(tr("Quit Horizon Launcher"), Quit)],
+            items: vec![
+                MenuItem::action(tr("Settings"), OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action(tr("Quit Horizon Launcher"), Quit),
+            ],
             disabled: false,
         },
         Menu {
@@ -937,8 +943,8 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn cmd_q_quits_and_cmd_w_closes_the_window() {
-        use super::{key_bindings, CloseWindow, Quit};
+    fn cmd_q_quits_cmd_w_closes_and_cmd_comma_opens_settings() {
+        use super::{key_bindings, CloseWindow, OpenSettings, Quit};
         use gpui::{Keymap, Keystroke};
         let keymap = Keymap::new(key_bindings());
         let key = |s: &'static str| [Keystroke::parse(s).unwrap()];
@@ -946,6 +952,19 @@ mod tests {
         assert!(hit.iter().any(|b| b.action().partial_eq(&Quit)));
         let (hit, _) = keymap.bindings_for_input(&key("cmd-w"), &[]);
         assert!(hit.iter().any(|b| b.action().partial_eq(&CloseWindow)));
+        let (hit, _) = keymap.bindings_for_input(&key("cmd-,"), &[]);
+        assert!(hit.iter().any(|b| b.action().partial_eq(&OpenSettings)));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn ctrl_comma_opens_settings() {
+        use super::{key_bindings, OpenSettings};
+        use gpui::{Keymap, Keystroke};
+        let keymap = Keymap::new(key_bindings());
+        let key = |s: &'static str| [Keystroke::parse(s).unwrap()];
+        let (hit, _) = keymap.bindings_for_input(&key("ctrl-,"), &[]);
+        assert!(hit.iter().any(|b| b.action().partial_eq(&OpenSettings)));
     }
 
     #[test]
@@ -1315,13 +1334,17 @@ mod tests {
     }
 
     #[test]
-    fn the_app_menu_has_quit() {
+    fn the_app_menu_has_settings_and_quit() {
         let menus = super::menus();
         assert_eq!(menus[0].name, "Horizon Launcher");
         assert!(matches!(
             &menus[0].items[0],
-            gpui::MenuItem::Action { name, .. } if name == "Quit Horizon Launcher"
+            gpui::MenuItem::Action { name, .. } if name == "Settings"
         ));
+        assert!(menus[0].items.iter().any(|item| matches!(
+            item,
+            gpui::MenuItem::Action { name, .. } if name == "Quit Horizon Launcher"
+        )));
     }
 
     #[test]
