@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct Signal {
     done: AtomicBool,
     #[cfg(windows)]
-    event: Option<Event>,
+    event: Event,
 }
 
 /// Sets its [`Signal`] when dropped, so a thread that panics sets it too.
@@ -22,44 +22,41 @@ impl Drop for SetOnDrop<'_> {
     }
 }
 
-impl Default for Signal {
-    fn default() -> Self {
-        Self {
+impl Signal {
+    /// A signal that is set. `None` where Windows gives no event to wait for: do the work on the
+    /// window's own thread then.
+    pub fn new() -> Option<Self> {
+        Some(Self {
             done: AtomicBool::new(true),
             #[cfg(windows)]
-            event: Event::new(),
-        }
+            event: Event::new()?,
+        })
     }
-}
 
-impl Signal {
     /// Before the other thread is given its work.
     pub fn reset(&self) {
         self.done.store(false, Ordering::Release);
         #[cfg(windows)]
-        if let Some(event) = &self.event {
-            event.reset();
-        }
+        self.event.reset();
     }
 
     pub fn set(&self) {
         self.done.store(true, Ordering::Release);
         #[cfg(windows)]
-        if let Some(event) = &self.event {
-            event.set();
-        }
+        self.event.set();
     }
 
     /// On Windows, returns once the signal is set, and answers what other threads send this
     /// thread's windows until then. Posted messages, input among them, stay in the queue.
-    /// Elsewhere, and where Windows gave no event, it returns at once: block on the work after it.
+    /// Only `done` ends the wait, so an event that can't be waited for, set or reset makes it
+    /// slower but neither ends it early nor keeps it from ending.
+    /// Elsewhere it returns at once: block on the work after it.
     pub fn answer_until_set(&self) {
         #[cfg(windows)]
-        if let Some(event) = &self.event {
-            while !self.done.load(Ordering::Acquire) {
-                if !event.wait_or_answer() {
-                    return;
-                }
+        while !self.done.load(Ordering::Acquire) {
+            let waited = self.event.wait_and_answer();
+            if !waited && !self.done.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
     }
@@ -70,15 +67,18 @@ use windows::Event;
 
 #[cfg(windows)]
 mod windows {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
-    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent, SetEvent};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE, PM_QS_SENDMESSAGE,
         PeekMessageW, QS_SENDMESSAGE,
     };
 
+    /// The longest wait before the caller looks at `done` again, in case setting the event failed.
+    const CHECK_MS: u32 = 10;
+
     /// A manual-reset event.
-    pub(super) struct Event(HANDLE);
+    pub(super) struct Event(pub(super) HANDLE);
 
     // SAFETY: an event's handle may be used from any thread.
     unsafe impl Send for Event {}
@@ -102,27 +102,24 @@ mod windows {
             unsafe { ResetEvent(self.0) };
         }
 
-        /// Waits for the event or a message sent to this thread, and answers the message.
-        /// False where Windows could not wait.
-        pub(super) fn wait_or_answer(&self) -> bool {
+        /// Waits up to [`CHECK_MS`] for the event or a message sent to this thread, and answers
+        /// sent messages. False where it did not wait: Windows could not, or the event is set.
+        pub(super) fn wait_and_answer(&self) -> bool {
             // SAFETY: one open handle; `message` is written before it is read, which it is not.
             unsafe {
                 let woken = MsgWaitForMultipleObjectsEx(
                     1,
                     &self.0,
-                    INFINITE,
+                    CHECK_MS,
                     QS_SENDMESSAGE,
                     MWMO_INPUTAVAILABLE,
                 );
-                if woken == WAIT_FAILED {
-                    return false;
-                }
                 // Delivers what was sent and takes nothing off the queue.
                 let mut message: MSG = std::mem::zeroed();
                 let only_sent = PM_NOREMOVE | PM_QS_SENDMESSAGE;
                 PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, only_sent);
+                woken != WAIT_FAILED && woken != WAIT_OBJECT_0
             }
-            true
         }
     }
 
@@ -140,6 +137,10 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
     use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_EVENT_INITIAL_SET, CREATE_EVENT_MANUAL_RESET, CreateEventExW,
+        SYNCHRONIZATION_SYNCHRONIZE,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_MESSAGE, PostMessageW, SendMessageW, WM_APP,
         WM_GETTEXTLENGTH,
@@ -178,11 +179,12 @@ mod tests {
             .expect("the window's thread never came back");
     }
 
-    #[test]
-    fn a_message_sent_by_the_awaited_thread_is_answered() {
-        with_window(|window| {
-            let signal = Arc::new(Signal::default());
-            for _ in 0..100 {
+    /// Waits `rounds` times for a thread that sends this thread's window a message and needs the
+    /// answer before it sets the signal.
+    fn answers_a_sender(signal: Signal, rounds: u32) {
+        with_window(move |window| {
+            let signal = Arc::new(signal);
+            for _ in 0..rounds {
                 signal.reset();
                 let (its, at) = (Arc::clone(&signal), window as isize);
                 let sender = std::thread::spawn(move || {
@@ -191,15 +193,50 @@ mod tests {
                     unsafe { SendMessageW(at as HWND, WM_GETTEXTLENGTH, 0, 0) }
                 });
                 signal.answer_until_set();
+                // A wait that gave up would hang here, answering nothing.
                 assert_eq!(sender.join().unwrap(), 7);
             }
         });
     }
 
     #[test]
+    fn a_message_sent_by_the_awaited_thread_is_answered() {
+        answers_a_sender(Signal::new().unwrap(), 100);
+    }
+
+    #[test]
+    fn a_sender_is_answered_where_windows_cannot_wait() {
+        // No handle at all: waiting, setting and resetting all fail.
+        let event = Event(std::ptr::null_mut());
+        assert!(!event.wait_and_answer());
+        let done = AtomicBool::new(true);
+        answers_a_sender(Signal { done, event }, 10);
+    }
+
+    #[test]
+    fn a_sender_is_answered_where_the_event_cannot_be_set_or_reset() {
+        for state in [0, CREATE_EVENT_INITIAL_SET] {
+            // A handle that may be waited for but not changed.
+            // SAFETY: no security attributes and no name.
+            let handle = unsafe {
+                CreateEventExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_EVENT_MANUAL_RESET | state,
+                    SYNCHRONIZATION_SYNCHRONIZE,
+                )
+            };
+            assert!(!handle.is_null());
+            let event = Event(handle);
+            let done = AtomicBool::new(true);
+            answers_a_sender(Signal { done, event }, 10);
+        }
+    }
+
+    #[test]
     fn posted_messages_wait_and_a_panicking_thread_sets_the_signal() {
         with_window(|window| {
-            let signal = Arc::new(Signal::default());
+            let signal = Arc::new(Signal::new().unwrap());
             signal.reset();
             // SAFETY: the window is this thread's.
             unsafe { PostMessageW(window, WM_APP, 0, 0) };

@@ -63,6 +63,9 @@ struct Sent {
 struct Thread {
     jobs: Option<mpsc::Sender<Sent>>,
     handle: Option<std::thread::JoinHandle<()>>,
+    /// The thread is done with the frame `Queue::pending` stands for: the window's thread answers
+    /// its present's messages until then.
+    landed: Arc<Signal>,
 }
 
 /// What the submit thread sent back, once it is taken in by [`Queue::wait`].
@@ -78,9 +81,6 @@ pub struct Queue {
     /// A frame went to the submit thread and has not been waited for.
     pending: AtomicBool,
     landing: Mutex<Option<Landing>>,
-    /// The submit thread is done with the frame `pending` stands for: the window's thread answers
-    /// its present's messages until then.
-    landed: Arc<Signal>,
     /// Nanoseconds the window's thread waited for the submit thread since the last
     /// [`take_waited`](Self::take_waited): the GPU or the display holding a frame back, not work.
     waited: AtomicU64,
@@ -102,32 +102,40 @@ impl Queue {
 
     /// `threaded`: frames may go to a submit thread (the renderer asks [`wanted`]).
     pub fn new(queue: wgpu::Queue, threaded: bool) -> Self {
+        let landed = threaded.then(Signal::new).flatten();
+        if threaded && landed.is_none() {
+            log::warn!("Horizon renderer: no event to wait for frames with; submitting in place");
+        }
+        Self::with_signal(queue, landed)
+    }
+
+    /// With a submit thread if there is a signal to wait for its frames with.
+    fn with_signal(queue: wgpu::Queue, landed: Option<Signal>) -> Self {
         let mut this = Self {
             queue,
             thread: None,
             pending: AtomicBool::new(false),
             landing: Mutex::new(None),
-            landed: Arc::default(),
             waited: AtomicU64::new(0),
             worked: Arc::default(),
             lost: Arc::new(AtomicBool::new(false)),
             copies_lost: Arc::new(AtomicBool::new(false)),
         };
-        if !threaded {
+        let Some(landed) = landed.map(Arc::new) else {
             return this;
-        }
+        };
         let (jobs, job_rx) = mpsc::channel::<Sent>();
         let (done_tx, done) = mpsc::channel();
         let queue = this.queue.clone();
         let lost_frame = Arc::clone(&this.lost);
         let lost_copies = Arc::clone(&this.copies_lost);
         let worked = Arc::clone(&this.worked);
-        let landed = Arc::clone(&this.landed);
+        let its_landed = Arc::clone(&landed);
         let spawned = std::thread::Builder::new()
             .name("Render submit".into())
             .spawn(move || {
                 // However it ends, nobody waits for it any more.
-                let _ended = SetOnDrop(&landed);
+                let _ended = SetOnDrop(&its_landed);
                 for Sent { job, first, device } in job_rx {
                     let started = Instant::now();
                     let device = device.as_ref();
@@ -170,7 +178,7 @@ impl Queue {
                     if done_tx.send(submission).is_err() {
                         break;
                     }
-                    landed.set();
+                    its_landed.set();
                 }
             });
         match spawned {
@@ -178,6 +186,7 @@ impl Queue {
                 this.thread = Some(Thread {
                     jobs: Some(jobs),
                     handle: Some(handle),
+                    landed,
                 });
                 *this.lock() = Some(Landing { done, landed: None });
             }
@@ -208,7 +217,10 @@ impl Queue {
         first: Option<wgpu::CommandBuffer>,
         device: Option<&wgpu::Device>,
     ) -> Result<(), (Box<Job>, Option<wgpu::CommandBuffer>)> {
-        let Some(jobs) = self.thread.as_ref().and_then(|t| t.jobs.as_ref()) else {
+        let Some(thread) = &self.thread else {
+            return Err((Box::new(job), first));
+        };
+        let Some(jobs) = &thread.jobs else {
             return Err((Box::new(job), first));
         };
         self.wait();
@@ -217,14 +229,14 @@ impl Queue {
             first,
             device: device.cloned(),
         };
-        self.landed.reset();
+        thread.landed.reset();
         match jobs.send(sent) {
             Ok(()) => {
                 self.pending.store(true, Ordering::Release);
                 Ok(())
             }
             Err(mpsc::SendError(sent)) => {
-                self.landed.set();
+                thread.landed.set();
                 Err((Box::new(sent.job), sent.first))
             }
         }
@@ -247,7 +259,9 @@ impl Queue {
         }
         let started = Instant::now();
         // Before the lock: a message's answer may come back here.
-        self.landed.answer_until_set();
+        if let Some(thread) = &self.thread {
+            thread.landed.answer_until_set();
+        }
         let mut landing = self.lock();
         if !self.pending.load(Ordering::Acquire) {
             return;
@@ -350,6 +364,23 @@ mod tests {
         if cfg!(windows) {
             assert!(!wanted_for_setting(wgpu::Backend::Dx12, None));
         }
+    }
+
+    #[test]
+    fn without_a_signal_frames_are_given_back_to_submit_in_place() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let queue = Queue::with_signal(queue, None);
+        assert!(!queue.threaded());
+        let job = Job {
+            head: Vec::new(),
+            encoder: device.create_command_encoder(&Default::default()),
+            surface: None,
+            after: None,
+        };
+        assert!(queue.submit_later(job).is_err());
     }
 
     #[test]
