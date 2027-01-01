@@ -137,6 +137,7 @@ def main():
                                     "Pack discovery, overlays, filters and the resource stacks vanilla merges.",
                                     sources=[lab.ROOT / "crates/horizon-client-render/src/packs.rs",
                                              lab.ROOT / "crates/horizon-client-render/src/packs/format.rs",
+                                             lab.ROOT / "crates/horizon-world/src/pack_format.rs",
                                              lab.ROOT / "crates/horizon-client-render/src/packs/overlay.rs",
                                              lab.ROOT / "crates/horizon-client-render/src/packs/merge.rs",
                                              lab.ROOT / "crates/horizon-client-render/src/packs/selection.rs",
