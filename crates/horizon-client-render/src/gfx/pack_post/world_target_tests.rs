@@ -153,6 +153,7 @@ fn upscaling_sharpness_raises_the_contrast_of_a_smaller_pictures_edges() {
                 ("final.fsh", &fsh),
             ],
         );
+        assert!(post.enlarges());
         post.set_sharpness(&queue, sharpness);
         let hud = HudBatch::scratch(window);
         let frame = frame(&hud);
@@ -196,6 +197,7 @@ fn replacement(change: Change, final_shader: bool) {
     let mut depth = texture(&device, size, T::Depth32Float);
     clear(&device, &queue, &colour, &depth, [32, 64, 16, 255], 0.25);
     let mut post = pack(&device, &queue, &adapter, &colour, final_shader);
+    assert_eq!(post.enlarges(), final_shader);
     let hud = HudBatch::scratch(size);
     let frame = frame(&hud);
     let initial = render(

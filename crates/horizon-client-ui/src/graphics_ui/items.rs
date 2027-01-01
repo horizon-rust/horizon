@@ -474,7 +474,7 @@ pub(super) fn shown(item: Item, s: &Settings) -> bool {
 }
 /// Whether the setting `item` belongs to, the one over it, is on: `None` for one that belongs to
 /// none. While it is off its row is folded away, and the search still finds it.
-fn parent_on(item: Item, s: &Settings) -> Option<bool> {
+fn parent_on(item: Item, s: &Settings, out: &EffectiveOutput) -> Option<bool> {
     let g = &s.horizon;
     Some(match item {
         // Both are listed only while they apply (`shown`).
@@ -482,7 +482,7 @@ fn parent_on(item: Item, s: &Settings) -> Option<bool> {
         // A `shaders/` pack's picture is sharpened at any scale below the window's too.
         Item::Horizon(H::UpscalingSharpness) => {
             g.taa && g.upscaling != Upscaling::Native
-                || s.running_pack.is_some() && g.resolution_scale < 100
+                || out.pack_enlarges && g.resolution_scale < 100
         }
         Item::Horizon(H::TargetFps) => g.dynamic_resolution,
         Item::Vanilla(Opt::CloudRange) => s.clouds != "false",
@@ -550,7 +550,7 @@ pub(super) fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<
     } else {
         lang::get(description(item, s, out, setting.text))
     };
-    let parent = parent_on(item, s);
+    let parent = parent_on(item, s, out);
     let mut row = Row {
         sub: parent.is_some() && !hdr_brightness(item),
         folded: parent == Some(false),

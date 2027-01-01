@@ -233,7 +233,8 @@ pub struct EffectiveOutput {
     /// The running pack permits shadow reuse and/or Horizon's sharpening pass.
     pub cacheable_shadows: bool,
     pub pack_sharpens: bool,
-    /// A `shaders/` pack runs, whose smaller picture is enlarged at the Upscaling Sharpness.
+    /// A `shaders/` pack with a `final` runs: its smaller picture is enlarged at the Upscaling
+    /// Sharpness (`PackPost::enlarges`).
     pub pack_enlarges: bool,
     pub no_gpu_timer: bool,
     /// The active device limits the block texture sampler to 1x anisotropy.

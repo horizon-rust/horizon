@@ -713,8 +713,13 @@ fn inactive_video_rows_can_be_edited_before_they_take_effect() {
     scaled.horizon.taa = false;
     scaled.horizon.resolution_scale = 100;
     assert!(sharp.inactive(&scaled, &classic).is_some());
+    assert!(video_row(&scaled, classic, sharp).folded);
     scaled.horizon.resolution_scale = 75;
     assert!(sharp.inactive(&scaled, &classic).is_none());
+    assert!(!video_row(&scaled, classic, sharp).folded);
+    // A native pack's picture isn't, nor a `shaders/` pack's without a `final`.
+    scaled.running_pack = Some("Sunny Day".into());
+    assert!(video_row(&scaled, NONE.with_pack(true), sharp).folded);
     assert!(sharp.inactive(&scaled, &classic.shown(false)).is_some());
     Item::Horizon(H::LodDistance).set_slider(&mut s, 1.0, &NONE);
     for item in [zoom, Item::Horizon(H::FarDetail)] {

@@ -1369,6 +1369,12 @@ impl PackPost {
         }
     }
 
+    /// Whether a picture smaller than the window is enlarged at the Upscaling Sharpness: only
+    /// `final`'s is, a pack without one has colortex0 copied.
+    pub(super) fn enlarges(&self) -> bool {
+        self.passes.iter().any(|p| p.group == Group::Final)
+    }
+
     /// Fixed pack requirements, independent of this frame's entities and cache key.
     pub(super) fn can_cache_shadows(&self) -> bool {
         self.shadow_cache_eligible && self.images.is_empty() && self.shadow_targets.is_some()
