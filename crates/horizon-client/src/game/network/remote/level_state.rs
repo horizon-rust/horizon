@@ -496,6 +496,22 @@ impl Game<'_> {
             self.pending_uploads.remove_columns(&retained, &mut spent);
             self.streaming.free(spent);
             self.clear_remote_column_rendering(&retained);
+            // The light engine's layers live in the sections themselves. Even
+            // without a mesh, entities and particles sample them via World::light.
+            let unlit = if self.streaming.sky_light { 0xf0 } else { 0 };
+            for &pos in &retained {
+                self.world.chunks.mutate_chunk(pos, |chunk| {
+                    use horizon_client::chunk::Light;
+                    let chunk = Arc::make_mut(chunk);
+                    chunk.lit = false;
+                    chunk.light_loaded = false;
+                    for section in &mut chunk.sections {
+                        if !matches!(section.light, Light::Uniform(v) if v == unlit) {
+                            Arc::make_mut(section).light = Light::Uniform(unlit);
+                        }
+                    }
+                });
+            }
         }
         self.forget_remote_columns(gone, true);
     }
