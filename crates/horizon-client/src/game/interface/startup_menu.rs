@@ -829,7 +829,7 @@ impl Loading {
                         self.save_menu_settings();
                     }
                     self.settings.shader_packs =
-                        horizon_client::shader_pack_list::list(&Game::shader_packs_dir());
+                        horizon_client::shader_pack_list::scan(&Game::shader_packs_dir());
                 }
                 Event::ShaderPack => self.save_menu_settings(),
                 Event::OpenShaderOptions => {
@@ -883,7 +883,10 @@ impl Loading {
                 }
                 // Mods' settings pages open only in a running game.
                 // The HUD editor needs a world: its button is inactive here.
-                Event::NativeSettings(_) | Event::NativeSetting(..) | Event::HudEditor => {}
+                Event::NativeSettings(_)
+                | Event::NativeSetting(..)
+                | Event::HudEditor
+                | Event::TouchEditor => {}
                 // The startup menu runs before the game opens a control socket,
                 // and before its sound engine (no clicks, no volume previews,
                 // and no music tracks to list or play).
@@ -1621,6 +1624,10 @@ impl Loading {
                 .options
                 .draw_overlays(batch, &gui.atlas, self.menu.cursor.pixel());
         } else if let Some(title) = &mut self.menu.title {
+            #[cfg(target_os = "ios")]
+            if let Some(window) = &self.window {
+                super::touch_input::inset_title(window);
+            }
             title.mods = self.settings.mods.installed.len();
             title.poll_backup();
             if self.window.as_ref().is_none_or(|w| w.has_focus()) && title.take_onboarding_prompt()
