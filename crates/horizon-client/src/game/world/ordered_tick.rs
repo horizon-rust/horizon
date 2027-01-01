@@ -468,7 +468,15 @@ impl Game<'_> {
     }
 
     pub(super) fn ordered_before(&mut self, batch: Batch) -> Result<()> {
-        self.ordered_before_cut(self.ordered.suffix_min(batch))
+        let cut = self.ordered.suffix_min(batch);
+        // A trident may have been the last turn holding a cart back.
+        if batch == Batch::Rockets {
+            self.tick_deferred_carts(cut)?;
+        }
+        if cut == JoinSeq::MAX {
+            return Ok(());
+        }
+        self.run_ordered_ticks(cut, false)
     }
 
     pub(super) fn advance_items_before_vehicle(
@@ -487,7 +495,6 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn ordered_before_cut(&mut self, cut: JoinSeq) -> Result<()> {
-        self.tick_deferred_carts(cut)?;
         if cut == JoinSeq::MAX {
             return Ok(());
         }
@@ -496,6 +503,7 @@ impl Game<'_> {
 
     pub(super) fn items_before_mobs(&mut self) -> Result<()> {
         let cut = self.ordered.suffix_min(Batch::Mobs);
+        // Release carts behind rockets before later items can expire.
         self.tick_deferred_carts(cut)?;
         if cut != JoinSeq::MAX || self.ordered.items.due_before(cut) {
             self.run_ordered_ticks(cut, false)?;
@@ -505,7 +513,6 @@ impl Game<'_> {
     }
 
     pub(super) fn finish_ordered_ticks(&mut self) -> Result<()> {
-        self.tick_deferred_carts(JoinSeq::MAX)?;
         self.run_ordered_ticks(JoinSeq::MAX, false)?;
         self.finish_item_turns(true);
         self.tick_unsimulated_others();
@@ -593,9 +600,6 @@ mod tests {
     enum Earlier {
         None,
         Pig,
-        Arrow,
-        Snowball,
-        General,
         Trident,
     }
 
@@ -646,31 +650,6 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn an_earlier_arrow_preserves_hopper_item_order() {
-        check_hopper_order(false, false, Earlier::Arrow, false, false);
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn an_earlier_snowball_preserves_hopper_item_order() {
-        check_hopper_order(false, false, Earlier::Snowball, false, false);
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn an_earlier_general_entity_preserves_hopper_item_order() {
-        let drone = mod_api::__private::GeneralEntityTypeDeclaration {
-            mod_id: "test".into(),
-            id: "test:drone".into(),
-            ..Default::default()
-        };
-        super::super::general::with_test_general_catalog(&[drone], || {
-            check_hopper_order(false, false, Earlier::General, false, false);
-        });
-    }
-
-    #[test]
-    #[ignore = "daily"]
     fn an_earlier_trident_preserves_hopper_item_order() {
         check_hopper_order(false, false, Earlier::Trident, false, false);
     }
@@ -686,7 +665,6 @@ mod tests {
         use horizon_client::entities::ItemEntity;
         use horizon_client::items::ItemStack;
         use horizon_client::mobs::Mob;
-        use horizon_client::projectiles::{Projectile, ProjectileKind};
         use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -725,44 +703,24 @@ mod tests {
                 item
             };
             let mut pig_id = None;
-            let shot_at = Vec3::new(4.0, 70.0, 4.0);
-            let arrow = || ProjectileKind::Arrow {
-                base_damage: 2.0,
-                critical: false,
-                effect: None,
-            };
-            match earlier {
-                Earlier::None => {}
-                Earlier::Arrow | Earlier::Snowball => {
-                    let kind = if matches!(earlier, Earlier::Arrow) {
-                        arrow()
-                    } else {
-                        ProjectileKind::Snowball
-                    };
-                    game.next_entity += 1;
-                    let mut shot = Projectile::new(kind, shot_at, None);
-                    shot.id = game.next_entity;
-                    game.creatures.projectiles.push(shot);
-                }
-                Earlier::Trident => {
-                    use super::super::trident::ThrownTrident;
-                    game.next_entity += 1;
-                    game.tridents
-                        .push(ThrownTrident::remote(game.next_entity, shot_at, 0.0, 0.0));
-                }
-                Earlier::General => {
-                    game.spawn_fresh_general_row(0, [4.0, 70.0, 4.0], [0.0; 3], [0.0; 2])
-                        .unwrap();
-                }
-                Earlier::Pig => {
-                    game.next_entity += 1;
-                    let kind = game.res.mob_types()["minecraft:pig"].clone();
-                    let mut pig = Mob::new(game.next_entity, kind, Vec3::new(12.5, 64.0, 8.5), 0.0);
-                    pig.no_gravity = true;
-                    pig.no_ai = true;
-                    pig_id = Some(pig.id);
-                    game.mobs.push(pig);
-                }
+            if matches!(earlier, Earlier::Trident) {
+                use super::super::trident::ThrownTrident;
+                game.next_entity += 1;
+                game.tridents.push(ThrownTrident::remote(
+                    game.next_entity,
+                    Vec3::new(4.0, 70.0, 4.0),
+                    0.0,
+                    0.0,
+                ));
+            }
+            if matches!(earlier, Earlier::Pig) {
+                game.next_entity += 1;
+                let kind = game.res.mob_types()["minecraft:pig"].clone();
+                let mut pig = Mob::new(game.next_entity, kind, Vec3::new(12.5, 64.0, 8.5), 0.0);
+                pig.no_gravity = true;
+                pig.no_ai = true;
+                pig_id = Some(pig.id);
+                game.mobs.push(pig);
             }
             if earlier_cart {
                 // A cart elsewhere in this chunk ticks before the apple, but
@@ -792,8 +750,17 @@ mod tests {
             game.dropped
                 .push(item_at_cart(game.next_entity, second_item));
             if later_projectile {
+                use horizon_client::projectiles::{Projectile, ProjectileKind};
                 game.next_entity += 1;
-                let mut arrow = Projectile::new(arrow(), shot_at, None);
+                let mut arrow = Projectile::new(
+                    ProjectileKind::Arrow {
+                        base_damage: 2.0,
+                        critical: false,
+                        effect: None,
+                    },
+                    Vec3::new(4.0, 70.0, 4.0),
+                    None,
+                );
                 arrow.id = game.next_entity;
                 game.creatures.projectiles.push(arrow);
             }

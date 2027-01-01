@@ -885,16 +885,14 @@ impl Game<'_> {
             self.guest_vehicles()
         };
         // By id: an exploding cart can destroy or prime others mid-loop.
-        let mut ids: Vec<u32> = self.carts.iter().map(|c| c.id).collect();
-        // Keep the carts due for after-ticks at the front of the snapshot.
-        let mut regular = 0;
+        let ids: Vec<u32> = self.carts.iter().map(|c| c.id).collect();
+        let mut deferred_ids = Vec::new();
         let mut index = CartIndex {
             pass: true,
             ..Default::default()
         };
         let mut hint = 0;
-        for next in 0..ids.len() {
-            let id = ids[next];
+        for &id in &ids {
             let Some(mut i) = cart_at(&self.carts, id, hint) else {
                 continue;
             };
@@ -911,19 +909,18 @@ impl Game<'_> {
                 && self.blocked_by_later(super::ordered_tick::Batch::Tridents, join)
                 && self.ordered_pending_before(join)
                 && self.nobody_aboard(id)
-                // Only hoppers need to wait for items behind a projectile or
-                // general entity. Rideable carts still pre-tick boarding mobs.
-                && (self.carts[i].kind == CartKind::Hopper
-                    || (self.creatures.projectiles.min_join().is_none_or(|j| j >= join)
-                        && self.ordered.general_min() >= join))
+                && !self
+                    .creatures
+                    .projectiles
+                    .min_join()
+                    .is_some_and(|other| other < join)
+                && self.ordered.general_min() >= join
                 && self.ordered.late_stand_cut() >= join
             {
                 self.defer_cart(join, id);
-                hint = i + 1;
+                deferred_ids.push(id);
                 continue;
             }
-            ids[regular] = id;
-            regular += 1;
             if self.advance_items_before_vehicle(super::ordered_tick::Batch::Tridents, id, join)? {
                 index.forget_carts();
                 ridden = self.guest_vehicles();
@@ -995,12 +992,16 @@ impl Game<'_> {
             self.native_tick_post_one(&round, id, kind);
         }
         horizon_threads::work::clear_work();
-        // Each later batch can now take a prefix without sorting again.
-        if !self.ordered.deferred_carts.is_empty() {
+        // Later batches take successive prefixes in EntityTickList order.
+        if !deferred_ids.is_empty() {
             self.ordered.deferred_carts.sort_unstable();
         }
         // On the server for every cart, the ridden ones too.
-        self.cart_after_ticks(&ids[..regular], &round, &ticking);
+        let regular: Vec<u32> = ids
+            .into_iter()
+            .filter(|id| !deferred_ids.contains(id))
+            .collect();
+        self.cart_after_ticks(&regular, &round, &ticking);
         Ok(())
     }
 
@@ -1084,9 +1085,12 @@ impl Game<'_> {
             if !ticking(bx, bz) {
                 continue;
             }
-            let written = self.carts.stamp();
-            self.run_ordered_ticks(join, false)?;
-            forget_written_carts(&mut index, &self.carts, written);
+            let cut = join.min(self.ordered.general_min());
+            if cut != horizon_client::join_seq::JoinSeq::MAX {
+                let written = self.carts.stamp();
+                self.run_ordered_ticks(cut, false)?;
+                forget_written_carts(&mut index, &self.carts, written);
+            }
             let Some(i) = self.carts.locate(join) else {
                 continue;
             };
