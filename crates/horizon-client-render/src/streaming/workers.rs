@@ -81,7 +81,7 @@ pub(super) enum Job {
 /// What decoration wrote into the final chunks of its region.
 #[derive(Default)]
 pub struct FinalWrites {
-    /// A temporary neighbour failed or the centre never reached Features.
+    /// A temporary neighbour failed, so the region could not be decorated.
     pub(super) incomplete: bool,
     pub(super) blocks: Vec<([i32; 3], u32)>,
     pub(super) block_entities: Vec<((i32, i32, i32), crate::chunk::block_entity::BlockEntity)>,
@@ -527,16 +527,12 @@ impl<G: ChunkGenerator> Jobs<G> {
                     region[*i] = proto;
                     generator.generated(&region[*i])
                 });
-                if ready {
-                    generator.decorate(worker, &mut region);
-                }
                 // The temporary chunks go away below. Report a failed stand-in before
                 // losing the only evidence that decoration was skipped.
-                if !ready
-                    || generator
-                        .proto_status(&region[4])
-                        .is_some_and(|s| s < horizon_world::chunk_status::ChunkStatus::Features)
-                {
+                if !ready {
+                    log::error!(
+                        "Horizon: cannot decorate chunk ({x}, {z}) because a saved neighbour could not be prepared; the chunk stays unloaded"
+                    );
                     let finals = finals.into_iter().map(|(i, _)| i).collect();
                     return Some(Done::Decorated(
                         x,
@@ -549,6 +545,7 @@ impl<G: ChunkGenerator> Jobs<G> {
                         },
                     ));
                 }
+                generator.decorate(worker, &mut region);
                 let mut writes = FinalWrites::default();
                 let blocks: [Vec<_>; 9] = std::array::from_fn(|n| {
                     finals.get(n).map_or_else(Vec::new, |(i, snapshot)| {

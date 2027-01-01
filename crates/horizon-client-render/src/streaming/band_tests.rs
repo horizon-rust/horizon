@@ -677,6 +677,13 @@ fn a_failed_final_neighbour_cannot_finish_an_undecorated_column() {
             }
         }
     }
-    assert!(!streaming.load_full_chunk(&mut world, (0, 0)));
-    assert!(world.chunks.contains_key(&(1, 0)));
+    for _ in 0..3 {
+        assert!(!streaming.load_full_chunk(&mut world, (0, 0)));
+        assert!(streaming.load_failed(&world, (0, 0), 0));
+        assert!(world.chunks.contains_key(&(1, 0)));
+    }
+    // A sweep with no requests releases the failed area for a later visit.
+    streaming.center = (100, 100);
+    let _ = streaming.update(&mut world);
+    assert!(!streaming.load_failed(&world, (0, 0), 0));
 }
