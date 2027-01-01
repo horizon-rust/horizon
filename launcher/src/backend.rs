@@ -3478,6 +3478,7 @@ pub const GAME_FIRST_FRAME: &str = "Horizon: first frame";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartCrash {
     Vulkan,
+    Dx12,
     OpenGl,
 }
 
@@ -3486,18 +3487,20 @@ impl StartCrash {
     pub fn label(self) -> &'static str {
         match self {
             StartCrash::Vulkan => "Vulkan",
+            StartCrash::Dx12 => "DirectX 12",
             StartCrash::OpenGl => "OpenGL",
         }
     }
 }
 
-/// The API a game's output ends in a crash on while its renderer started: the last adapter line
-/// (`Horizon renderer: <GPU> (<backend>, <type>)`) names Vulkan or OpenGL (`Gl`), and no first
-/// frame follows. A native crash in a graphics driver leaves no crash report, only those lines
-/// (#746, #18291).
+/// The API a game's output ends in a crash on while its renderer started, and whether the game was
+/// still asking that API for a GPU: the last adapter line (`Horizon renderer: <GPU> (<backend>,
+/// <type>)`) names Vulkan or OpenGL (`Gl`), or a later line asks an API for one (#32817), and no
+/// first frame follows. A native crash in a graphics driver leaves no crash report, only those
+/// lines (#746, #18291).
 pub fn renderer_start_crash<S: AsRef<str>>(
     lines: impl IntoIterator<Item = S>,
-) -> Option<StartCrash> {
+) -> Option<(StartCrash, bool)> {
     let mut crashed = None;
     for line in lines {
         let line = line.as_ref();
@@ -3506,13 +3509,28 @@ pub fn renderer_start_crash<S: AsRef<str>>(
         }
         if let Some(backend) = adapter_backend(line) {
             crashed = match backend {
-                "Vulkan" => Some(StartCrash::Vulkan),
-                "Gl" => Some(StartCrash::OpenGl),
+                "Vulkan" => Some((StartCrash::Vulkan, false)),
+                "Gl" => Some((StartCrash::OpenGl, false)),
                 _ => None,
             };
+        } else if let Some(api) = asked_api(line) {
+            crashed = Some((api, true));
         }
     }
     crashed
+}
+
+/// The API a line of the game's search for a GPU asks next: `Horizon renderer: asking <API> for a
+/// graphics device`, or `Horizon renderer: trying <API> (<why the ones before gave none>)`.
+fn asked_api(line: &str) -> Option<StartCrash> {
+    let step = line.strip_prefix("Horizon renderer: ")?;
+    let name = match step.strip_prefix("asking ") {
+        Some(rest) => rest.strip_suffix(" for a graphics device")?,
+        None => step.strip_prefix("trying ")?.split_once(" (")?.0,
+    };
+    [StartCrash::Vulkan, StartCrash::Dx12, StartCrash::OpenGl]
+        .into_iter()
+        .find(|api| api.label() == name)
 }
 
 /// The backend an adapter line names: `Horizon renderer: <GPU> (<backend>, <type>)`, `<type>`
@@ -3528,19 +3546,33 @@ fn adapter_backend(line: &str) -> Option<&str> {
 /// The game's graphics settings file in its home (the game's `graphics.rs`).
 const GRAPHICS_FILE: &str = "horizon-graphics.txt";
 
+/// Where the game notes the API whose driver hung while it was asked for a GPU (the game's
+/// `gfx::safe_start::WATCHDOG_MARKER`). The next start takes the note, leaves `graphicsApi` on Auto
+/// and goes on after that API, until the graphics driver changes.
+const SKIP_API_FILE: &str = "horizon-gpu-watchdog-hung";
+
+/// Has the next start in `home` skip `api`, whose driver crashed while the game asked it for a
+/// GPU. False when a note can't be written, or when the last one is still there: that game is older
+/// than the note (2026-11-22) and would ask the same API again.
+fn skip_api_next_start(home: &Path, api: &str) -> bool {
+    let note = home.join(SKIP_API_FILE);
+    fs::remove_file(&note).is_err() && fs::write(&note, format!("api:{api}\n")).is_ok()
+}
+
 /// The graphics API (the game's setting name, and its label) Auto switches to after a native
 /// crash at the renderer's start on `crashed`. Windows: DirectX 12 (#746), which then never
 /// tries Vulkan or OpenGL again, so an Intel HD 4000 whose OpenGL driver crashes gets WARP
-/// (#18291). Linux: OpenGL after Vulkan, where Auto also runs Mesa's hasvk on Ivy Bridge and
-/// Haswell, which Mesa itself calls incomplete there (#4293); nothing after OpenGL, which Auto
-/// normally reaches only because Vulkan had no device (see `start_crash_action_with_env`). `None` where the game has no other API (macOS:
-/// Metal only).
+/// (#18291); OpenGL after DirectX 12 itself. Linux: OpenGL after Vulkan, where Auto also runs
+/// Mesa's hasvk on Ivy Bridge and Haswell, which Mesa itself calls incomplete there (#4293);
+/// nothing after OpenGL, which Auto normally reaches only because Vulkan had no device (see
+/// `start_crash_action_with_env`). `None` where the game has no other API (macOS: Metal only).
 pub fn start_crash_fallback(crashed: StartCrash, os: &str) -> Option<(&'static str, &'static str)> {
     match (crashed, os) {
         (_, "macos") => None,
+        (StartCrash::Dx12, "windows") => Some(("opengl", "OpenGL")),
         (_, "windows") => Some(("dx12", "DirectX 12")),
         (StartCrash::Vulkan, _) => Some(("opengl", "OpenGL")),
-        (StartCrash::OpenGl, _) => None,
+        (StartCrash::Dx12 | StartCrash::OpenGl, _) => None,
     }
 }
 
@@ -3569,6 +3601,9 @@ pub enum StartCrashAction {
         crashed: &'static str,
         api_label: &'static str,
     },
+    /// `graphicsApi` stays `auto`, and the next start skips the crashed API
+    /// ([`skip_api_next_start`]).
+    Skipped { crashed: &'static str },
     /// An environment variable (`HORIZON_GRAPHICS_API` or `WGPU_BACKEND`) overrides config files.
     EnvOverride {
         crashed: &'static str,
@@ -3664,13 +3699,7 @@ fn manual_crash_fallback(
 ) -> Option<(&'static str, &'static str)> {
     match os {
         "macos" => None,
-        "windows" => {
-            if chosen_api != "dx12" {
-                Some(("dx12", "DirectX 12"))
-            } else {
-                None
-            }
-        }
+        "windows" => start_crash_fallback(crashed, os).filter(|(api, _)| *api != chosen_api),
         _ => match (chosen_api, crashed) {
             ("opengl", StartCrash::OpenGl) => Some(("vulkan", "Vulkan")),
             ("vulkan", StartCrash::Vulkan) => Some(("opengl", "OpenGL")),
@@ -3683,8 +3712,9 @@ fn manual_crash_fallback(
     }
 }
 
-/// Resolves a renderer start crash in `lines` on `os`: switches `run_home` (and `game_home` when
-/// also on Auto) to the fallback API, reports [`StartCrashAction::EnvOverride`] when an
+/// Resolves a renderer start crash in `lines` on `os`: has the next start skip an API that crashed
+/// while it was asked for a GPU ([`StartCrashAction::Skipped`]), or switches `run_home` (and
+/// `game_home` when also on Auto) to the fallback API, reports [`StartCrashAction::EnvOverride`] when an
 /// environment variable overrides settings, or reports [`StartCrashAction::Manual`] when the
 /// player explicitly chose an API.
 pub fn start_crash_action<S: AsRef<str>>(
@@ -3716,7 +3746,7 @@ fn start_crash_action_with_env<S: AsRef<str>>(
     horizon_api_env: Option<&str>,
     wgpu_backend_env: bool,
 ) -> Option<StartCrashAction> {
-    let crashed = renderer_start_crash(lines)?;
+    let (crashed, asking) = renderer_start_crash(lines)?;
     if let Some(var_name) = env_graphics_override(horizon_api_env, wgpu_backend_env) {
         return Some(StartCrashAction::EnvOverride {
             crashed: crashed.label(),
@@ -3736,6 +3766,17 @@ fn start_crash_action_with_env<S: AsRef<str>>(
             })
         }
         ConfiguredApi::Auto => {
+            // Nothing comes after OpenGL: its crash keeps the switch below.
+            let skipped = match crashed {
+                StartCrash::Vulkan => Some("vulkan"),
+                StartCrash::Dx12 => Some("dx12"),
+                StartCrash::OpenGl => None,
+            };
+            if asking && skipped.is_some_and(|api| skip_api_next_start(run_home, api)) {
+                return Some(StartCrashAction::Skipped {
+                    crashed: crashed.label(),
+                });
+            }
             let (api, label) = start_crash_fallback(crashed, os).or_else(|| {
                 // Auto may have bypassed a usable Vulkan driver after device losses.
                 // A native OpenGL crash cannot leave the game's own loss marker.
@@ -7453,7 +7494,7 @@ pub fn {f}("
             "Horizon: resources loaded in 11.3s; 35723 block states, 1658 items, 67 biomes",
             "Horizon renderer: Intel(R) HD Graphics 530 (Vulkan, IntegratedGpu)",
         ];
-        let vulkan = Some(StartCrash::Vulkan);
+        let vulkan = Some((StartCrash::Vulkan, false));
         assert_eq!(renderer_start_crash(start), vulkan);
         // Step lines after the adapter, one ending in a parenthesis, keep it a start crash.
         let step = [
@@ -7488,15 +7529,84 @@ pub fn {f}("
             "Horizon renderer: HDR output not offered by this display",
             "Horizon renderer: creating the pipelines",
         ];
-        assert_eq!(renderer_start_crash(log), Some(StartCrash::OpenGl));
+        assert_eq!(renderer_start_crash(log), Some((StartCrash::OpenGl, false)));
         let framed = [log[4], log[8], "Horizon: first frame after 2310 ms"];
         assert_eq!(renderer_start_crash(framed), None);
         // Vulkan had a device but OpenGL took over later: OpenGL's crash, not Vulkan's.
         let vulkan = "Horizon renderer: Intel(R) HD Graphics 4000 (Vulkan, IntegratedGpu)";
         assert_eq!(
             renderer_start_crash([vulkan, log[4], log[8]]),
-            Some(StartCrash::OpenGl)
+            Some((StartCrash::OpenGl, false))
         );
+        // #32817: the driver dies while it is asked for a GPU, and other threads go on. The API
+        // asked last crashed, whatever became of the ones before.
+        let asking = |lines: &[&str]| renderer_start_crash(lines);
+        let loading = "Horizon: UI bundle ready after 610 ms";
+        assert_eq!(asking(&[log[0], loading]), Some((StartCrash::Vulkan, true)));
+        assert_eq!(
+            asking(&[log[0], vulkan, log[1]]),
+            Some((StartCrash::Dx12, true))
+        );
+        assert_eq!(asking(&log[..4]), Some((StartCrash::OpenGl, true)));
+    }
+
+    /// #32817: on Auto the next start skips an API that crashed while it was asked for a GPU; a
+    /// game too old to take the note gets the API switch instead. The player's own choice and the
+    /// environment's stay.
+    #[test]
+    fn a_crash_while_asking_for_a_gpu_skips_that_api_on_auto_only() {
+        let home = tempfile::tempdir().unwrap();
+        let (note, settings) = (
+            home.path().join(SKIP_API_FILE),
+            home.path().join(GRAPHICS_FILE),
+        );
+        let vulkan = ["Horizon renderer: asking Vulkan for a graphics device"];
+        let dx12 = [
+            vulkan[0],
+            "Horizon renderer: trying DirectX 12 (Vulkan: No suitable graphics adapter found)",
+        ];
+        let crash = |lines: &[&str], env| {
+            let home = home.path();
+            start_crash_action_with_env(lines, "windows", home, home, "", env, false)
+        };
+
+        fs::write(&settings, "graphicsApi:vulkan\n").unwrap();
+        assert!(matches!(
+            crash(&vulkan, None),
+            Some(StartCrashAction::Manual {
+                crashed: "Vulkan",
+                fallback: Some(("dx12", _)),
+                ..
+            })
+        ));
+        fs::write(&settings, "graphicsApi:auto\n").unwrap();
+        assert!(matches!(
+            crash(&vulkan, Some("vulkan")),
+            Some(StartCrashAction::EnvOverride { .. })
+        ));
+        assert!(!note.exists());
+
+        for (lines, crashed, text) in [
+            (&vulkan[..], "Vulkan", "api:vulkan\n"),
+            (&dx12[..], "DirectX 12", "api:dx12\n"),
+        ] {
+            assert_eq!(
+                crash(lines, None),
+                Some(StartCrashAction::Skipped { crashed })
+            );
+            // The next start takes the note.
+            assert_eq!(fs::read_to_string(&note).unwrap(), text);
+            fs::remove_file(&note).unwrap();
+            assert_eq!(fs::read_to_string(&settings).unwrap(), "graphicsApi:auto\n");
+        }
+
+        fs::write(&note, "api:vulkan\n").unwrap();
+        assert!(matches!(
+            crash(&vulkan, None),
+            Some(StartCrashAction::Switched { .. })
+        ));
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "graphicsApi:dx12\n");
+        assert!(!note.exists());
     }
 
     /// Where each start crash sends Auto: DirectX 12 on Windows after either (#746, #18291);
@@ -7507,6 +7617,7 @@ pub fn {f}("
         let api = |crashed, os| start_crash_fallback(crashed, os).map(|(api, _)| api);
         assert_eq!(api(vulkan, "windows"), Some("dx12"));
         assert_eq!(api(gl, "windows"), Some("dx12"));
+        assert_eq!(api(StartCrash::Dx12, "windows"), Some("opengl"));
         assert_eq!(api(vulkan, "linux"), Some("opengl"));
         assert_eq!(api(gl, "linux"), None);
         assert_eq!(api(vulkan, "macos"), None);
