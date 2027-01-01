@@ -253,6 +253,7 @@ mod inside_effects;
 mod inside_walk;
 mod player;
 mod resources;
+pub use resources::PreFactsMotion;
 mod stationary;
 mod travel;
 mod world_traits;
