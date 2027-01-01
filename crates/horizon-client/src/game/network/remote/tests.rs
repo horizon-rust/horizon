@@ -4611,11 +4611,11 @@ fn client_chunk_storage_parity_fixture() {
         use horizon_client::collisions::{SceneCollisions, no_collision_empty};
         use horizon_core::geometry::Aabb;
         let bounds = Aabb::new(Vec3::new(320.1, 64.1, 0.1), Vec3::new(320.9, 64.9, 0.9));
-        let plains = u32::from(game.res.biomes().id("minecraft:plains"));
+        let forest = u32::from(game.res.biomes().id("minecraft:forest"));
         let chunk = Arc::make_mut(game.world.chunks.get_mut(&(20, 0)).unwrap());
         let section = Arc::make_mut(&mut chunk.sections[8]);
         for i in 0..64 {
-            section.biomes.set(i, plains);
+            section.biomes.set(i, forest);
         }
         for (x, empty) in [(40, true), (20, false)] {
             game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
@@ -4633,6 +4633,14 @@ fn client_chunk_storage_parity_fixture() {
             assert_eq!(game.world.is_air(game.world.block(320, 64, 0)), empty);
             assert_eq!(game.world.loaded(320, 0), !empty);
             assert_eq!(game.precipitation(320, 64, 0), (!empty).then_some(false));
+            assert_eq!(
+                game.biome_at([320.5, 64.0, 0.5]),
+                if empty {
+                    "minecraft:plains"
+                } else {
+                    "minecraft:forest"
+                }
+            );
             let particles = horizon_client::particles::ParticleLevel {
                 world: &game.world,
                 facts: game.res.facts(),
