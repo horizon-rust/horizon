@@ -190,6 +190,8 @@ pub(super) enum ChatTrust {
     Secure,
     Modified(String),
     NotSecure,
+    /// `GuiMessageTag.system`: the line of `ChatListener.handleDisguisedChatMessage`.
+    System,
     /// `GuiMessageTag.chatError`: the line `ChatListener.handleChatMessageError` adds.
     Error,
 }
@@ -200,6 +202,7 @@ impl ChatTrust {
             Self::Secure => None,
             Self::Modified(original) => Some(horizon_client::chat::Tag::modified(original)),
             Self::NotSecure => Some(horizon_client::chat::Tag::not_secure()),
+            Self::System => Some(horizon_client::chat::Tag::system()),
             Self::Error => Some(horizon_client::chat::Tag::chat_error()),
         }
     }
@@ -869,7 +872,7 @@ pub(super) struct Remote {
     /// Active skin and cape from the services profile when the server sent none.
     own_profile: OwnProfile,
     /// The skin texture each profile's players show, once its download is ready.
-    skins: HashMap<u128, String>,
+    pub(in crate::game) skins: HashMap<u128, String>,
     /// The resolved skins that use the slim model (`PlayerSkin.model`): the
     /// textures' `slim`, plus the local player's launcher offline skin and
     /// signed-in account skin, which `skin_textures` never holds. Kept
@@ -878,7 +881,7 @@ pub(super) struct Remote {
     skin_slim: std::collections::HashSet<u128>,
     skins_revision: u64,
     published_skins: Option<(usize, u128, u64, u64)>,
-    listed: std::collections::HashSet<u128>,
+    pub(in crate::game) listed: std::collections::HashSet<u128>,
     /// `ClientboundLoginPacket.onlineMode`: the player list shows heads.
     pub(super) online_mode: bool,
     /// `ClientboundLoginPacket.levels`: the server's level keys, which
@@ -894,9 +897,9 @@ pub(super) struct Remote {
     /// outlives the entry, which NPC plugins remove a moment after spawning.
     pub(super) level_player_textures: HashMap<i32, StoredTextures>,
     /// `ClientPacketListener.seenPlayers`: the player-info entries of the
-    /// players whose entity this connection has added. It outlives an entity's
-    /// removal and a dimension change, as vanilla's does.
-    seen_players: std::collections::HashSet<u128>,
+    /// players whose entity this connection has added, by name. It outlives an
+    /// entity's removal and a dimension change, as vanilla's does.
+    pub(in crate::game) seen_players: HashMap<u128, horizon_client::tab_list::TabPlayer>,
     /// Entities with shared flag 6 (`Entity.isCurrentlyGlowing` on a client); mobs keep
     /// theirs in `Mob::glowing`.
     pub(super) glowing: std::collections::HashSet<i32>,
@@ -1973,29 +1976,9 @@ fn wrap_degrees(a: f32) -> f32 {
     }
 }
 
-/// `LivingEntity.tick`'s body target and `tickHeadTurn` for another player:
-/// the body turns toward where it walks (backwards when walking back), or to
-/// the look while the arm swings, and stays within 50 degrees of the look.
+/// `LivingEntity.tickHeadTurn` for another player: it has no `BodyRotationControl`.
 fn remote_player_head_turn(m: &mut Mob) {
-    let (dx, dz) = (m.position.x - m.previous.x, m.position.z - m.previous.z);
-    let mut target = m.body_yaw;
-    if (dx * dx + dz * dz) as f32 > 0.002_500_000_2 {
-        let walk = (dz.atan2(dx) as f32).to_degrees() - 90.0;
-        let facing = (wrap_degrees(m.yaw) - walk).abs();
-        target = if 95.0 < facing && facing < 265.0 {
-            walk - 180.0
-        } else {
-            walk
-        };
-    }
-    if m.anim.attack_anim > 0.0 {
-        target = m.yaw;
-    }
-    m.body_yaw += wrap_degrees(target - m.body_yaw) * 0.3;
-    let head = wrap_degrees(m.yaw - m.body_yaw);
-    if head.abs() > 50.0 {
-        m.body_yaw += head - head.signum() * 50.0;
-    }
+    m.living_head_turn();
 }
 
 /// A click sent to a server: its slot, button and input, the slots it
@@ -2224,19 +2207,6 @@ fn remote_object_swings(response: Option<bool>, is_boarding: bool) -> bool {
 /// A fixed frame or an empty frame when clicking with an empty hand passes.
 fn item_frame_interact_passes(fixed: bool, frame_has_item: bool, hand_has_item: bool) -> bool {
     fixed || (!frame_has_item && !hand_has_item)
-}
-
-/// Whether right-clicking a boat passes (`InteractionResult.PASS`) on a client.
-/// `AbstractBoat.interact` passes when sneaking or out of control (60 ticks), and
-/// answers SUCCESS otherwise without checking for room (only the server's
-/// `startRiding` does). `AbstractChestBoat.interact` opens the chest instead of
-/// passing, unless it is out of control, not sneaked at and has room.
-fn boat_interact_passes(chest: bool, sneaking: bool, out_of_control: bool, has_room: bool) -> bool {
-    if chest {
-        !sneaking && out_of_control && has_room
-    } else {
-        sneaking || out_of_control
-    }
 }
 
 /// Whether `Item.use` usually acts on this item (eats, drinks, equips, raises,
@@ -2607,17 +2577,6 @@ impl Remote {
         let uuid = *self.level_players.get(&id)?;
         Some((uuid, self.level_player_names.get(&id).map(String::as_str)))
     }
-    /// `ClientPacketListener.getSeenPlayers`: the player-info entries of the
-    /// players this connection has seen, without this client's own profile.
-    /// 26.4's pause menu no longer reads it (other players is gated on the
-    /// multiplayer server instead); the seen set stays for its tests.
-    #[allow(dead_code)]
-    pub(super) fn seen_players_other_than_self(&self) -> usize {
-        self.seen_players
-            .iter()
-            .filter(|id| **id != self.profile)
-            .count()
-    }
     /// The services' profile-property keys when they have settled, else
     /// `None`: while pending or missing, no remote `textures` property
     /// verifies — authlib's empty key set makes every signature invalid,
@@ -2982,6 +2941,8 @@ mod respawn_cooldown_tests;
 #[cfg(test)]
 mod server_made_state_tests;
 
+#[cfg(test)]
+mod bed_swing_tests;
 #[cfg(test)]
 mod unpredicted_use_tests;
 

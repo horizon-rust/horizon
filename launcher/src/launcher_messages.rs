@@ -230,6 +230,7 @@ impl Launcher {
             // Of a game now behind: the log is already the next one's.
             Msg::Line(Job::Client, _) if self.behind_lines > 0 => {}
             Msg::Line(job, line) => self.job_line(job, line),
+            Msg::LogIncomplete(job) => self.client_log_incomplete |= job == Job::Client,
             Msg::BehindLinesEnd => self.behind_lines = self.behind_lines.saturating_sub(1),
             Msg::BehindExit(game, result) => self.game_behind_ended(game, result.err(), cx),
             Msg::Exit(job, result) => {
@@ -598,6 +599,7 @@ impl Launcher {
         let wanted = self.play_after_build.take();
         let built = result.as_ref().ok().cloned();
         let cancelled = matches!(&result, Err(native_mods::Failed::Other(error)) if error == native_mods::CANCELLED);
+        self.native_unfetched = matches!(&result, Err(native_mods::Failed::Unfetched(_)));
         self.native_done = match (&result, cancelled) {
             (Ok(_), _) => last,
             (Err(_), true) => Some(tr(native_mods::CANCELLED).into()),
@@ -871,7 +873,8 @@ impl Launcher {
         let report = horizon_launcher::refusals::crash_report(leases_refused, || {
             since.and_then(|since| backend::crash_report_since(&home, since))
         });
-        let start_crash = if native_crash && report.is_none() {
+        // A cut-short log must not switch the renderer.
+        let start_crash = if native_crash && report.is_none() && !self.client_log_incomplete {
             self.start_crash_action()
         } else {
             None
@@ -1043,6 +1046,13 @@ fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path
              game now uses {api}. Press Play to start it again. Video Settings > Graphics API \
              switches back.",
             &[("crashed", crashed), ("api", api_label)],
+        ),
+        backend::StartCrashAction::Skipped { crashed } => trf(
+            "Horizon's {crashed} renderer crashed while starting on this graphics card, so the \
+             next start skips {crashed}. Press Play to start the game again. Horizon tries \
+             {crashed} again after a graphics driver update, or when you pick it in Video \
+             Settings > Graphics API.",
+            &[("crashed", crashed)],
         ),
         backend::StartCrashAction::EnvOverride { crashed, var_name } => trf(
             "Horizon's {crashed} renderer crashed while starting on this graphics card. Settings \

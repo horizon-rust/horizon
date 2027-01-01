@@ -14,10 +14,7 @@ use horizon_client::{
     ui::EditBox,
 };
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
-use winit::{
-    event::{ElementState, KeyEvent},
-    keyboard::{KeyCode, PhysicalKey},
-};
+use winit::keyboard::KeyCode;
 
 /// The most a sign line holds, in UTF-16 units: the sign update packet's limit.
 const LINE_LIMIT: usize = 384;
@@ -31,6 +28,8 @@ pub(super) struct SignEditor {
     /// `AbstractSignEditScreen.messages`: the side's lines as edited, sent
     /// when the editor closes, even if the sign is gone by then.
     lines: [String; 4],
+    /// The side as it was when the editor opened, which a cancelled submit puts back.
+    opened: horizon_client::signs::SignText,
 }
 
 fn sign_box() -> EditBox {
@@ -599,17 +598,19 @@ impl Game<'_> {
         self.open_screen_overlay("sign_editor", |game| {
             // Minecraft.setScreen: the editor already open is removed first.
             game.close_sign_editor();
-            let lines = match game.world.block_entities.get(&pos) {
-                Some(BlockEntity::Sign(sign)) if front => sign.front.lines.clone(),
-                Some(BlockEntity::Sign(sign)) => sign.back.lines.clone(),
+            let opened = match game.world.block_entities.get(&pos) {
+                Some(BlockEntity::Sign(sign)) if front => sign.front.clone(),
+                Some(BlockEntity::Sign(sign)) => sign.back.clone(),
                 _ => Default::default(),
             };
+            let lines = opened.lines.clone();
             game.sign_edit = Some(SignEditor {
                 pos,
                 front,
                 line: 0,
                 edit: sign_box(),
                 lines,
+                opened,
             });
             game.sign_load();
             game.keys.clear();
@@ -668,14 +669,35 @@ impl Game<'_> {
     /// and sends it to its guests (`sendBlockUpdated`).
     pub(in crate::game) fn close_sign_editor(&mut self) {
         if let Some(edit) = self.sign_edit.take() {
-            if self.remote.is_some() {
+            let lines = self.submitted_sign_lines(edit.pos, edit.front, edit.lines.clone());
+            // The editor writes as it types: a mod's lines, or a cancel, write over that.
+            if lines.as_ref() != Some(&edit.lines)
+                && let Some(BlockEntity::Sign(sign)) = self.world.block_entities.get_mut(&edit.pos)
+            {
+                let side = if edit.front {
+                    &mut sign.front
+                } else {
+                    &mut sign.back
+                };
+                match &lines {
+                    Some(lines) => {
+                        side.lines.clone_from(lines);
+                        side.filtered = Default::default();
+                    }
+                    None => {
+                        side.lines = edit.opened.lines;
+                        side.filtered = edit.opened.filtered;
+                    }
+                }
+            }
+            if self.remote.is_none() {
+                self.mark_block_entity_updated(edit.pos);
+            } else if let Some(lines) = lines {
                 self.send(S::SignUpdate(play::SignUpdate {
                     pos: [edit.pos.0, edit.pos.1, edit.pos.2],
-                    lines: edit.lines,
+                    lines,
                     front: edit.front,
                 }));
-            } else {
-                self.mark_block_entity_updated(edit.pos);
             }
             // `SignBlockEntity.updateSignText`'s `setAllowedPlayerEditor(null)`:
             // the editor that closes gives the sign up.
@@ -816,27 +838,9 @@ impl Game<'_> {
             );
         }
     }
-    pub(super) fn sign_edit_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        if let Some(shortcut) = self.edit_shortcut(event) {
-            self.sign_shortcut(shortcut);
-            return;
-        }
-        let key = match event.physical_key {
-            PhysicalKey::Code(k) => Some(k),
-            _ => None,
-        };
-        let text = event
-            .text
-            .as_deref()
-            .and_then(|text| self.editor_text_pre(text));
-        self.sign_input(key, text.as_deref());
-    }
     /// A key and the text it typed on the sign being edited (the keyboard,
     /// or a controller's on-screen keyboard).
-    pub(super) fn sign_input(&mut self, key: Option<KeyCode>, typed: Option<&str>) {
+    pub(in crate::game) fn sign_input(&mut self, key: Option<KeyCode>, typed: Option<&str>) {
         if self.sign_edit.is_none() {
             return;
         }
@@ -1004,7 +1008,10 @@ impl Game<'_> {
     /// `TextFieldHelper.keyPressed`'s shortcuts on the edited line. Paste
     /// reads `getClipboardContents` before `insertText`. A paste that would
     /// pass the sign's width is refused whole.
-    fn sign_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+    pub(in crate::game) fn sign_shortcut(
+        &mut self,
+        shortcut: horizon_client::clipboard::EditShortcut,
+    ) {
         if shortcut == horizon_client::clipboard::EditShortcut::Paste {
             let raw = horizon_client::clipboard::Clipboard::get(&mut self.clipboard);
             let text = horizon_client::clipboard::helper_clipboard_contents(&raw);

@@ -5,7 +5,8 @@ impl Launcher {
     /// After a native crash with no report (`backend::native_crash_exit`): when the game's output
     /// ends while its Vulkan or OpenGL renderer started, a crash in the graphics driver
     /// (arismoko/horizon#746, #18291), switches the game to `backend::start_crash_fallback`
-    /// when on Auto, or reports [`backend::StartCrashAction::Manual`] when the player chose the
+    /// when on Auto (or has the next start skip Vulkan, when it crashed while asked for a GPU), or
+    /// reports [`backend::StartCrashAction::Manual`] when the player chose the
     /// crashed API explicitly.
     pub(crate) fn start_crash_action(&self) -> Option<backend::StartCrashAction> {
         let game_home = backend::game_home();
@@ -597,6 +598,7 @@ impl Launcher {
         self.crash = None;
         self.client_stop_pressed = false;
         self.prepare_log.clear();
+        self.client_log_incomplete = false;
         self.client_started =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
         self.starting_client = Some(instance.id.clone());
@@ -818,6 +820,7 @@ impl Launcher {
         self.client_stop_pressed = false;
         self.prepare_log.clear();
         // A little earlier than the spawn: file times can be coarse.
+        self.client_log_incomplete = false;
         self.client_started =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
         // What the resources lack (built-in packs, panorama, sounds), the registry's updates,
