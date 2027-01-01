@@ -482,7 +482,7 @@ impl SaveDir {
             .map_or_else(|| horizon_core::biome::obfuscate_seed(0), |c| c.biome_seed);
         let pos = ChunkPos::new(chunk.x, chunk.z);
         let layout = chunk.layout();
-        // `ChunkAccess.getNoiseBiome` clamps to the level's sections; the column may have more.
+        // The level's lowest and highest block; the column may have more.
         let (floor, top) = (self.shape.min_y, self.shape.min_y + self.shape.height - 1);
         let mut neighbours = HashMap::new();
         for dx in -1..=1 {
@@ -511,14 +511,15 @@ impl SaveDir {
             layout.height(),
             seed,
             |[x, y, z]| {
-                let y = y.clamp(floor >> 2, top >> 2);
-                if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 2)) {
-                    return biome_at(palette, [x * 4, y * 4, z * 4]);
+                // `ChunkAccess.getBiome`: a cell above the level reads its highest block.
+                let y = (y * 4).clamp(floor, top);
+                if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 4)) {
+                    return biome_at(palette, [x * 4, y, z * 4]);
                 }
                 // At the edge of saved terrain extend the last available cell.
                 let x = x.wrapping_sub(pos.x.wrapping_mul(4)).clamp(0, 3);
                 let z = z.wrapping_sub(pos.z.wrapping_mul(4)).clamp(0, 3);
-                u32::from(chunk.biome(x * 4 + 2, y * 4 + 2, z * 4 + 2))
+                u32::from(chunk.biome(x * 4 + 2, y, z * 4 + 2))
             },
         ) else {
             return;

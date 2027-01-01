@@ -140,39 +140,48 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
     // each cell's corner. Those a Horizon build of December 2026 had moved up do not count.
     let soul = biomes.saved_id("minecraft:soul_sand_valley");
     assert_ne!(soul, biomes.saved_id("minecraft:crimson_forest"));
-    let corners = Tag::compound([
-        (
-            "palette",
-            Tag::List(
-                ["minecraft:crimson_forest", "minecraft:soul_sand_valley"]
-                    .map(|id| Tag::String(id.into()))
-                    .into(),
+    // Soul sand valley where `soul` says so of a section's block, crimson forest elsewhere.
+    let mixed = |soul: fn(i32) -> bool| {
+        let names = ["minecraft:crimson_forest", "minecraft:soul_sand_valley"];
+        let word = |word| {
+            (0..64)
+                .filter(|bit| soul(word * 64 + bit))
+                .fold(0, |bits, bit| bits | 1 << bit)
+        };
+        Tag::compound([
+            (
+                "palette",
+                Tag::List(names.map(|id| Tag::String(id.into())).into()),
             ),
-        ),
-        (
-            "data",
-            Tag::LongArray(
-                (0..64)
-                    .map(|word| {
-                        (0..64)
-                            .filter(|bit| (word * 64 + bit) & 0x333 == 0)
-                            .fold(0, |bits, bit| bits | 1 << bit)
-                    })
-                    .collect(),
-            ),
-        ),
-    ]);
-    for (case, per_block, noise) in [
+            ("data", Tag::LongArray((0..64).map(word).collect())),
+        ])
+    };
+    let corners = mixed(|block| block & 0x333 == 0);
+    // Only cells above the level, which read its highest block, find the forest.
+    let forest_on_top = mixed(|block| block >> 8 != 15);
+    let crimson = biomes.saved_id("minecraft:crimson_forest");
+    let nothing: &[u16] = &[];
+    for (case, per_block, top, noise, also) in [
         (
             "both",
             palette("minecraft:crimson_forest"),
+            palette("minecraft:crimson_forest"),
             Some("minecraft:soul_sand_valley"),
+            nothing,
         ),
-        ("blocks", corners.clone(), None),
+        ("blocks", corners.clone(), corners.clone(), None, nothing),
+        ("top", corners.clone(), forest_on_top, None, &[crimson][..]),
         // The first biome of this table.
-        ("moved", corners, Some("minecraft:plains")),
+        (
+            "moved",
+            corners.clone(),
+            corners,
+            Some("minecraft:plains"),
+            nothing,
+        ),
     ] {
         let sections = (0..16).map(|y| {
+            let per_block = if y == 15 { &top } else { &per_block };
             let mut fields = vec![("Y", Tag::Byte(y)), ("biomes", per_block.clone())];
             fields.extend(noise.map(|id| ("noise_biomes", palette(id))));
             Tag::compound(fields)
@@ -194,7 +203,8 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
             .expect("finished but for its biomes");
         let made: std::collections::BTreeSet<_> =
             blocks().map(|(x, y, z)| chunk.biome(x, y, z)).collect();
-        assert_eq!(made, [wastes, soul].into(), "{case}");
+        let expected = [wastes, soul].iter().chain(also).copied().collect();
+        assert_eq!(made, expected, "{case}");
     }
     let _ = fs::remove_dir_all(&dir);
 }

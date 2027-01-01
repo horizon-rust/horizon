@@ -237,13 +237,13 @@ pub(super) fn sampled_biomes(
     let per_block = number(tag.get("DataVersion")).is_some_and(|v| v >= 5116);
     let noise = |s: &Tag| biome_palette(s.get("noise_biomes")?, biomes, false);
     let blocks = |s: &Tag| biome_palette(s.get("biomes")?, biomes, per_block);
-    // A section's middle takes its biome from that section alone. Where the two disagree there, a
+    // A section's middle takes its biome from a cell of that section. Where it is none of them, a
     // Horizon build of December 2026 saved the noise biomes too high
-    // (`VanillaTerrain::noise_biomes_saved_too_high`), and only the block biomes are right.
+    // (`vanillagen::noise_biomes_saved_too_high`), and only the block biomes are right.
     let moved = has_block_biomes(tag)
         && sections.iter().any(|s| {
-            noise(s).is_some_and(|noise| noise.is_uniform(0))
-                && blocks(s).is_some_and(|blocks| biome_at(&blocks, [8; 3]) != 0)
+            let (noise, blocks) = (noise(s), blocks(s));
+            (noise.zip(blocks)).is_some_and(|(n, b)| !has_biome(&n, biome_at(&b, [8; 3])))
         });
     sections
         .iter()
@@ -252,6 +252,11 @@ pub(super) fn sampled_biomes(
             Some((number(s.get("Y"))? as i32, noise.or_else(|| blocks(s))?))
         })
         .collect()
+}
+
+/// Whether one of a section's noise biomes is `biome`.
+pub(crate) fn has_biome(noise: &PalettedContainer, biome: u32) -> bool {
+    (0..noise.strategy().entries()).any(|i| noise.get(i) == biome)
 }
 
 /// The biome a section's palette, of blocks or of 4x4x4 cells, has at a block.

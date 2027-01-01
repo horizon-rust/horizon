@@ -98,3 +98,39 @@ fn a_stand_in_stays_one_until_it_is_finished() {
         assert_eq!(terrain.finish(proto).stand_in, i == 4, "chunk {i}");
     }
 }
+
+/// Records a build of December 2026 saved again are told from sound ones whatever biome comes first
+/// in the table: here the level has it at its floor, and in one section beside another.
+#[test]
+fn a_record_moved_over_the_tables_first_biome_is_told_from_a_sound_one() {
+    let (first, forest, desert) = ([0; 64], [1; 64], [2; 64]);
+    let mut both = first;
+    both[63] = 1;
+    for generated in [
+        vec![first, forest, desert],
+        vec![first, first, forest],
+        vec![forest, first, desert],
+        vec![both, desert, forest],
+    ] {
+        let saved = |moved: usize| -> Vec<PalettedContainer> {
+            let filled = std::iter::repeat_n(&first, moved).chain(&generated);
+            filled
+                .take(3)
+                .map(|values| PalettedContainer::from_values(BIOME_STRATEGY, values))
+                .collect()
+        };
+        // The block biomes in the middle of each section, as they were made from `generated`.
+        let middle = |i: usize| generated[i][42];
+        let too_high = |saved: &[PalettedContainer], step| {
+            noise_biomes_saved_too_high(saved, step, middle, || generated.clone())
+        };
+        for times in 1..=3 {
+            assert!(too_high(&saved(times), 1), "{generated:?} {times}");
+        }
+        assert!(!too_high(&saved(0), 1), "{generated:?}");
+        assert!(!too_high(&saved(1), 0), "{generated:?}: the column's floor");
+        let mut other = saved(1);
+        other[2] = saved(0)[2].clone();
+        assert!(!too_high(&other, 1), "{generated:?}: not the generator's");
+    }
+}
