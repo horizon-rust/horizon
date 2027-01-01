@@ -113,7 +113,7 @@ code. The author's account cannot grant its own approval, even with a separate a
    For [mod APIs](mod-api/direction.md#what-new-api-looks-like), name the closest existing call, its gap
    and a concrete example. For always-running callbacks, world-changing calls and new subsystems, also
    identify a published mod, someone building one or the design decision that needs it.
-   Large changes can use the same issue for [the spec](../../CONTRIBUTING.md#large-pull-requests).
+   Large changes can use the same issue for [the plan](../../CONTRIBUTING.md#large-pull-requests).
 3. A reviewer compares the actual diff to the approved scope and uses the **PR's** approval command on the PR.
    For SDK changes, check the [published mod comparison](../nightly-mod-check.md#before-merge) for
    affected packages, their dependents and gaps in coverage.
@@ -135,7 +135,7 @@ code. The author's account cannot grant its own approval, even with a separate a
 | `needs-architecture` | Link the open work issue and get one independent review of the internal change on the PR. |
 | `architecture-approved` | The current PR revision and linked task have passed internal review. |
 | `belongs-in-mod` | Move the feature to a mod or library. A reviewer can reopen a narrower proposal with `/design hold`. |
-| `architecture-review` | Greptile was requested separately. Its advice cannot grant or block approval. |
+| `architecture-review` | Nothing to do. An optional AI opinion from Greptile was requested. It decides nothing. |
 
 **Already open PRs** keep their claims. An explicit `Design:` link still requests full review. For a move
 that only adds internal wiring, update the title and kind to `refactor` and replace the design link with
