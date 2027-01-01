@@ -122,7 +122,8 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
     ] {
         let mut overrides = WorldgenOverrides::default();
         let range = serde_json::json!({"min_y": shape.min_y, "height": shape.height});
-        overrides.set("dimension_type", dimension, range.to_string());
+        let types = horizon_world::worldgen::overrides::DIMENSION_TYPES;
+        overrides.set(types, dimension, range.to_string());
         // Placing a structure piece changes it (a mineshaft corridor places its spawner once), and
         // a generator keeps its pieces: each way of loading gets its own, as after a restart.
         let new_terrain = || {
@@ -147,6 +148,7 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
             )
         };
         let [terrain, old, new] = [new_terrain(), new_terrain(), new_terrain()];
+        assert_eq!(terrain.generator.level(), (shape.min_y, shape.height));
         let folder = tempfile::tempdir().expect("folder");
         let save = Arc::new(SaveDir::new(folder.path().into(), shape));
         let _ = save.tables.set(tables.clone());
