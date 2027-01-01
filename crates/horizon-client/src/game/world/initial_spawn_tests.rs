@@ -71,9 +71,9 @@ impl horizon_client::streaming::ChunkGenerator for FloorBut {
         let &(x, z) = proto.downcast_ref::<(i32, i32)>().unwrap();
         !(self.fails)(x, z)
     }
-    fn finish(&self, proto: horizon_client::streaming::Proto) -> Chunk {
+    fn finish(&self, proto: horizon_client::streaming::Proto) -> horizon_client::chunk::Chunk {
         let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
-        let mut chunk = Chunk::empty(x, z);
+        let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
         for i in 0..256 {
             chunk.set(i & 15, 63, i >> 4, self.stone);
         }
