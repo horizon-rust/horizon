@@ -328,9 +328,11 @@ world saved), `tunnel` (the resolver of `friend:` addresses, Play with Friends')
 lifecycle: `connecting` (address, player name, LAN), `joined`, `left` (on purpose) and `ended` (reason, its
 translation key, whether the server sent it). `ended` may return a `Reconnect` (address, name, LAN, when, attempt of
 attempts): the engine shows its countdown on the Disconnected screen, with Cancel, and connects when it is due; every
-hook hears the end and the first plan wins. The official client supplies `horizon-reconnect` through `hooks::disconnect`. The engine
-keeps the last server (`last_server.rs`), the per-seat preference and a forwarding hook for native menus
-that reset the retry tracker directly. **A hook you need and don't find:** add a method with an empty default to `Hooks` and a function in
+hook hears the end and the first plan wins. The official client supplies `horizon-reconnect` through
+`hooks::disconnect`. The engine keeps the last server (`last_server.rs`), the per-seat preference and a
+forwarding hook for native menus that reset the retry tracker directly.
+
+**A hook you need and don't find:** add a method with an empty default to `Hooks` and a function in
 `horizon_hooks::engine` that the engine calls where vanilla does the matching thing; give it plain data or a type
 the engine owns, never one from above. A hook that needs engine types the platform doesn't expose yet (a draw
 context for HUD and chat overlays, a settings page) comes with that type's platform API (M6). An extension point
@@ -619,7 +621,7 @@ themselves, or stays a cfg-gated module linked into the official build. None mov
 
 - zoom (OptiFine-style), keystrokes and FPS overlays, own name tag;
 - Mouse Tweaks controls, sorting, scroll-wheel settings, smooth chat;
-- UI-sound channels, the music page;
+- auto-reconnect, UI-sound channels, the music page;
 - the PvP & HUD presets and widgets, the AI agent page;
 - the Horizon Settings menu itself, the advanced menu that hosts them;
 - the renderer's extras: fullbright, dynamic lights, hidden block-break particles;
