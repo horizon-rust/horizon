@@ -64,6 +64,7 @@ class RustChangesTests(unittest.TestCase):
         for path in [
             "docs/hosting.md", "docs/horizon-ctl-commands.md", "docs/api/launch-reference.md",
             "docs/api/server-reference.md", "docs/api/shaders-reference-0.2.md",
+            "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
         ]:
             with self.subTest(path=path):
                 self.assertTrue(needs_rust([path]))

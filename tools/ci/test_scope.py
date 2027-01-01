@@ -89,9 +89,7 @@ READERS = {
     # The struct mapping tests read the block state value.
     "horizon-mod-api-gen": [*MOD_API_GEN, "crates/horizon-gameplay/src/api_values/block_state.rs"],
     "horizon-mod-api-gen-tests": MOD_API_GEN,
-    "horizon-mod-package": [
-        "Cargo.lock", "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
-    ],
+    "horizon-mod-package": ["Cargo.lock", *RUST_TEST_READERS["horizon-mod-package"]],
     "horizon-mod-points": MOD_API_GEN,
     "horizon-mod-render": MOD_API_GEN,
     "horizon-mod-wasm": [*MOD_API_GEN, "crates/horizon-guest-stack/src/guest_stack_constants.rs"],

@@ -70,6 +70,7 @@ MODDING_EXAMPLES = "docs/modding/examples/"
 RUST_TEST_READERS = {
     "horizon-client": ("docs/api/launch-reference.md",),
     "horizon-ctl": ("docs/horizon-ctl-commands.md",),
+    "horizon-mod-package": ("docs/modding/src/how-to/native-mods/07-local-developer-builds.md",),
     "horizon-server": ("docs/api/server-reference.md",),
     "horizon-server-launch": ("docs/hosting.md",),
     "horizon-shader-api": ("docs/api/shaders-reference-0.2.md",),
