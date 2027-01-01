@@ -106,7 +106,7 @@ jobs:
           fetch-depth: 64
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
+          sparse-checkout: &selector-files |
             /tools/ci/rust_changes.py
             /tools/release_train.py
             /tools/ci/scope_history.py
@@ -125,11 +125,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /tools/ci/rust_changes.py
-            /tools/release_train.py
-            /tools/ci/scope_history.py
-            /crates/horizon-mod-api-gen/internals.txt
+          sparse-checkout: *selector-files
           persist-credentials: false
       # The Rust parts' answers: `required` (needs_rust) for the lint, server build and Rust tests parts, `mod_api`
       # for the mod API part, `windows_wasm_cache` for the focused Windows job, `android` for the cross-check, and
@@ -211,9 +207,9 @@ jobs:
           filter: ${{ github.event_name != 'push' && 'blob:none' || '' }}
       - name: Check GitHub Actions workflows
         if: steps.queued.outputs.tested != 'true'
-        uses: docker://rhysd/actionlint:1.7.7
+        uses: docker://rhysd/actionlint@sha256:ef8299f97635c4c30e2298f48f30763ab782a4ad2c95b744649439a039421e36 # v1.7.10
         with:
-          args: -color -shellcheck= -pyflakes= -ignore alias.node|steps.*missing|step.must.run.*section|defaults.*section.*run|cache-mode.*section|queue.*concurrency.*section
+          args: -color -shellcheck= -pyflakes=
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: startsWith(runner.name, 'blacksmith-')
         with:
