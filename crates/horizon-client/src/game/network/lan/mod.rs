@@ -19,8 +19,8 @@ pub(super) mod sync;
 mod viewed_areas;
 
 use super::{
-    lan_entities::{SeenFalling, add_falling_state},
     Game,
+    lan_entities::{SeenFalling, add_falling_state},
     native_living_effects::{active_effect, mob_effect},
     shield::OFFHAND_SLOT,
 };
