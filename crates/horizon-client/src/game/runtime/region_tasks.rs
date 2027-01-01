@@ -149,7 +149,7 @@ impl Spread {
         Some(new)
     }
     /// Goes after the player with `send`, if they have not had it: only once, and not if that fails.
-    fn go_after(&self, uuid: u128, send: impl FnOnce() -> bool) {
+    fn goes_after(&self, uuid: u128, send: impl FnOnce() -> bool) {
         let mut players = lock(&self.players);
         let Some(players) = players.as_mut() else {
             return;
@@ -717,7 +717,7 @@ impl Tasks {
         }
         for spread in self.open_spreads() {
             for &uuid in players {
-                spread.go_after(uuid, || {
+                spread.goes_after(uuid, || {
                     (spread.make_again(Some(uuid)))
                         .is_some_and(|work| self.queue_entity(uuid, work, None, abandoned))
                 });
