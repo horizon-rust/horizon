@@ -841,28 +841,20 @@ pub fn shared_tables(root: &Path, overlay: &PackOverlay) -> io::Result<Arc<LootT
             let text = std::str::from_utf8(bytes)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let id = format!("{ns}:{}", file.name);
-            if text.contains("conditions") {
-                let value: Value = serde_json::from_str(text)?;
-                if !overlay.conditions.allows_id(&value, "loot_table", &id) {
-                    continue;
-                }
-                tables.insert(id, LazyJson::new(&value));
-            } else {
-                let lazy = LazyJson::from_json_str(text)?;
-                tables.insert(id, lazy);
-            }
+            tables.insert(id, LazyJson::from_json_str(text)?);
         }
     }
     for (id, files) in overlay.kind("loot_table") {
         let Ok(value) = serde_json::from_slice::<Value>(PackOverlay::top(files)) else {
             continue;
         };
-        if overlay.conditions.allows_id(&value, "loot_table", id) {
-            tables.insert(id.to_owned(), LazyJson::new(&value));
-        } else {
-            tables.remove(id);
-        }
+        tables.insert(id.to_owned(), LazyJson::new(&value));
     }
+    // Evaluate conditions only on the effective winning table, matching `overlay_map`.
+    tables.retain(|id, lazy| {
+        !lazy.json().contains("conditions")
+            || overlay.conditions.allows_id(&lazy.read(), "loot_table", id)
+    });
     let tables = LootTables(tables);
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     // Another thread may have loaded the same tables meanwhile: keep one.
