@@ -219,7 +219,7 @@ impl EntityMoveWorld for MotionWorld<'_, '_, '_> {
     /// within 8 degrees of the direction the input asked for.
     fn minor_horizontal_collision(&mut self, movement: Vec3) -> Result<bool> {
         Ok(horizontal_collision_minor(
-            movement_rotation(self.player.movement_version, self.player.yaw),
+            self.player.movement_trig.sin_cos(self.player.yaw),
             self.player.applied_input,
             movement,
         ))
@@ -578,10 +578,7 @@ impl LivingMotionWorld for MotionWorld<'_, '_, '_> {
         Ok(self.player.yaw)
     }
     fn jump_rotation(&mut self) -> Result<(f32, f32)> {
-        Ok(movement_rotation(
-            self.player.movement_version,
-            self.player.yaw,
-        ))
+        Ok(self.player.movement_trig.sin_cos(self.player.yaw))
     }
     fn mark_needs_sync(&mut self) {
         self.player.needs_sync = true;

@@ -3945,13 +3945,20 @@ fn predict_player_displacement_off_platform_clears_ground_and_supporting_block()
 fn diagonal_walk_uses_the_connected_versions_yaw() {
     // First forward packet from rest at (18.5, 70, 0.5), yaw -45, on stone.
     // 26.3 and 1.21.11 quantize cosine one entry below positive 45 degrees.
-    let first_z = |version| {
+    let first_z = |version, yaw| {
         let input = Vec3::new(0.0, 0.0, f64::from(0.98_f32));
-        0.5 + living_air::input_vector_with_rotation(input, 0.1, movement_rotation(version, -45.0))
-            .z
+        0.5 + living_air::input_vector_with_rotation(
+            input,
+            0.1,
+            movement_trig(version).sin_cos(yaw),
+        )
+        .z
     };
-    assert_eq!(first_z(ServerVersion::V26_3), 0.5692898242442431);
-    assert_eq!(first_z(ServerVersion::V1_21_11), 0.5692898242442431);
-    assert_eq!(first_z(ServerVersion::V26_4), 0.5692964657516201);
-    assert_eq!(first_z(ServerVersion::Current), 0.5692964657516201);
+    // Earlier versions scale in float, so -45 lands on an exact index.
+    assert_eq!(first_z(ServerVersion::V1_21_8, -45.0), 0.5692964657516201);
+    assert_eq!(first_z(ServerVersion::V1_21_8, 31.7), 0.5833834825797753);
+    assert_eq!(first_z(ServerVersion::V26_3, -45.0), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V1_21_11, -45.0), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V26_4, -45.0), 0.5692964657516201);
+    assert_eq!(first_z(ServerVersion::Current, -45.0), 0.5692964657516201);
 }
