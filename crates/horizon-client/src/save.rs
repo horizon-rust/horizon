@@ -178,7 +178,7 @@ pub(crate) use chunk_decode::{SavedNoiseBiomes, retain_entity_metadata};
 use chunk_decode::{biome_palette, read_ticks};
 use chunk_decode::{
     chunk_status, decode_after_sections, decode_saved_column, decode_structure_refs, fluid_id,
-    holds_saved_blocks, noise_biomes, only_biomes_to_bake, record_status, section_biomes,
+    holds_saved_blocks, noise_biomes, only_biomes_to_bake, record_status, sampled_biomes,
 };
 pub use chunk_decode::{
     decode, decode_lit, decode_proto, decode_rest, decode_saved_full, decode_with, load_light,

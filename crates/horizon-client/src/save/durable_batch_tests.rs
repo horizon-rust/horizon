@@ -136,5 +136,64 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
     for (x, y, z) in blocks() {
         assert_eq!(chunk.biome(x, y, z), wastes, "{x} {y} {z}");
     }
+    // Across its edges the noise biomes of an unfinished neighbour count, without them the block at
+    // each cell's corner. Those a Horizon build of December 2026 had moved up do not count.
+    let soul = biomes.saved_id("minecraft:soul_sand_valley");
+    assert_ne!(soul, biomes.saved_id("minecraft:crimson_forest"));
+    let corners = Tag::compound([
+        (
+            "palette",
+            Tag::List(
+                ["minecraft:crimson_forest", "minecraft:soul_sand_valley"]
+                    .map(|id| Tag::String(id.into()))
+                    .into(),
+            ),
+        ),
+        (
+            "data",
+            Tag::LongArray(
+                (0..64)
+                    .map(|word| {
+                        (0..64)
+                            .filter(|bit| (word * 64 + bit) & 0x333 == 0)
+                            .fold(0, |bits, bit| bits | 1 << bit)
+                    })
+                    .collect(),
+            ),
+        ),
+    ]);
+    for (case, per_block, noise) in [
+        (
+            "both",
+            palette("minecraft:crimson_forest"),
+            Some("minecraft:soul_sand_valley"),
+        ),
+        ("blocks", corners.clone(), None),
+        ("moved", corners, Some("minecraft:badlands")),
+    ] {
+        let sections = (0..16).map(|y| {
+            let mut fields = vec![("Y", Tag::Byte(y)), ("biomes", per_block.clone())];
+            fields.extend(noise.map(|id| ("noise_biomes", palette(id))));
+            Tag::compound(fields)
+        });
+        let beside = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+                ("status", Tag::String("minecraft:terrain".into())),
+                ("xPos", Tag::Int(1)),
+                ("zPos", Tag::Int(0)),
+                ("sections", Tag::List(sections.collect())),
+            ]),
+        };
+        save.write_records("region", vec![((1, 0), Some(beside))], true)
+            .unwrap();
+        let chunk = save
+            .decode_full_chunk(&record, backend_tests::registry(), &biomes)
+            .expect("finished but for its biomes");
+        let made: std::collections::BTreeSet<_> =
+            blocks().map(|(x, y, z)| chunk.biome(x, y, z)).collect();
+        assert_eq!(made, [wastes, soul].into(), "{case}");
+    }
     let _ = fs::remove_dir_all(&dir);
 }

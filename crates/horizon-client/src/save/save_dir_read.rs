@@ -500,14 +500,8 @@ impl SaveDir {
                 let Some(Tag::List(sections)) = root.tag.get("sections") else {
                     continue;
                 };
-                let per_block = number(root.tag.get("DataVersion")).is_some_and(|v| v >= 5116);
-                let baked = has_block_biomes(&root.tag);
-                for section in sections {
-                    if let Some(y) = number(section.get("Y"))
-                        && let Some(palette) = section_biomes(section, biomes, per_block, baked)
-                    {
-                        neighbours.insert((key, y as i32), palette);
-                    }
+                for (y, palette) in sampled_biomes(&root.tag, sections, biomes) {
+                    neighbours.insert((key, y), palette);
                 }
             }
         }
@@ -519,12 +513,7 @@ impl SaveDir {
             |[x, y, z]| {
                 let y = y.clamp(floor >> 2, top >> 2);
                 if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 2)) {
-                    let index = if palette.strategy().entries() == 64 {
-                        (y & 3) << 4 | (z & 3) << 2 | (x & 3)
-                    } else {
-                        (y & 3) << 10 | (z & 3) << 6 | (x & 3) << 2 | 0x222
-                    };
-                    return palette.get(index as usize);
+                    return biome_at(palette, [x * 4, y * 4, z * 4]);
                 }
                 // At the edge of saved terrain extend the last available cell.
                 let x = x.wrapping_sub(pos.x.wrapping_mul(4)).clamp(0, 3);
