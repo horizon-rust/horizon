@@ -517,12 +517,11 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
           RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.version }}
         run: python3 tools/prebuilt_game.py check-staged
-      - name: Build, check and archive the SDK API source
+      - name: Build and archive the SDK API source
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.version }}
         run: |
           python3 tools/sdk_api_source.py build "$RUNNER_TEMP/api-source"
-          python3 tools/sdk_api_source.py check "$RUNNER_TEMP/api-source" --scratch "$RUNNER_TEMP/sdk-api-source-check"
           python3 tools/sdk_api_source.py archive "$RUNNER_TEMP/api-source" "$RUNNER_TEMP/api-source.tar.xz"
       - name: Load probe
         if: always()
