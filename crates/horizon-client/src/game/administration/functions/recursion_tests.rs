@@ -7,14 +7,14 @@ use horizon_client::datapack::FunctionLine;
 fn add_function(game: &mut Game<'_>, id: &str, lines: &[&str]) {
     game.fns.store.functions.insert(
         id.into(),
-        Function {
+        Arc::new(Function {
             id: id.into(),
             lines: lines
                 .iter()
                 .map(|l| FunctionLine::Command((*l).into()))
                 .collect(),
             parameters: Vec::new(),
-        },
+        }),
     );
 }
 
@@ -35,6 +35,36 @@ fn game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>) -
     game.fns.loaded = true;
     run(&mut game, "scoreboard objectives add t dummy");
     game
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_function_that_needs_arguments_fails_its_condition_without_ending_the_command() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    add_function(&mut game, "t:plain", &["scoreboard players add #plain t 1"]);
+    game.fns.store.functions.insert(
+        "t:macro".into(),
+        Arc::new(Function {
+            id: "t:macro".into(),
+            lines: vec![FunctionLine::Macro("say $(word)".into())],
+            parameters: vec!["word".into()],
+        }),
+    );
+    game.fns.store.function_tags.insert(
+        "t:mixed".into(),
+        ["t:plain", "t:macro"]
+            .map(|id| (id.to_owned(), true, false))
+            .to_vec(),
+    );
+    for (word, ran) in [("if", None), ("unless", Some(1))] {
+        game.exec = ExecState::default();
+        let source = game.player_source();
+        let line = format!("execute {word} function #t:mixed run scoreboard players add #ran t 1");
+        game.execute_line(&line, source).unwrap();
+        assert_eq!(score(&game, "#ran"), ran, "{word}");
+    }
+    assert_eq!(score(&game, "#plain"), Some(2));
 }
 
 #[test]

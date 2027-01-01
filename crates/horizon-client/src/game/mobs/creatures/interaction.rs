@@ -12,6 +12,7 @@ struct MobHand {
 
 impl Game<'_> {
     pub(super) fn interact_with_target_mob(&mut self, mut index: usize) -> Result<bool> {
+        self.clicked_mob = Some((self.mobs[index].id, None));
         // CamelHusk.interact: any click on it keeps it (`setPersistenceRequired`).
         horizon_client::mobs::camel::keep_on_interact(&mut self.mobs[index]);
         // PlayerInteractTrigger: the name tag as it was before it named the mob.
@@ -69,10 +70,6 @@ impl Game<'_> {
             && self.mobs[index].alive()
             && let Some((bucket, sound)) = bucketable(self.mobs[index].species())
         {
-            let mut filled = ItemStack::new(bucket, 1);
-            filled.extra = Some(std::sync::Arc::new(
-                horizon_client::entity_nbt::bucket_components(&self.mobs[index]),
-            ));
             // `pickupEntity.playSound(getPickupSound(), 1, 1)`: the mob's own
             // `Entity.playSound`, at its feet on its own source, and nothing
             // from a silent one.
@@ -82,22 +79,9 @@ impl Game<'_> {
                 self.audio
                     .play_on(m.sound_source().index(), sound, Some(at), 1.0, 1.0);
             }
-            self.trigger_item("minecraft:filled_bucket", &filled);
-            // PlayerInteractTrigger: the water bucket as it was, and the mob picked up.
-            if let Some(stack) = &held {
-                let target = self.mob_entity(&self.mobs[index]);
-                self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
-            }
-            let species = bucket.trim_end_matches("_bucket").to_owned();
-            let id = self.mobs[index].id as i32;
-            // Leashable.dropLeash, then discard.
-            self.break_leash(id as u32, true, false);
-            self.mobs[index].removed = true;
-            self.filled_result_in(self.held_slot(), filled, false);
-            if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
-            {
-                self.native_player_bucket_entity(player, &name, id, &species);
-            }
+            let id = self.mobs[index].id;
+            self.bucket_mob(index, bucket);
+            self.mob_took_click(id, held.as_ref());
             self.swing_arm();
             return Ok(true);
         }
@@ -139,7 +123,7 @@ impl Game<'_> {
             self.mob_took_click(clicked, held.as_ref());
             return Ok(true);
         }
-        if self.interact_trader(index, &item)? {
+        if self.interact_trader(index)? {
             self.mob_took_click(clicked, held.as_ref());
             self.swing_arm();
             return Ok(true);
@@ -168,10 +152,7 @@ impl Game<'_> {
             return Ok(true);
         }
         if self.interact_sulfur_cube(index, &item)? {
-            if let Some(stack) = &held {
-                let target = self.mob_entity(&self.mobs[index]);
-                self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
-            }
+            self.mob_took_click(clicked, held.as_ref());
             self.swing_arm();
             return Ok(true);
         }

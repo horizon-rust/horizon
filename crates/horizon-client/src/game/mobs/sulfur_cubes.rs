@@ -95,10 +95,20 @@ impl Game<'_> {
         out.len() > start
     }
 
+    /// `Entity.playSound(sound)`: volume and pitch 1 at the cube's feet,
+    /// nothing from a silent one.
     fn sulfur_sound(&mut self, index: usize, sound: &str) {
-        let at = self.mobs[index].center();
-        self.audio
-            .play(&format!("minecraft:{sound}"), Some(at), 1.0, 1.0);
+        let m = &self.mobs[index];
+        if !m.silent {
+            let feet = [m.position.x, m.position.y, m.position.z];
+            self.audio.play_on(
+                m.sound_source().index(),
+                &format!("minecraft:{sound}"),
+                Some(feet),
+                1.0,
+                1.0,
+            );
+        }
     }
     /// Spit the swallowed block out on top (`EntityAttachment.PASSENGER`).
     fn eject_sulfur_block(&mut self, index: usize) {
@@ -134,7 +144,10 @@ impl Game<'_> {
             // AgeableMob.ageUp: a grown cube is size 2 (SulfurCube.ageBoundaryReached).
             horizon_client::mobs::ai::age_up(m, secs as i32, false);
             self.use_player_item();
-            self.sulfur_sound(index, "entity.small_sulfur_cube.eat");
+            // SulfurCube.playEatingSound: makeSound.
+            let mut events = Vec::new();
+            self.mobs[index].voice("entity.small_sulfur_cube.eat", &mut events);
+            self.handle_mob_events(events)?;
             return Ok(true);
         }
         if sulfur_cube::primed(m) {
@@ -221,33 +234,8 @@ impl Game<'_> {
     /// (`SulfurCube.canBePickedUpWithBucket`: an empty bucket), as the water
     /// bucket's mobs are picked up in `interact_mob`.
     fn bucket_sulfur_cube(&mut self, index: usize) {
-        let held = self.held().cloned();
-        let m = &self.mobs[index];
-        self.audio.play(
-            "minecraft:item.bucket.fill_sulfur_cube",
-            Some(m.center()),
-            1.0,
-            1.0,
-        );
-        // getBucketItemStack, then saveToBucketTag.
-        let mut filled = ItemStack::new("minecraft:sulfur_cube_bucket", 1);
-        filled.extra = Some(std::sync::Arc::new(
-            horizon_client::entity_nbt::bucket_components(m),
-        ));
-        self.trigger_item("minecraft:filled_bucket", &filled);
-        // PlayerInteractTrigger: the bucket as it was, and the cube picked up.
-        if let Some(stack) = &held {
-            let target = self.mob_entity(&self.mobs[index]);
-            self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
-        }
-        let id = self.mobs[index].id;
-        // Leashable.dropLeash, then discard.
-        self.break_leash(id, true, false);
-        self.mobs[index].removed = true;
-        self.filled_result_in(self.held_slot(), filled, false);
-        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
-            self.native_player_bucket_entity(player, &name, id as i32, "minecraft:sulfur_cube");
-        }
+        self.sulfur_sound(index, "item.bucket.fill_sulfur_cube");
+        self.bucket_mob(index, "minecraft:sulfur_cube_bucket");
     }
     /// The resident sulfur cubes whose adopted body (`adopted_body`, the
     /// body `collectEquipmentChanges` last took) explodes, with its fuse:
@@ -581,9 +569,8 @@ mod tests {
 
     /// `SulfurCube.hurtServer`: a burning arrow and a burning thrown
     /// trident prime an explosive cube inside the hurt — the primed sound
-    /// already plays and the outbox is drained when the hit lands, before
-    /// the knockback's hit sound is due — while a trident that is not on
-    /// fire only knocks it.
+    /// already plays and the outbox is drained when the hit lands — while a
+    /// trident that is not on fire only knocks it.
     #[test]
     #[ignore = "daily"]
     fn burning_projectiles_prime_a_sulfur_cube_in_the_hurt() {

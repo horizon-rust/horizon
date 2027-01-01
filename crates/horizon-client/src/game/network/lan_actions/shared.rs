@@ -16,7 +16,7 @@ pub(in crate::game) struct GuestPlay {
     pub(in crate::game) boosted: Option<u64>,
     /// The last ping the guest had answered at that replay's turn before.
     pub(in crate::game) answered: Option<u64>,
-    using: Option<(usize, u32)>,
+    pub(in crate::game) using: Option<(usize, u32)>,
     use_duration: i32,
     use_start: super::using_item::UseStart,
     use_delay: u32,
@@ -497,11 +497,16 @@ impl Game<'_> {
     }
 }
 
-fn captured_block_break(sound: &horizon_client::audio::CapturedSound, blocks: &[[f64; 3]]) -> bool {
+/// Whether `sound` is the break sound of one of `blocks`. Any other sound at a
+/// broken block, such as the bucket that scooped it up, is the server's own.
+fn captured_block_break(
+    sound: &horizon_client::audio::CapturedSound,
+    blocks: &[([f64; 3], std::sync::Arc<str>)],
+) -> bool {
     sound.entity.is_none()
-        && blocks
-            .iter()
-            .any(|b| (0..3).all(|k| (b[k] + 0.5 - sound.position[k]).abs() < 1e-6))
+        && blocks.iter().any(|(b, name)| {
+            **name == *sound.event && (0..3).all(|k| (b[k] + 0.5 - sound.position[k]).abs() < 1e-6)
+        })
 }
 
 /// ClientboundSwingAnimationPacket: the hand and the animation (its type and

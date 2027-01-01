@@ -189,6 +189,8 @@ pub(super) enum ChatTrust {
     Secure,
     Modified(String),
     NotSecure,
+    /// `GuiMessageTag.system`: the line of `ChatListener.handleDisguisedChatMessage`.
+    System,
     /// `GuiMessageTag.chatError`: the line `ChatListener.handleChatMessageError` adds.
     Error,
 }
@@ -199,6 +201,7 @@ impl ChatTrust {
             Self::Secure => None,
             Self::Modified(original) => Some(horizon_client::chat::Tag::modified(original)),
             Self::NotSecure => Some(horizon_client::chat::Tag::not_secure()),
+            Self::System => Some(horizon_client::chat::Tag::system()),
             Self::Error => Some(horizon_client::chat::Tag::chat_error()),
         }
     }
@@ -1971,29 +1974,9 @@ fn wrap_degrees(a: f32) -> f32 {
     }
 }
 
-/// `LivingEntity.tick`'s body target and `tickHeadTurn` for another player:
-/// the body turns toward where it walks (backwards when walking back), or to
-/// the look while the arm swings, and stays within 50 degrees of the look.
+/// `LivingEntity.tickHeadTurn` for another player: it has no `BodyRotationControl`.
 fn remote_player_head_turn(m: &mut Mob) {
-    let (dx, dz) = (m.position.x - m.previous.x, m.position.z - m.previous.z);
-    let mut target = m.body_yaw;
-    if (dx * dx + dz * dz) as f32 > 0.002_500_000_2 {
-        let walk = (dz.atan2(dx) as f32).to_degrees() - 90.0;
-        let facing = (wrap_degrees(m.yaw) - walk).abs();
-        target = if 95.0 < facing && facing < 265.0 {
-            walk - 180.0
-        } else {
-            walk
-        };
-    }
-    if m.anim.attack_anim > 0.0 {
-        target = m.yaw;
-    }
-    m.body_yaw += wrap_degrees(target - m.body_yaw) * 0.3;
-    let head = wrap_degrees(m.yaw - m.body_yaw);
-    if head.abs() > 50.0 {
-        m.body_yaw += head - head.signum() * 50.0;
-    }
+    m.living_head_turn();
 }
 
 /// A click sent to a server: its slot, button and input, the slots it
@@ -2222,19 +2205,6 @@ fn remote_object_swings(response: Option<bool>, is_boarding: bool) -> bool {
 /// A fixed frame or an empty frame when clicking with an empty hand passes.
 fn item_frame_interact_passes(fixed: bool, frame_has_item: bool, hand_has_item: bool) -> bool {
     fixed || (!frame_has_item && !hand_has_item)
-}
-
-/// Whether right-clicking a boat passes (`InteractionResult.PASS`) on a client.
-/// `AbstractBoat.interact` passes when sneaking or out of control (60 ticks), and
-/// answers SUCCESS otherwise without checking for room (only the server's
-/// `startRiding` does). `AbstractChestBoat.interact` opens the chest instead of
-/// passing, unless it is out of control, not sneaked at and has room.
-fn boat_interact_passes(chest: bool, sneaking: bool, out_of_control: bool, has_room: bool) -> bool {
-    if chest {
-        !sneaking && out_of_control && has_room
-    } else {
-        sneaking || out_of_control
-    }
 }
 
 /// Whether `Item.use` usually acts on this item (eats, drinks, equips, raises,

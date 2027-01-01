@@ -447,7 +447,9 @@ impl Game<'_> {
             return EntityView::default();
         };
         let defaults = &self.items().component_defaults;
-        let mut eq = worn_views(self.held(), self.offhand.as_ref(), &self.armor, defaults);
+        // `EquipmentSlot.MAINHAND` is the selected slot, whichever hand acts.
+        let main = self.inventory.get(self.selected).and_then(Option::as_ref);
+        let mut eq = worn_views(main, self.offhand.as_ref(), &self.armor, defaults);
         eq[6] = Some(body_view(&self.equipment, defaults));
         let vehicle = self.riding.and_then(|id| {
             if !mounted {
@@ -466,6 +468,10 @@ impl Game<'_> {
                 .or_else(|| {
                     let cart = self.carts.iter().find(|c| c.id == id)?;
                     Some(Box::new(self.object_entity(Target::Cart(cart.id))))
+                })
+                .or_else(|| {
+                    let cushion = self.cushions.iter().find(|c| c.id == id)?;
+                    Some(Box::new(self.object_entity(Target::Cushion(cushion.id))))
                 })
         });
         let slots = slots_asked.then(|| {
@@ -684,6 +690,15 @@ impl Game<'_> {
             ..Default::default()
         }
     }
+    /// [`Self::mob_entity`] for a mob that has left its level: `Entity.setRemoved` takes its riders off.
+    pub(super) fn removed_mob_entity(&self, m: &horizon_client::mobs::Mob) -> EntityView {
+        let mut view = self.mob_entity(m);
+        view.passengers.clear();
+        if let Some(horizon_core::nbt::Tag::Compound(tag)) = &mut view.nbt {
+            tag.remove(&"Passengers".into());
+        }
+        view
+    }
     /// `Entity.get`: the mob's live custom-name component, type variants, colours
     /// and sound variant, alongside the other state the entity predicate asks for.
     pub(super) fn mob_entity(&self, m: &horizon_client::mobs::Mob) -> EntityView {
@@ -776,6 +791,7 @@ impl Game<'_> {
                 self.persist.uuid_of(other)
             });
             self.put_last_hurt_by_mob(m, &mut tag);
+            self.put_leash(m, &mut tag);
             let riders = passengers.iter().filter_map(|r| r.nbt.clone()).collect();
             super::persist::add_passengers(&mut tag, riders);
             tag

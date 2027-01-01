@@ -19,7 +19,10 @@ pub(super) use placement::OutlineFluidRay;
 pub(super) use horizon_client_gameplay::boat_models::BoatModels;
 pub(super) use horizon_gameplay::boats::*;
 
-use super::{Game, InteractTarget, entity::Entity, entity_culling::at, pick_view_vector};
+use super::{
+    Game, InteractTarget, entity::Entity, entity_culling::at, leads::LeashInteraction,
+    pick_view_vector,
+};
 use horizon_client::actions::Action;
 use horizon_client::entities::body_blocks::BounceRules;
 use horizon_client::entity_rules::EntityRules;
@@ -669,7 +672,9 @@ impl Game<'_> {
                             .bounds()
                             .expand_towards(self.boats[i].velocity)
                             .inflate(Vec3::new(3.0, 2.0, 3.0)),
-                        super::creatures::PickupVehicle::Boat,
+                        super::creatures::PickupVehicle::Boat {
+                            width: self.boats[i].width(),
+                        },
                     )?
                 {
                     driven = self.guest_vehicles();
@@ -798,6 +803,18 @@ impl Game<'_> {
         if !ticking(p.x.floor() as i32, p.z.floor() as i32) || round.canceled(id) {
             return;
         }
+        // The step comes first: the lava below can break the boat.
+        let (on_ground, support) = {
+            let b = &self.boats[i];
+            (b.on_ground, b.support.supporting_block)
+        };
+        if on_ground {
+            self.body_steps_on_ore(p, support);
+        }
+        // A mod's hook on the ore's change may have removed the boat.
+        let Some(i) = self.boats.iter().position(|b| b.id == id) else {
+            return;
+        };
         if Some(id) != self.riding && self.boat_lava_tick(i) {
             return;
         }
@@ -1667,8 +1684,13 @@ impl Game<'_> {
         if target.is_none() && !self.before_block(d) {
             return false;
         }
+        let id = self.boats[i].id;
+        let boat = super::commands::Target::Boat(id);
+        let held = self.held().cloned();
         // AbstractBoat.interact starts with Entity.interact: the lead.
-        if self.interact_boat_leash(i) {
+        if let Some(leash) = self.interact_boat_leash(i) {
+            let used = held.filter(|_| leash == LeashInteraction::WithItem);
+            self.entity_took_click(boat, used.as_ref());
             self.swing_arm();
             return true;
         }
@@ -1677,18 +1699,16 @@ impl Game<'_> {
         // leaves the old one first).
         if self.boats[i].chest && (sneaking || !self.boat_has_room(i)) {
             self.open_chest_boat_container(i);
+            self.entity_took_click(boat, held.as_ref());
             self.swing_arm();
             return true;
         }
         if sneaking || self.boats[i].out_of_control >= 60.0 || !self.boat_has_room(i) {
             return false;
         }
-        let id = self.boats[i].id;
-        self.start_riding_target(
-            super::commands::Target::Player,
-            super::commands::Target::Boat(id),
-            false,
-        );
+        if self.start_riding_target(super::commands::Target::Player, boat, false) {
+            self.entity_took_click(boat, held.as_ref());
+        }
         true
     }
     /// Secondary use and the inventory key while riding request the same chest menu.

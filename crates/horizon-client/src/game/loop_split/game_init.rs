@@ -55,8 +55,11 @@ impl<'a> Game<'a> {
             phase => phase,
         };
         let mod_phase = mod_api::__private::PhaseOwner::new(phase);
-        // A scoped hook on this thread asks this game's parts.
-        mod_api::__private::mark_game_thread();
+        // A scoped hook on this thread asks this game's parts. A splitscreen player's thread
+        // is P1's, marked already and holding the parts P1 reads.
+        if !options.split_guest {
+            mod_api::__private::mark_game_thread();
+        }
         let standalone_geometry = native_block_entity_draw::StandaloneGeometry::new(&pack, &gui);
         let loop_side = options.execution_role.loop_side();
         let root = options.resources.clone();
@@ -160,6 +163,7 @@ impl<'a> Game<'a> {
             world,
             streaming,
             lod: None,
+            ending_lod: Default::default(),
             lod_request: None,
             lod_source_attempted: false,
             lod_cache_invalidated: false,
@@ -394,6 +398,7 @@ impl<'a> Game<'a> {
             spawn_hook_cancelled: false,
             world_spawn_pending: false,
             spawn_spiral: Default::default(),
+            spawn_beside_failure: None,
             player_spawn: None,
             pending_spawns: Vec::new(),
             spawn_wait: Vec::new(),
@@ -499,6 +504,7 @@ impl<'a> Game<'a> {
             world_debug: false,
             server_trips: Vec::new(),
             level_teleports: Vec::new(),
+            clicked_mob: None,
             teleport_notes: Vec::new(),
             levels: Default::default(),
             level_pass: Default::default(),
@@ -584,6 +590,7 @@ impl<'a> Game<'a> {
             remote_knots: Default::default(),
             knot_ids: Default::default(),
             text_display_vertices: 0,
+            blended_texts: Vec::new(),
             skin_downloads: RefCell::new({
                 let mut downloads = horizon_client::skins::Downloader::new(
                     std::env::current_dir()
