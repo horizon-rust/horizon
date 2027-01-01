@@ -242,6 +242,10 @@ impl Launcher {
     /// build stays on the Horizon the instance plays (`native_mods::base_for`), unless the
     /// warning was Update's: then it moves to that newer Horizon.
     pub(super) fn build_native(&mut self) {
+        // Pressed again after a failure: why it failed may be a list that is there by now.
+        if self.native_error.is_some() {
+            backend::ask_lists_again();
+        }
         self.build_native_on(None, BackUp::Ask)
     }
 
