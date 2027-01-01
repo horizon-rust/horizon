@@ -243,11 +243,17 @@ mod tests {
         for (cap, kept) in [(2048, true), (1, false)] {
             let mut game = client(&mut resources);
             game.handle_packet(column(0, 0)).unwrap();
+            game.handle_packet(column(1, 0)).unwrap();
             game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
                 x: 400,
                 z: 1,
             }))
             .unwrap();
+            // The old slot is useful on a quick return, but has no live
+            // light and must not be handed to the other world's mesher.
+            game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [1, 0] }))
+                .unwrap();
+            assert!(game.world.chunks.contains_key(&(1, 0)));
             game.handle_packet(column(400, 1)).unwrap();
             game.handle_packet(open(1, NETHER)).unwrap();
             game.remote
@@ -262,6 +268,10 @@ mod tests {
             let left = viewed(&game, 1).unwrap();
             assert!(left.chunks.contains_key(&(400, 1)));
             assert_eq!(left.chunks.contains_key(&(0, 0)), kept, "cap {cap}");
+            assert!(!left.chunks.contains_key(&(1, 0)));
+            if kept {
+                assert_eq!(left.block(3, 70, 5), STONE);
+            }
         }
     }
 
@@ -432,6 +442,14 @@ mod tests {
         let nether_chest = column_with_a_chest(&game, 5, 5);
         game.handle_packet(overworld_chest).unwrap();
         assert!(game.world.block_entities.contains_key(&(3, 70, 5)));
+        game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+            x: 400,
+            z: 1,
+        }))
+        .unwrap();
+        game.handle_packet(column_with_a_chest(&game, 400, 1))
+            .unwrap();
+        assert!(game.world.block_entities.contains_key(&(6403, 70, 21)));
         game.handle_packet(open(1, NETHER)).unwrap();
         game.handle_packet(run(1, &[nether_chest])).unwrap();
         game.handle_packet(respawn(NETHER, 3)).unwrap();
@@ -440,7 +458,16 @@ mod tests {
         assert!(!game.world.block_entities.contains_key(&(3, 70, 5)));
         game.handle_packet(respawn(OVERWORLD, 3)).unwrap();
         game.handle_packet(swap(1)).unwrap();
-        assert_eq!(own(&game), vec![(0, 0)]);
+        assert_eq!(own(&game), vec![(0, 0), (400, 1)]);
+        // The replacement centre has not arrived yet, but adoption must
+        // preserve the remote chest before it becomes visible.
+        assert!(!game.world.loaded(6403, 21));
+        game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+            x: 400,
+            z: 1,
+        }))
+        .unwrap();
+        assert!(game.world.block_entities.contains_key(&(6403, 70, 21)));
         assert!(game.world.block_entities.contains_key(&(3, 70, 5)));
         assert!(!game.world.block_entities.contains_key(&(83, 70, 85)));
         let nether = game.remote.as_ref().unwrap().viewed.get(1).unwrap();

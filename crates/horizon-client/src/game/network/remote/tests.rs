@@ -4633,6 +4633,14 @@ fn client_chunk_storage_parity_fixture() {
             assert_eq!(game.world.is_air(game.world.block(320, 64, 0)), empty);
             assert_eq!(game.world.loaded(320, 0), !empty);
             assert_eq!(game.precipitation(320, 64, 0), (!empty).then_some(false));
+            let particles = horizon_client::particles::ParticleLevel {
+                world: &game.world,
+                facts: game.res.facts(),
+                collision: game.collision,
+                player: None,
+                cached_chunk: std::cell::Cell::new(None),
+            };
+            assert_eq!(game.world.is_air(particles.block(320, 64, 0)), empty);
             assert_eq!(game.world.set(320, 64, 0, game.world.air).is_err(), empty);
         }
     });
