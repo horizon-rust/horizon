@@ -1617,7 +1617,13 @@ impl TickPlayers<'_> {
             (Some(_), None) => None,
         };
         if let (Some(conn), Some(view)) = (seen_guest, &active_player) {
-            m.ai.guest_identity = Some((conn, view.uuid));
+            let fallback_piglin = matches!(m.species(), Species::Piglin | Species::PiglinBrute)
+                && m.extra.anger > 0
+                && m.extra.piglin.angry_at == Some(Who::Player)
+                && m.extra.piglin.guarded_angry_at.flatten().is_some_and(|uuid| uuid != view.uuid);
+            if !fallback_piglin {
+                m.ai.guest_identity = Some((conn, view.uuid));
+            }
         }
         (lent, active_player)
     }

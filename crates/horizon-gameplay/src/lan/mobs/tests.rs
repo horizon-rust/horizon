@@ -369,6 +369,25 @@ fn angry_piglin_follows_the_sensed_gold_less_target() {
 }
 
 #[test]
+fn angry_piglin_brute_fallback_outlives_retaliation_window() {
+    let mut attacker = view(10.0, false);
+    attacker.uuid = [1, 2, 3, 4];
+    attacker.creative = true;
+    let mut bystander = view(1.0, false);
+    bystander.uuid = [5, 6, 7, 8];
+
+    let mut brute = make_mob(Species::PiglinBrute, "minecraft:piglin_brute");
+    brute.extra.anger = 300;
+    brute.extra.piglin.angry_at = Some(Who::Player);
+    brute.extra.piglin.guarded_angry_at = Some(Some(attacker.uuid));
+    brute.ai.guest_identity = Some((9, attacker.uuid));
+    brute.age = 200;
+
+    let guests = vec![(8, bystander), (9, attacker)];
+    assert_eq!(player_for(&brute, None, &guests, Some(9)), (Some(8), false));
+}
+
+#[test]
 fn angry_piglin_switches_to_a_second_close_attacker_uuid() {
     let mut first = view(10.0, false);
     first.uuid = [1, 2, 3, 4];

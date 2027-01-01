@@ -228,7 +228,9 @@ pub fn player_for(
     let held = m.ai.player_hold > m.age as i32;
     if piglin_fallback {
         let angry_uuid = m.extra.piglin.guarded_angry_at.flatten();
-        let sensed_uuid = m.extra.piglin.gold_less_player;
+        let sensed_uuid = (m.species() == Species::Piglin)
+            .then_some(m.extra.piglin.gold_less_player)
+            .flatten();
         choose_inner(
             m.position,
             targeting,
