@@ -704,6 +704,35 @@ fn set_graphics_api_choice(s: &mut Settings, choice: RendererChoice) {
             _ => "default",
         },
     );
-    s.file
-        .set("preferDXGIPresent", crate::options_file::V::Bool(s.horizon.prefer_dxgi_present));
+    s.file.set(
+        "preferDXGIPresent",
+        crate::options_file::V::Bool(s.horizon.prefer_dxgi_present),
+    );
+}
+
+#[cfg(test)]
+mod dxgi_tests {
+    use super::*;
+
+    #[test]
+    fn vulkan_dxgi_is_a_windows_only_renderer_choice() {
+        assert_eq!(
+            RendererChoice::choices().contains(&RendererChoice::VulkanDxgi),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn renderer_choice_persists_dxgi_and_clears_it_for_other_apis() {
+        let mut s = Settings::default();
+        set_graphics_api_choice(&mut s, RendererChoice::VulkanDxgi);
+        assert_eq!(s.horizon.api, GraphicsApi::Vulkan);
+        assert!(s.horizon.prefer_dxgi_present);
+        assert!(s.file.bool("preferDXGIPresent"));
+
+        set_graphics_api_choice(&mut s, RendererChoice::OpenGl);
+        assert_eq!(s.horizon.api, GraphicsApi::OpenGl);
+        assert!(!s.horizon.prefer_dxgi_present);
+        assert!(!s.file.bool("preferDXGIPresent"));
+    }
 }
