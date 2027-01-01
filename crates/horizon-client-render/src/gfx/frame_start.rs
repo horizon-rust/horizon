@@ -9,7 +9,7 @@ impl Renderer {
         self.land_frame();
         // Waiting for the previous frame (offscreen: at most two on the GPU), not work.
         let landed = landing.elapsed();
-        self.queue.take_waited();
+        self.thread_blocked = self.queue.take_waited();
         // The last frame, landed now, given up on the submit thread or not (#13624).
         if self.queue.copies_lost() {
             panic!(
@@ -50,13 +50,11 @@ impl Renderer {
         // through a pack dropped (Shader Options) or not loaded yet (`Renderer::new`),
         // so the next world's sections, which the level loading screen uploads, stay.
         if !frame.title && !frame.gui_only {
-            self.follow_terrain_looks();
-            self.follow_translucent_layout();
-            self.follow_packed_layout();
-            self.follow_water_records();
+            self.follow_terrain_layout();
         }
         let released = self.arena.trim();
         self.graveyard.add(released);
+        self.grow_arenas_ahead();
         let left = self.compact_arena();
         if let Some(arena) = &mut self.translucent_arena {
             self.graveyard.add(arena.trim());

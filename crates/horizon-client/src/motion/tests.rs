@@ -49,22 +49,22 @@ fn horizontal_collision_minor_by_angle() {
     // Yaw 0 looks along +z; forward input.
     let fwd = [0.0, 1.0];
     assert!(horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.02, 0.0, 0.2)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.2, 0.0, 0.05)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.0, 0.0, 0.0)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         [0.0, 0.0],
         Vec3::new(0.0, 0.0, 0.2)
     ));
@@ -535,7 +535,7 @@ fn a_player_lands_on_a_block_a_piston_is_moving() {
         return;
     };
     let assets = &v.assets;
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let moving = registry.default_state("minecraft:moving_piston").unwrap();
     let stone = registry.default_state("minecraft:stone").unwrap();
     scene.set(20, 4, 20, moving).unwrap();
@@ -910,7 +910,7 @@ fn a_player_landing_in_the_shallowest_water_in_one_tick_takes_no_fall_damage() {
     let Some(v) = vanilla() else {
         return;
     };
-    let registry = v.assets.registry;
+    let registry = &v.assets.registry;
     let mut scene = motion_scene(v, 1);
     let mut shallow = registry
         .state(registry.default_state("minecraft:water").unwrap())
@@ -2499,13 +2499,12 @@ fn a_riding_guest_keeps_no_swim_in_the_fluid_phase() {
     }
     let mut player = PlayerMotion::new(&v.motion, Vec3::new(20.5, 4.0, 20.5)).unwrap();
     let mut w = motion_world(v, &mut player, &mut scene);
-    // `fluid_base_tick` samples `was_eye_in_water` before it updates the
-    // fluids (`motion/fluids.rs:222`), so a fresh body needs one tick
-    // before `is_under_water` can answer: the first call records the eye,
-    // the second acts on it. Without that warm-up this test panicked as
-    // soon as `.local/` existed, so it never ran for the author or CI.
     w.player.sprinting = true;
     w.fluid_base_tick().unwrap();
+    // Swimming starts as soon as the eyes go under, before LocalPlayer's
+    // isUnderWater sample catches up.
+    assert!(w.player.swimming);
+    assert!(!w.player.is_under_water());
     w.fluid_base_tick().unwrap();
     assert!(w.player.is_under_water());
     assert!(w.player.swimming);
@@ -2829,11 +2828,14 @@ fn resident_water_and_lava_are_not_treated_as_air() {
     let extra = horizon_core::nbt::Tag::compound([
         ("Fire", horizon_core::nbt::Tag::Short(160)),
         ("Air", horizon_core::nbt::Tag::Short(8)),
+        ("HurtTime", horizon_core::nbt::Tag::Short(6)),
     ]);
     let mut level = crate::save::Level {
         health: 13.0,
         food: 11,
         saturation: 2.25,
+        food_exhaustion: 1.5,
+        food_tick_timer: 33,
         player_extra: Some(extra),
         flying: true,
         ..Default::default()
@@ -2851,6 +2853,14 @@ fn resident_water_and_lava_are_not_treated_as_air() {
             w.player.health.food.saturation
         ),
         (13.0, 11, 2.25)
+    );
+    assert_eq!(
+        (
+            w.player.health.food.exhaustion,
+            w.player.health.food.timer,
+            w.player.health.hurt.hurt_time
+        ),
+        (1.5, 33, 6)
     );
     let mut respawn = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5)).unwrap();
     respawn.load_saved_state_once(&mut pending, &level).unwrap();
@@ -2877,7 +2887,7 @@ fn resident_water_and_lava_are_not_treated_as_air() {
 
 #[test]
 #[ignore = "daily"]
-fn resident_swimming_uses_previous_eyes_and_requires_water_at_the_feet() {
+fn resident_swimming_keeps_the_shallow_water_guard_and_requires_wet_feet() {
     let Some((v, mut scene)) = vanilla_scene(3) else {
         return;
     };
@@ -2900,7 +2910,7 @@ fn resident_swimming_uses_previous_eyes_and_requires_water_at_the_feet() {
     w.player.sprint_input_tick(sprint).unwrap();
     assert!(
         !w.player.sprinting,
-        "new eye immersion cannot bypass crouching"
+        "the shallow-water check still uses last tick's eye sample"
     );
     w.fluid_base_tick().unwrap();
     assert!(w.player.is_under_water());
@@ -3124,6 +3134,18 @@ fn resident_fluid_heights_are_measured_from_the_feet() {
         assert!(near(got_lava, lava), "lava at x {x}: {got_lava}");
         assert_eq!(w.player.fluids.was_touching_water, water > 0.0, "x {x}");
         assert_eq!(w.player.is_in_lava(), lava > 0.0, "x {x}");
+    }
+
+    // EntityFluidInteraction requires the adjacent column for its expanded
+    // scan, even when the player's entire box is in the visible water cell.
+    let water = assets.registry.default_state("minecraft:water").unwrap();
+    scene.set(15, 4, 8, water).unwrap();
+    for (center, wet) in [(-5, false), (0, true)] {
+        scene.client_chunk_window = Some(((center, 0), 5));
+        let mut player = PlayerMotion::new(&v.motion, Vec3::new(15.5, 4.0, 8.5)).unwrap();
+        let mut w = motion_world(v, &mut player, &mut scene);
+        w.fluid_base_tick().unwrap();
+        assert_eq!(w.player.fluid_height(WATER) > 0.0, wet);
     }
 }
 
@@ -3928,4 +3950,26 @@ fn predict_player_displacement_off_platform_clears_ground_and_supporting_block()
     assert!(!player.ground.on_ground);
     assert_eq!(player.ground.supporting_block, None);
     assert!(!player.ground.on_ground_no_blocks);
+}
+
+#[test]
+fn diagonal_walk_uses_the_connected_versions_yaw() {
+    // First forward packet from rest at (18.5, 70, 0.5), yaw -45, on stone.
+    // 26.3 and 1.21.11 quantize cosine one entry below positive 45 degrees.
+    let first_z = |version, yaw| {
+        let input = Vec3::new(0.0, 0.0, f64::from(0.98_f32));
+        0.5 + living_air::input_vector_with_rotation(
+            input,
+            0.1,
+            movement_trig(version).sin_cos(yaw),
+        )
+        .z
+    };
+    // Earlier versions scale in float, so -45 lands on an exact index.
+    assert_eq!(first_z(ServerVersion::V1_21_8, -45.0), 0.5692964657516201);
+    assert_eq!(first_z(ServerVersion::V1_21_8, 31.7), 0.5833834825797753);
+    assert_eq!(first_z(ServerVersion::V26_3, -45.0), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V1_21_11, -45.0), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V26_4, -45.0), 0.5692964657516201);
+    assert_eq!(first_z(ServerVersion::Current, -45.0), 0.5692964657516201);
 }

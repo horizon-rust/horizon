@@ -126,6 +126,68 @@ fn seat_of(m: &horizon_client::mobs::Mob, attachment: [f64; 3]) -> Vec3 {
 }
 
 impl Game<'_> {
+    /// The extra equipment check for a pig, strider or llama (`Rider.steer`).
+    pub(super) fn mount_steering(
+        &self,
+        m: &Mob,
+        main: Option<&str>,
+        offhand: Option<&str>,
+    ) -> bool {
+        if horizon_client::mobs::llama::is_llama(m.species()) {
+            return self.llama_saddle_fits(m);
+        }
+        steering_item(m.species(), main, offhand)
+    }
+
+    /// `Mob.isSaddled`: a llama inherits horse steering, but the normal
+    /// saddle excludes llamas. A server can change its tag or supply its own
+    /// `equippable` component (#27976).
+    fn llama_saddle_fits(&self, m: &Mob) -> bool {
+        let Some(stack) = m.extra.slot_stack(horizon_items::equipment::SADDLE) else {
+            return false;
+        };
+        // The integrated client keeps its prepared item table, but receives
+        // the same entity tags as any guest, including on /reload.
+        let in_tag = |tag: &str| {
+            let registry = "minecraft:entity_type";
+            if let Some(r) = &self.remote
+                && let Some(tags) = r.registries.tags.get(registry)
+            {
+                return r
+                    .builtin
+                    .get(registry)
+                    .and_then(|ids| ids.id(&m.kind.id))
+                    .is_some_and(|id| tags.get(tag).is_some_and(|members| members.contains(&id)));
+            }
+            self.entity_type_is(tag, &m.kind.id)
+        };
+        if let Some(remote) = &self.remote
+            && let Some(fits) = horizon_client::item_sync::wire_equippable_matches(
+                stack,
+                Some("saddle"),
+                &m.kind.id,
+                Some(&remote.builtin),
+                in_tag,
+            )
+        {
+            return fits;
+        }
+        let Some(eq) = horizon_client::mobs::equip::equippable(self.items(), stack) else {
+            return false;
+        };
+        if eq.slot != "saddle" {
+            return false;
+        }
+        if &*stack.item == "minecraft:saddle"
+            && !stack
+                .data()
+                .is_some_and(|d| d.sets_component("minecraft:equippable"))
+        {
+            return in_tag("minecraft:can_equip_saddle");
+        }
+        eq.allows(&m.kind.id, self.entity_type_tags())
+    }
+
     pub(super) fn mount_index(&self) -> Option<usize> {
         let id = self.riding?;
         self.mobs.iter().position(|m| m.id == id)
@@ -228,22 +290,31 @@ impl Game<'_> {
         };
         let Some(stack) = stack else { return };
         self.damage_held_tool();
-        if slot == horizon_items::equipment::SADDLE {
-            self.mobs[index].set_saddle(None);
-        } else {
-            self.mobs[index].extra.set_body_stack(None);
+        let index = self.clicked_mob_index(id);
+        if let Some(index) = index {
+            if slot == horizon_items::equipment::SADDLE {
+                self.mobs[index].set_saddle(None);
+            } else {
+                self.mobs[index].extra.set_body_stack(None);
+            }
         }
         let context = self.who_context(Some(Who::Player), None);
         self.post_game_event("minecraft:shear", [at.x, at.y, at.z], context);
-        self.mob_equip_event(id, [at.x, at.y, at.z], false);
-        // Entity.spawnAtLocation(level, stack, offset): with the default pickup delay.
-        self.spawn_item_own(
-            stack.clone(),
-            [at.x + offset[0], at.y + offset[1], at.z + offset[2]],
-            10,
-        );
-        let target = self.mob_entity(&self.mobs[index]);
-        self.trigger_item_entity("minecraft:player_sheared_equipment", &stack, &target);
+        // A reward function of `item_durability_changed` that takes the mob to another level
+        // empties the stack (`Mob.removeAfterChangingDimensions`), so nothing drops here.
+        if index.is_some() {
+            self.mob_equip_event(id, [at.x, at.y, at.z], false);
+            // Entity.spawnAtLocation(level, stack, offset): with the default pickup delay.
+            self.spawn_item_own(
+                stack.clone(),
+                [at.x + offset[0], at.y + offset[1], at.z + offset[2]],
+                10,
+            );
+            // A mod that hears these events may have taken the mob away too.
+            if let Some(target) = self.clicked_mob_entity(id) {
+                self.trigger_item_entity("minecraft:player_sheared_equipment", &stack, &target);
+            }
+        }
         // Entity.playSound: on the mob's own source, nothing from a silent mob.
         if !silent {
             self.audio
@@ -257,7 +328,6 @@ impl Game<'_> {
         if m.is_baby() || !m.alive() {
             return false;
         }
-        let at = m.center();
         if item == "minecraft:saddle" && !m.extra.saddled() {
             m.set_saddle(held.map(|s| ItemStack { count: 1, ..s }));
             horizon_client::mobs::finalize::guarantee_equipped_drop(
@@ -269,14 +339,22 @@ impl Game<'_> {
             } else {
                 "minecraft:entity.pig.saddle"
             };
-            self.audio.play(sound, Some(at), 1.0, 1.0);
+            let id = m.id;
+            let feet = [m.position.x, m.position.y, m.position.z];
+            // LivingEntity.onEquipItem: nothing before the first tick, and a silent mob draws no seed.
+            let equips = !m.first_tick;
+            if equips && !m.silent {
+                let (seed, source) = (m.random.next_long(), m.sound_source().index());
+                self.audio
+                    .play_seeded(sound, Some(feet), 1.0, 1.0, seed, Some(source));
+            }
             self.consume_held_for_transfer();
-            let id = self.mobs[index].id;
-            let pos = self.mobs[index].position;
-            self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
+            if equips {
+                self.mob_equip_event(id, feet, true);
+            }
             self.world
                 .modified
-                .insert((at[0].floor() as i32 >> 4, at[2].floor() as i32 >> 4));
+                .insert((feet[0].floor() as i32 >> 4, feet[2].floor() as i32 >> 4));
             return true;
         }
         // Pig.mobInteract: held food goes to Animal.mobInteract, not a ride.
@@ -399,8 +477,18 @@ impl Game<'_> {
         let (sneaking, dandelion) = self.mount_hand();
         equine::offers_food(m, item, sneaking, dandelion)
     }
-    /// `AbstractHorse.mobInteract`. Returns whether the click was used.
+    /// The mount's `mobInteract`. Returns whether the click was used, which counts for
+    /// advancements then.
     pub(super) fn interact_mount(&mut self, index: usize, item: &str) -> bool {
+        let (id, used) = (self.mobs[index].id, self.held().cloned());
+        let taken = self.click_mount(index, item);
+        if taken {
+            self.mob_took_click(id, used.as_ref());
+        }
+        taken
+    }
+    /// `AbstractHorse.mobInteract`. Returns whether the click was used.
+    fn click_mount(&mut self, index: usize, item: &str) -> bool {
         let m = &self.mobs[index];
         let species = m.species();
         let id = m.id;
@@ -566,6 +654,38 @@ impl Game<'_> {
         self.start_riding(id);
         true
     }
+    /// `AgeableMob.ageUp(seconds)` for a baby mount that ate: one that grows up takes its
+    /// `forcedAge` afterwards. Returns where the mount is in the list now, as `set_fed_age`.
+    pub(in crate::game) fn age_up_fed_mount(
+        &mut self,
+        index: usize,
+        seconds: i32,
+    ) -> Option<usize> {
+        let age = (self.mobs[index].extra.age + seconds * 20).min(0);
+        let index = self.set_fed_age(index, age)?;
+        if self.mobs[index].extra.age != 0 {
+            return Some(index);
+        }
+        let forced_age = self.mobs[index].extra.forced_age;
+        self.set_fed_age(index, forced_age)
+    }
+    /// `AgeableMob.setAge` in a level: a mount that stops or starts being a baby gets the
+    /// `refreshDimensions` of its new size, which moves a grown one clear of the blocks around
+    /// it. A mod told of that move may reorder the list, so the mount's index comes back; one
+    /// the mod killed or removed is still there and, as in vanilla, still finishes eating.
+    fn set_fed_age(&mut self, index: usize, age: i32) -> Option<usize> {
+        let m = &mut self.mobs[index];
+        let id = m.id;
+        let was_baby = m.is_baby();
+        let (old_w, old_h, _) = m.dims();
+        horizon_client::mobs::finalize::set_age(m, age, None);
+        if m.is_baby() == was_baby {
+            return Some(index);
+        }
+        self.mob_size_changed(index, old_w, old_h);
+        self.leave_outgrown_boat(id);
+        self.mobs.iter().position(|m| m.id == id)
+    }
     /// `AbstractHorse.handleEating`.
     fn feed_mount(&mut self, index: usize, item: &str) -> bool {
         let Some((heal, age_up, temper, love)) = eating(self.mobs[index].species(), item) else {
@@ -573,7 +693,7 @@ impl Game<'_> {
         };
         let m = &self.mobs[index];
         let eligible = love && m.extra.tame && m.extra.age == 0 && m.extra.in_love <= 0;
-        let Some((index, loved)) = self.animal_love_decision(index, eligible) else {
+        let Some((mut index, loved)) = self.animal_love_decision(index, eligible) else {
             return true;
         };
         let cause = self.acting_player_uuid();
@@ -611,9 +731,14 @@ impl Game<'_> {
                 horizon_client::particles::Burst::HORSE_EATING,
                 |_, _| {},
             );
-            m.extra.age = (m.extra.age + age_up * 20).min(0);
+            let Some(grown) = self.age_up_fed_mount(index, age_up) else {
+                self.consume_held();
+                return true;
+            };
+            index = grown;
             used = true;
         }
+        let m = &mut self.mobs[index];
         if temper > 0 && (used || !m.extra.tame) && equine::temper(m) < 100 {
             equine::modify_temper(m, i32::from(temper));
             used = true;
@@ -659,9 +784,14 @@ impl Game<'_> {
     /// `LocalPlayer.aiStep`'s riding jump: the bar charges while jump is
     /// held; on release, the jump's strength (0 when there is none).
     pub(super) fn charge_mount_jump(&mut self, i: usize, keys: Keys) -> f32 {
-        let saddled = self.mobs[i].extra.saddled() && Self::jumps(self.mobs[i].species());
+        let m = &self.mobs[i];
+        let can_jump = self.can_jump_on(m);
+        self.charge_riding_jump(can_jump, keys)
+    }
+
+    fn charge_riding_jump(&mut self, can_jump: bool, keys: Keys) -> f32 {
         let mut jump = 0.0;
-        if saddled {
+        if can_jump {
             let st = &mut self.mount;
             if st.jump_ticks < 0 {
                 st.jump_ticks += 1;
@@ -687,6 +817,8 @@ impl Game<'_> {
                 };
             }
             st.was_jumping = keys.jump;
+        } else {
+            self.mount = MountState::default();
         }
         jump
     }
@@ -727,12 +859,13 @@ impl Game<'_> {
         let strafe = f32::from(u8::from(keys.left)) - f32::from(u8::from(keys.right));
         let forward = f32::from(u8::from(keys.forward)) - f32::from(u8::from(keys.backward));
         // LocalPlayer.aiStep: the riding jump charges while space is held.
-        let steer = steering_item(
-            self.mobs[i].species(),
-            self.held().map(|s| s.item.as_ref()),
-            self.offhand.as_ref().map(|s| s.item.as_ref()),
-        );
-        let jump = self.charge_mount_jump(i, keys);
+        let m = &self.mobs[i];
+        if !self.first_mount_passenger(m.id) {
+            return true;
+        }
+        let steer = self.steers_mount(m);
+        let controls = super::remote_vehicles::client_moves(m, true, steer);
+        let jump = self.charge_riding_jump(controls && Self::mount_can_jump(m), keys);
         let m = &mut self.mobs[i];
         if jump > 0.0 {
             // AbstractHorse.onPlayerJump: slide on the keys and rear (horses,
@@ -759,6 +892,7 @@ impl Game<'_> {
             // A server's player (a LAN guest, single player's window) drives
             // a horse from its own client (`handleMoveVehicle`).
             client: self.lan_acting.is_some(),
+            entity: self.player.as_ref().map_or(0, |p| p.entity_id as u32),
         });
         true
     }
@@ -778,6 +912,23 @@ impl Game<'_> {
             .collect();
         for rider in swimmers {
             self.dismount_mob(rider);
+        }
+    }
+    /// `AgeableMob.ageBoundaryReached` for the mob `id`, which was a baby until now: grown up, it
+    /// gets out of a boat it no longer fits (`AbstractBoat.hasEnoughSpaceFor`). `Goat` and
+    /// `Hoglin` override it without the super call, and a zoglin is no `AgeableMob`, so they stay.
+    pub(in crate::game) fn leave_outgrown_boat(&mut self, id: u32) {
+        let outgrown = self.mob_object(id).is_some_and(|m| {
+            !m.is_baby()
+                && horizon_client::mobs::finalize::ageable(m.species())
+                && !matches!(m.species(), Species::Goat | Species::Hoglin)
+                && m.extra
+                    .mount
+                    .and_then(|v| self.boat_object(v))
+                    .is_some_and(|boat| m.width() >= boat.width())
+        });
+        if outgrown {
+            self.dismount_mob(id);
         }
     }
     /// `positionRider`: the player sits on the mount after it moves.
@@ -810,7 +961,7 @@ impl Game<'_> {
             let seat = self.remote.as_ref().map_or(0, |r| r.passenger_index);
             at = seat_of(
                 m,
-                horizon_client::mobs::riders::happy_ghast_attachment(seat),
+                horizon_client::mobs::riders::passenger_attachment_at(m, seat),
             );
         }
         // AbstractHorse.getPassengerAttachmentPoint: the rider slides back and
@@ -899,12 +1050,7 @@ impl Game<'_> {
             poses: rider_poses(p),
             main_arm_left: self.settings.main_hand_left,
         };
-        boat_dismount_location(
-            boat.position,
-            boat.bounds(),
-            &rider,
-            &GameDismountWorld(self),
-        )
+        boat_dismount_location(boat, &rider, &GameDismountWorld(self))
     }
     /// `AbstractBoat.getDismountLocationForPassenger` for a mob rider: standing only
     /// (`LivingEntity.getDismountPoses`), in its own box.
@@ -919,12 +1065,7 @@ impl Game<'_> {
         m: &Mob,
     ) -> (Vec3, Option<Pose>) {
         let rider = mob_rider(m);
-        boat_dismount_location(
-            boat.position,
-            boat.bounds(),
-            &rider,
-            &GameDismountWorld(self),
-        )
+        boat_dismount_location(boat, &rider, &GameDismountWorld(self))
     }
 
     /// `getDismountLocationForPassenger` for a mob rider off a mob vehicle:
@@ -980,7 +1121,7 @@ impl Game<'_> {
         };
         let world = GameDismountWorld(self);
         if let Some(boat) = self.boat_object(vehicle) {
-            return Some(boat_dismount_location(boat.position, boat.bounds(), &rider, &world).0);
+            return Some(boat_dismount_location(boat, &rider, &world).0);
         }
         if let Some(mount) = self.mob_object(vehicle) {
             if mount.species() == Species::HappyGhast {
@@ -1044,9 +1185,10 @@ impl Game<'_> {
         if let Some(index) = index {
             let (tamer, tamer_entity_id) = (self.native_acting_id(), self.own_entity_id());
             if self.animal_tame_cancelled(index, tamer, tamer_entity_id) {
-                let m = &mut self.mobs[index];
                 let mut events = Vec::new();
-                horizon_client::mobs::equine::refuse_rider(m, &mut events);
+                if let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) {
+                    horizon_client::mobs::equine::refuse_rider(m, &mut events);
+                }
                 if let Err(e) = self.handle_mob_events(events) {
                     log::warn!("failed horse taming: {e}");
                 }
@@ -1170,6 +1312,7 @@ impl Game<'_> {
                 Who::Player => self.stop_riding(),
                 Who::Mob(id) => self.dismount_mob(id),
             },
+            MobEvent::GrewUpAboard { mob } => self.leave_outgrown_boat(mob),
             _ => {}
         }
     }
@@ -1283,17 +1426,36 @@ impl Game<'_> {
     /// moves (`Camel.canJump` adds `!refuseToMove`), when the player controls
     /// it (`getControlledVehicle`).
     pub(super) fn jumpable_mount_id(&self) -> Option<u32> {
-        if !self.remote.as_ref().is_none_or(|r| r.first_passenger) {
-            return None;
-        }
-        let i = self.mount_index()?;
-        let m = &self.mobs[i];
-        (m.extra.saddled()
-            && Self::jumps(m.species())
-            && !(crate::mobs::camel::is_camel(m.species())
-                && crate::mobs::camel::refuse_to_move(m)))
-        .then_some(m.id)
+        Some(self.mobs[self.jumpable_mount_index()?].id)
     }
+
+    pub(super) fn jumpable_mount_index(&self) -> Option<usize> {
+        self.mount_index()
+            .filter(|&i| self.can_jump_on(&self.mobs[i]))
+    }
+
+    fn first_mount_passenger(&self, id: u32) -> bool {
+        if let Some(r) = &self.remote {
+            return r.first_passenger;
+        }
+        self.lan_acting_entity
+            .is_none_or(|player| self.first_player_on(id, player))
+    }
+
+    fn can_jump_on(&self, m: &Mob) -> bool {
+        Self::mount_can_jump(m)
+            && super::remote_vehicles::client_moves(
+                m,
+                self.first_mount_passenger(m.id),
+                self.steers_mount(m),
+            )
+    }
+
+    fn mount_can_jump(m: &Mob) -> bool {
+        Self::jumps(m.species())
+            && !(crate::mobs::camel::is_camel(m.species()) && crate::mobs::camel::refuse_to_move(m))
+    }
+
     /// `Player.jumpableVehicle`: whether the player controls a jumpable mount now.
     pub(super) fn jumpable_mount(&self) -> bool {
         self.jumpable_mount_id().is_some()
@@ -1609,16 +1771,15 @@ fn animal_dismount_location(
 /// of the rider's dismount poses that fits there; on top of the boat when the
 /// block below that spot is water or nothing fits.
 fn boat_dismount_location(
-    position: Vec3,
-    bounds: Aabb,
+    boat: &super::boats::Boat,
     rider: &Rider,
     world: &impl DismountWorld,
 ) -> (Vec3, Option<Pose>) {
     // this.getBbWidth() * Mth.SQRT_OF_TWO, a float product widened to double.
-    let vehicle = f64::from(super::boats::WIDTH as f32 * std::f32::consts::SQRT_2);
+    let vehicle = f64::from(boat.width() * std::f32::consts::SQRT_2);
     let direction = escape_vector(vehicle, f64::from(rider.width), rider.yaw);
-    let (x, z) = (position.x + direction.x, position.z + direction.z);
-    let top = bounds.max_position().y;
+    let (x, z) = (boat.position.x + direction.x, boat.position.z + direction.z);
+    let top = boat.bounds().max_position().y;
     // BlockPos.containing(targetX, getBoundingBox().maxY, targetZ) and below().
     let target = [x.floor() as i32, top.floor() as i32, z.floor() as i32];
     let below = [target[0], target[1] - 1, target[2]];
@@ -1640,7 +1801,7 @@ fn boat_dismount_location(
         }
     }
     // Entity.getDismountLocationForPassenger: on top of the boat's box.
-    (Vec3::new(position.x, top, position.z), None)
+    (Vec3::new(boat.position.x, top, boat.position.z), None)
 }
 /// `Entity.getCollisionHorizontalEscapeVector`: out of the vehicle's box
 /// along `yaw`, to the edge of the square it spans.
@@ -1713,11 +1874,11 @@ fn strider_dismount_location(
 }
 
 /// `ServerGamePacketListenerImpl.handlePlayerCommand` START_RIDING_JUMP on the
-/// vehicle `m` (`PlayerRideableJumping`): `canJump()`, a scale above zero and
+/// vehicle `m` after the caller found the player controls it: a scale above zero and
 /// then the vehicle's own `handleStartJump`. Returns the sound the server has
 /// to play, with its volume — `AbstractHorse.playJumpSound` at 0.4, `Camel`'s
-/// dash at 1.0 — or None when the mount takes no such jump or plays its own
-/// dash sound (the nautilus does).
+/// dash at its sound volume, 0.8 — or None when the mount takes no such jump
+/// or plays its own dash sound (the nautilus does).
 ///
 /// Nothing here moves the mount on its own: what a horse, camel or nautilus
 /// does with the jump is its `handleStartJump`, and the travel that follows
@@ -1737,7 +1898,8 @@ pub(super) fn start_riding_jump(
         }
         // Camel.handleStartJump: the dash sound, the entity action and DASH.
         crate::mobs::camel::set_dashing(m, true);
-        Some((crate::mobs::camel::voice(m, 3), 1.0))
+        let volume = horizon_client::mobs::ai::sound_volume(m);
+        Some((crate::mobs::camel::voice(m, 3), volume))
     } else if crate::mobs::nautilus::is_nautilus(m.species()) {
         // AbstractNautilus.handleStartJump: DASH, and the dash sound it makes
         // itself when the dash runs. The momentum is `onPlayerJump`'s pending
@@ -1957,7 +2119,7 @@ mod tests {
         )));
         assert_eq!(
             start_riding_jump(&mut camel, 100),
-            Some(("entity.camel.dash", 1.0))
+            Some(("entity.camel.dash", 0.8))
         );
         assert!(camel.extra.flag2, "Camel.setDashing(true)");
         assert_eq!(

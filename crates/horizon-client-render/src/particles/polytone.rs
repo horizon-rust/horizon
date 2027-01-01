@@ -36,7 +36,7 @@ pub struct Registry {
     /// The frame's global, player and camera context (what the game last set).
     pub frame: Arc<RwLock<Frame>>,
     configs: horizon_polytone::pack::Configs,
-    blocks: &'static BlockRegistry,
+    blocks: BlockRegistry,
     /// Each custom particle type's colormap (`colormap`), by type id.
     tints: HashMap<String, Arc<Tint>>,
     /// The tags modifiers' `targets` and emitters' `biomes` name.
@@ -62,6 +62,8 @@ enum TintSource {
     Biome(fn(&crate::biome::BiomeInfo) -> u32),
     /// A pack's colormap (`polytone/colormaps`), its axes run against the particle.
     Pack(crate::environment::Colormap),
+    /// A constant packed RGB integer (`"colormap": 6396257`).
+    Constant(u32),
 }
 
 /// When a particle's colormap is sampled again (`cache`).
@@ -79,15 +81,15 @@ struct Tint {
 }
 
 impl Tint {
-    /// `colormap`: an id, or `{"colormap": id, "cache": ...}`. Inline colormaps aren't read.
+    /// `colormap`: an id, a packed RGB integer, or `{"colormap": id | rgb, "cache": ...}`.
     fn read(
         pack_root: &horizon_assets::resource_source::ResourceSource,
         json: &Json,
     ) -> Option<Self> {
-        let (id, cache) = match json {
-            Json::String(id) => (id.as_str(), TintCache::EveryTick),
+        let (target, cache) = match json {
+            Json::String(_) | Json::Number(_) => (json, TintCache::EveryTick),
             Json::Object(o) => (
-                o.get("colormap")?.as_str()?,
+                o.get("colormap")?,
                 match o.get("cache").and_then(Json::as_str) {
                     Some("per_position") => TintCache::PerPosition,
                     Some("on_spawn") => TintCache::OnSpawn,
@@ -96,6 +98,17 @@ impl Tint {
             ),
             _ => return None,
         };
+        if let Json::Number(n) = target {
+            let raw = n.as_i64()?;
+            if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&raw) {
+                return None;
+            }
+            return Some(Self {
+                source: TintSource::Constant((raw as u32) & 0x00ff_ffff),
+                cache: TintCache::OnSpawn,
+            });
+        }
+        let id = target.as_str()?;
         let id = if id.contains(':') {
             id.to_owned()
         } else {
@@ -120,6 +133,7 @@ impl Tint {
                 colour(&info)
             }
             TintSource::Pack(colormap) => colormap.sample(ctx)?,
+            TintSource::Constant(rgb) => *rgb,
         };
         Some([16, 8, 0].map(|shift| ((rgb >> shift) & 0xff) as f32 / 255.0))
     }
@@ -156,7 +170,7 @@ impl Registry {
     pub fn read(
         pack_root: &horizon_assets::resource_source::ResourceSource,
         configs: horizon_polytone::pack::Configs,
-        blocks: &'static BlockRegistry,
+        blocks: &BlockRegistry,
     ) -> Self {
         let mut types = HashMap::new();
         let mut modifiers = Vec::new();
@@ -291,7 +305,7 @@ impl Registry {
             biomes: RwLock::default(),
             frame: Arc::new(RwLock::new(Frame::default())),
             configs,
-            blocks,
+            blocks: blocks.clone(),
             tints,
             models,
             tags,
@@ -404,6 +418,8 @@ impl std::fmt::Debug for Registry {
 /// What an emitter seeds on the custom particle it spawns: its own `red`... `custom` and customs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seed {
+    /// An entity emitter may extend the spawn range without overriding the particle setting.
+    pub max_distance: Option<f64>,
     pub fields: BTreeMap<String, f64>,
     pub customs: BTreeMap<String, f64>,
 }
@@ -967,8 +983,11 @@ fn emit(emitters: &[Emitter], ctx: &mut Ctx, out: &mut Vec<(ParticleOptions, [f6
             ];
             let id = emitter.particle.id();
             let mut options = options_for(&id, ctx.registry);
+            let mut seed = Seed::default();
+            if matches!(ctx.subject, Subject::Entity(_)) {
+                seed.max_distance = emitter.max_distance.filter(|&distance| distance > 32.0);
+            }
             if ctx.registry.types.contains_key(&id) {
-                let mut seed = Seed::default();
                 for (key, short) in [
                     ("red", "r"),
                     ("green", "g"),
@@ -988,8 +1007,8 @@ fn emit(emitters: &[Emitter], ctx: &mut Ctx, out: &mut Vec<(ParticleOptions, [f6
                         seed.customs.insert(name.to_lowercase(), v);
                     }
                 }
-                options.polytone_seed = (seed != Seed::default()).then(|| Arc::new(seed));
             }
+            options.polytone_seed = (seed != Seed::default()).then(|| Arc::new(seed));
             out.push((options, at, velocity));
         }
     }
@@ -1071,7 +1090,7 @@ fn set_field(p: &mut Particle, custom: &mut f64, key: &str, v: f64) {
 }
 
 const TICKED: [&str; 13] = [
-    "dx", "dy", "dz", "x", "y", "z", "red", "green", "blue", "alpha", "size", "roll", "custom",
+    "x", "y", "z", "red", "green", "blue", "alpha", "size", "roll", "dx", "dy", "dz", "custom",
 ];
 const INITIALIZED: [&str; 13] = [
     "lifetime",
@@ -1088,6 +1107,27 @@ const INITIALIZED: [&str; 13] = [
     "dy",
     "dz",
 ];
+
+/// Evaluates object-form `rotation_mode` Euler expressions (`x_rot`, `y_rot`, `z_rot`, in
+/// radians); returns `None` for named rotation modes.
+fn eval_euler_rot(
+    mode: &horizon_polytone::particles::RotationMode,
+    ctx: &mut Ctx<'_, '_>,
+) -> Option<[f32; 3]> {
+    let horizon_polytone::particles::RotationMode::Euler { x, y, z } = mode else {
+        return None;
+    };
+    let axis = |prog: Option<&horizon_polytone::expr::Program>, ctx: &mut Ctx<'_, '_>| {
+        prog.and_then(|p| eval(p, ctx))
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    };
+    let rx = axis(x.as_ref(), ctx);
+    let ry = axis(y.as_ref(), ctx);
+    let rz = axis(z.as_ref(), ctx);
+    Some([rx, ry, rz])
+}
 
 /// Whether no block's collision shape overlaps `bb` (where the query fails, nothing does).
 pub(super) fn unobstructed(level: &ParticleLevel<'_>, bb: horizon_core::geometry::Aabb) -> bool {
@@ -1168,6 +1208,11 @@ impl super::ParticleController for Controller {
                         ctx.customs.insert(name.to_lowercase(), v);
                     }
                 }
+                if let Some(rot) = eval_euler_rot(&def.rotation_mode, &mut ctx)
+                    && let Subject::Particle(p) = &mut ctx.subject
+                {
+                    p.euler_rot = rot;
+                }
                 emit(&def.emitters, &mut ctx, &mut update.spawned);
                 if !def.sound_emitters.is_empty() {
                     let mut sounds = Vec::new();
@@ -1198,6 +1243,13 @@ impl super::ParticleController for Controller {
                 || (def.kill_when_still && p.stopped_by_collision)
             {
                 p.remove();
+            } else if !def.sticky && !def.kill_when_still && (p.stopped_by_collision || p.on_ground)
+            {
+                // Non-sticky particles keep moving on subsequent ticks (e.g. rolling tumbleweeds
+                // or flying butterflies brushing a ceiling) instead of latching vanilla's
+                // `stopped_by_collision` lock permanently.
+                p.stopped_by_collision = false;
+                p.velocity[1] = 0.0;
             }
         } else {
             for i in 0..3 {
@@ -1318,7 +1370,8 @@ pub(super) fn make(
         particle.sprite = Sprite::Named(model.quads[0].sprite.clone());
         particle.model = Some(model);
     }
-    particle.orientation = super::polytone_gpu::Orientation::parse(&def.rotation_mode);
+    particle.orientation = super::polytone_gpu::Orientation::from_mode(&def.rotation_mode);
+    particle.render_offset = def.offset;
     particle.additive = def.render_type == RenderType::AdditiveTranslucent;
     // `light_level`: the block light the particle gives itself (wiki "Custom Particle Types"),
     // a floor under the light where it is, as GPU particles have.
@@ -1359,6 +1412,27 @@ pub(super) fn make(
             set_field(&mut particle, &mut custom, key, *v);
         }
         customs.extend(seed.customs.iter().map(|(k, v)| (k.clone(), *v)));
+    }
+    if matches!(
+        def.rotation_mode,
+        horizon_polytone::particles::RotationMode::Euler { .. }
+    ) && let Ok(frame) = registry.frame.read()
+    {
+        let mut ctx = Ctx {
+            subject: Subject::Particle(&mut particle),
+            random: &mut random,
+            custom: &mut custom,
+            customs: &mut customs,
+            frame: &frame,
+            registry,
+            level: None,
+            blocks: Vec::new(),
+        };
+        if let Some(rot) = eval_euler_rot(&def.rotation_mode, &mut ctx) {
+            drop(ctx);
+            particle.euler_rot = rot;
+            particle.o_euler_rot = rot;
+        }
     }
     particle.random = random;
     particle.polytone_type =

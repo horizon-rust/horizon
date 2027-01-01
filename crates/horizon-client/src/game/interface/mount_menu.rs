@@ -138,6 +138,11 @@ impl Game<'_> {
     pub(super) fn mount_active(&self) -> bool {
         self.screen == Screen::Inventory && self.mount_menu.open.is_some()
     }
+    /// Whether the open mount menu's body slot is a llama's, for its carpet.
+    pub(super) fn mount_wears_carpet(&self) -> bool {
+        let open = self.mount_menu.open.as_ref();
+        open.is_some_and(|open| llama::is_llama(open.species))
+    }
     /// Whether mob `id` is a mount with a horse inventory (`HasCustomInventoryScreen`).
     pub(in crate::game) fn mob_has_mount_menu(&self, id: u32) -> bool {
         self.mount_mob_index(id)
@@ -522,8 +527,9 @@ impl Game<'_> {
         if !m.silent
             && let Some(sound) = sound
         {
+            let (seed, source) = (m.random.next_long(), m.sound_source().index());
             self.audio
-                .play_seeded(&sound, Some(feet), 1.0, 1.0, m.random.next_long(), None);
+                .play_seeded(&sound, Some(feet), 1.0, 1.0, seed, Some(source));
         }
         self.consume_held_for_transfer();
         self.mob_equip_event(id, feet, true);
@@ -548,13 +554,7 @@ impl Game<'_> {
         if !self.mount_active() || self.remote.is_some() {
             return false;
         }
-        let Some(r) = self.renderer.as_ref() else {
-            return true;
-        };
-        let batch = HudBatch::new(
-            [r.config.width, r.config.height],
-            self.settings.gui_scale_inputs(),
-        );
+        let batch = HudBatch::new(self.slot_viewport(), self.settings.gui_scale_inputs());
         let Some(slot) = self.slot_at(&batch, self.cursor.input().0, self.cursor.input().1) else {
             return true;
         };

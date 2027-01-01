@@ -341,6 +341,7 @@ impl Game<'_> {
             });
             return Ok(());
         }
+        self.pending_autosave_notification = false;
         if self.integrated.is_some() {
             // Minecraft.disconnect: the client logs out before its server halts.
             self.client_logging_out();
@@ -418,6 +419,7 @@ impl Game<'_> {
         if self.pending_save.is_some() {
             return Err("a world save is already in progress".into());
         }
+        self.pending_autosave_notification = false;
         if all {
             self.world
                 .modified
@@ -518,7 +520,7 @@ impl Game<'_> {
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later_with_poi_claims(
                             &chunks,
-                            self.pack.assets.registry,
+                            &self.pack.assets.registry,
                             world_biomes!(self),
                             None,
                             Some(poi_claims.clone()),
@@ -572,7 +574,7 @@ impl Game<'_> {
                             let save = self.regions.tasks.arrivals.begin_save();
                             self.arrivals_saved_here(save, 0);
                         }
-                        self.save_game_metadata(false)?;
+                        self.save_game_metadata(false, true)?;
                         tickets?;
                         save.stage = Stage::Writes {
                             retry_attachments: attachments.is_err(),
@@ -595,6 +597,7 @@ impl Game<'_> {
                         return Ok(false);
                     }
                     self.check_portal_arrivals_saved()?;
+                    self.save_random_sequences();
                     if *retry_attachments {
                         self.save_level_attachments()?;
                     }
@@ -958,7 +961,7 @@ impl Game<'_> {
         let fence = self.regions.abandoned.as_deref();
         self.save.save_later_with_poi_claims(
             &chunks,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             world_biomes!(self),
             fence,
             Some(poi_claims),
@@ -992,7 +995,10 @@ impl Game<'_> {
             if !self.region_write_allowed() {
                 return Err(super::region_saves::RegionAbandoned.into());
             }
-            let result = if durable {
+            let result = if durable && (region || self.has_active_resident_regions()) {
+                // A neighbour may have replaced a record of these meanwhile: that is waited for too.
+                (self.save.flush_queued()).and_then(|()| self.save.flush_columns(&keys))
+            } else if durable {
                 self.save.flush()
             } else {
                 self.save.flush_columns(&keys)

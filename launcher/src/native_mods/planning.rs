@@ -180,16 +180,28 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
     let revision = build_revision(to, None)?;
     let sdk_base = sdk_cache::reader();
     let sdk = sdk_cache::index(&sdk_base, &revision).map_err(|r| r.to_string())?;
-    let mut verdicts =
-        judge_all(&projects, &sdk, &sdk_base, true, &|| Ok(())).map_err(|r| r.to_string())?;
+    let history = sdk_cache::History::default();
+    let mut verdicts = super::world_guard::judge_all_with_history(
+        &projects,
+        &sdk,
+        &sdk_base,
+        true,
+        &history,
+        &|| Ok(()),
+    )
+    .map_err(|r| r.to_string())?;
     let shown = sdk.shown();
     let patches = found.iter().any(|bundle| {
         let n = bundle.native();
         n.horizon != revision
             && (!n.mixin.is_empty() || !n.module.is_empty() || !n.bridge.is_empty())
     });
-    let (plan, mut notes) =
-        checked_plan(crate::held_update::Check::of(home, on, to), patches, &shown)?;
+    let checked = crate::browser::horizon::next_build::check(home, to, history);
+    let (mods, mut notes) = checked_plan(checked, patches, &shown)?;
+    // Registry failures can fall back to a direct build. An incomplete save scan cannot.
+    let plan = mods
+        .map(|mods| crate::held_update::Check::from_mods(home, on, to, mods))
+        .transpose()?;
     if let Some(plan) = &plan {
         align_trials(&mut verdicts, &plan.mods);
     }
@@ -254,7 +266,7 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
             ));
         }
     }
-    let all = crate::worlds::list(home);
+    let all = crate::worlds::for_update(home, &ids)?;
     let at_stake = crate::worlds::saved_with(&all, &ids);
     let retry = verdicts.iter().any(|(id, v)| v.retry() && !replaced(id));
     if let Some(check) = &plan {
@@ -285,10 +297,10 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
 // another error prevents planning at all, a direct build cannot enforce the
 // patch choices. Keep the existing fallback for updates without patches.
 fn checked_plan(
-    checked: Result<crate::held_update::Check, String>,
+    checked: Result<crate::held_update::Mods, String>,
     patches: bool,
     shown: &str,
-) -> Result<(Option<crate::held_update::Check>, Vec<String>), Failed> {
+) -> Result<(Option<crate::held_update::Mods>, Vec<String>), Failed> {
     match checked {
         Ok(plan) => Ok((Some(plan), Vec::new())),
         Err(why) if patches => Err(Failed::Other(crate::held_update::unknown(shown, &why))),

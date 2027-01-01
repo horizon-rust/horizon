@@ -32,6 +32,7 @@ fn scoped_host_reads_live_other_mob_before_stale_snapshot() {
         ];
         other.yaw = 37.0;
         other.head_pitch = -12.0;
+        other.extra.model_scale = 2.0;
         other.attrs.max_health = 73.0;
         other.last_hurt_mob = Some((actor.id, 23));
         actor.last_hurt_mob = Some((other.id, 29));
@@ -46,9 +47,15 @@ fn scoped_host_reads_live_other_mob_before_stale_snapshot() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         assert_eq!(entity.rotation(&context), Some([37.0, -12.0]));
         assert_eq!(LivingRef::new(entity).max_health(&context), Some(73.0));
+        let seat = EntityAttachment::Passenger;
+        for (mob, height) in [(entity, 4.025), (context.mob_handle().entity(), 2.0125)] {
+            let [_, y, _] = mob.attachment_point(&context, seat, 0).unwrap();
+            assert_eq!(y as f32, height);
+        }
         let own = context.mob_handle().entity();
         assert_eq!(
             LivingRef::new(own).last_hurt_mob(&context),
@@ -86,6 +93,7 @@ fn scoped_host_living_baby_goes_by_the_type_as_well_as_the_age() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         let own = context.mob_handle().living();
         let other = LivingRef::new(context.lookup_entity(9002).unwrap());
@@ -113,6 +121,7 @@ fn scoped_host_reads_follow_the_types_that_answer_for_themselves() {
                 w: &world,
                 host: game,
                 blows: None,
+                refused: Default::default(),
             };
             let own = context.mob_handle().living();
             let target = context.lookup_entity(9002).unwrap();
@@ -151,6 +160,7 @@ fn scoped_host_reads_follow_the_types_that_answer_for_themselves() {
                 w: &world,
                 host: game,
                 blows: None,
+                refused: Default::default(),
             };
             let other = LivingRef::new(context.lookup_entity(9003).unwrap());
             let own = context.mob_handle().entity();
@@ -188,6 +198,7 @@ fn scoped_host_known_uuid_reads_none_for_goal_mobs_without_minting() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         // A fresh mob has no UUID: neither mob has been given one.
         assert!(!game.persist.uuids.contains_key(&9001));
@@ -235,6 +246,7 @@ fn scoped_host_known_uuid_answers_saved_uuids_for_goal_mobs() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         // Inside a goal the ticking mob and a disjoint live mob answer the
         // UUID the game already knows them by (#21548).
@@ -281,6 +293,7 @@ fn scoped_host_known_uuid_answers_snapshot_mobs_and_none_without_one() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         assert_eq!(
             own.known_uuid(&context),
@@ -352,6 +365,7 @@ fn scoped_host_known_uuid_still_answers_for_players_in_a_goal() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         let selected = context.lookup_player(12).expect("selected guest is online");
         let other = context.lookup_player(13).expect("other guest is online");
@@ -412,6 +426,7 @@ fn scoped_host_resolves_other_real_players_from_the_game() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         let player = context.lookup_player(13).expect("other guest is online");
         assert_eq!(player.entity().id(), 13);
@@ -503,6 +518,7 @@ fn scoped_host_reads_collision_flags_and_fall_distance() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         let own = context.mob_handle().entity();
         assert_eq!(own.horizontal_collision(&context), Some(false));
@@ -537,6 +553,7 @@ fn scoped_host_crouch_and_anger_follow_the_types_that_answer_for_themselves() {
                 w: &world,
                 host: game,
                 blows: None,
+                refused: Default::default(),
             };
             let own = context.mob_handle();
             let crouching = own.entity().is_crouching(&context).unwrap();
@@ -575,6 +592,7 @@ fn goal_can_plan_for_its_own_mob_but_not_for_a_snapshot() {
             w: &world,
             host: game,
             blows: None,
+            refused: Default::default(),
         };
         let own = cx.mob_handle();
         let target = [7, 65, 3];
@@ -617,6 +635,7 @@ fn scoped_host_reads_creeper_swelling() {
                 w: &world,
                 host: game,
                 blows: None,
+                refused: Default::default(),
             };
             let own = context.mob_handle().entity();
             assert_eq!(own.creeper_swelling(&context, 1.0), Some(0.0));

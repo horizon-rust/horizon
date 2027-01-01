@@ -133,6 +133,9 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
     fn yaw(&mut self) -> Result<f32> {
         Ok(self.player.yaw)
     }
+    fn input_rotation(&mut self) -> Result<(f32, f32)> {
+        Ok(self.player.movement_trig.sin_cos(self.player.yaw))
+    }
     fn velocity(&self) -> Vec3 {
         self.player.velocity
     }
@@ -218,6 +221,21 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
     }
     fn effective_gravity(&mut self) -> Result<f64> {
         living_motion::effective_gravity(self)
+    }
+    fn redirected_gravity(&self, gravity: f64) -> Option<Vec3> {
+        // Player.travel restores vertical motion during creative flight. A
+        // sideways acceleration would escape that restore and steer the flyer.
+        let p = &*self.player;
+        if p.flying || p.spectator || p.is_passenger {
+            return None;
+        }
+        crate::entity_rules::gravity_override(
+            self.loop_context,
+            p.entity_id as u32,
+            || "minecraft:player",
+            p.position,
+            gravity,
+        )
     }
     fn y(&self) -> f64 {
         self.player.position.y

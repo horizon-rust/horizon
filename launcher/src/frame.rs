@@ -465,10 +465,51 @@ impl Launcher {
 
         // A rail button: an icon, its name beside it once the rail opens.
         let button = |id: SharedString, icon: &'static str, name: SharedString, active: bool| {
+            let a11y_id = id.clone();
+            let label = name.clone();
+            crate::a11y::control(
+                a11y_id,
+                keyboard(
+                    track_hover(
+                        div()
+                            .id(id.clone())
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(12.))
+                            .w_full()
+                            .h(px(42.))
+                            .px(px(17.5))
+                            .rounded(px(radius::ROW))
+                            .when(active, |d| d.bg(white(fill::ACTIVE)))
+                            .cursor_pointer()
+                            .child(ui::hover_edge(&id, radius::ROW, fill::ROW_HOVER))
+                            .child(ui::icon(icon, 19., white(ink::SOFT)).relative())
+                            .child(
+                                fade(ui::text(14., FontWeight::MEDIUM, ink::STRONG).relative())
+                                    .whitespace_nowrap()
+                                    .child(name.clone()),
+                            )
+                            // Narrow, the rail shows icons alone: the name on hover.
+                            .when(!open, |d| d.tooltip(ui::tip(name))),
+                        id,
+                    ),
+                    &t,
+                ),
+                gpui::Role::Button,
+                label,
+            )
+        };
+
+        // Add instance: a faint wash of the accent, not the sun gradient, so Play stays the one
+        // bright button on Home.
+        let add = crate::a11y::control(
+            "add-instance",
             keyboard(
                 track_hover(
                     div()
-                        .id(id.clone())
+                        .id("add-instance")
                         .relative()
                         .flex()
                         .flex_none()
@@ -478,56 +519,27 @@ impl Launcher {
                         .h(px(42.))
                         .px(px(17.5))
                         .rounded(px(radius::ROW))
-                        .when(active, |d| d.bg(white(fill::ACTIVE)))
+                        .bg(ui::color(self.look.accent).opacity(0.08))
+                        .hover(|s| s.bg(ui::color(self.look.accent).opacity(0.16)))
+                        .active(|s| s.bg(ui::color(self.look.accent).opacity(0.26)))
                         .cursor_pointer()
-                        .child(ui::hover_edge(&id, radius::ROW, fill::ROW_HOVER))
-                        .child(ui::icon(icon, 19., white(ink::SOFT)).relative())
+                        .child(ui::icon("plus-sign", 19., ui::color(soft)))
                         .child(
-                            fade(ui::text(14., FontWeight::MEDIUM, ink::STRONG).relative())
+                            fade(ui::text(14., FontWeight::SEMIBOLD, ink::FULL))
                                 .whitespace_nowrap()
-                                .child(name.clone()),
+                                .child(tr("Add instance")),
                         )
-                        // Narrow, the rail shows icons alone: the name on hover.
-                        .when(!open, |d| d.tooltip(ui::tip(name))),
-                    id,
+                        .when(!open, |d| d.tooltip(ui::tip(tr("Add instance"))))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_instance_dialog(None);
+                            cx.notify();
+                        })),
+                    "add-instance".into(),
                 ),
                 &t,
-            )
-        };
-
-        // Add instance: a faint wash of the accent, not the sun gradient, so Play stays the one
-        // bright button on Home.
-        let add = keyboard(
-            track_hover(
-                div()
-                    .id("add-instance")
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(12.))
-                    .w_full()
-                    .h(px(42.))
-                    .px(px(17.5))
-                    .rounded(px(radius::ROW))
-                    .bg(ui::color(self.look.accent).opacity(0.08))
-                    .hover(|s| s.bg(ui::color(self.look.accent).opacity(0.16)))
-                    .active(|s| s.bg(ui::color(self.look.accent).opacity(0.26)))
-                    .cursor_pointer()
-                    .child(ui::icon("plus-sign", 19., ui::color(soft)))
-                    .child(
-                        fade(ui::text(14., FontWeight::SEMIBOLD, ink::FULL))
-                            .whitespace_nowrap()
-                            .child(tr("Add instance")),
-                    )
-                    .when(!open, |d| d.tooltip(ui::tip(tr("Add instance"))))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.open_instance_dialog(None);
-                        cx.notify();
-                    })),
-                "add-instance".into(),
             ),
-            &t,
+            gpui::Role::Button,
+            tr("Add instance"),
         );
 
         let mut list = div()
@@ -629,6 +641,12 @@ impl Launcher {
             })
             .when(!open, |d| d.tooltip(ui::tip(tr("More instances below"))))
             .on_click(move |_, _, _| scroll.scroll_to_bottom());
+        let more = crate::a11y::control(
+            "rail-more",
+            more,
+            gpui::Role::Button,
+            tr("More instances below"),
+        );
         // The fade sits over the list's last rows; the pill gets its own line under them, so it
         // never covers a tile.
         let list = div()
@@ -683,13 +701,9 @@ impl Launcher {
             .pt(px(4.))
             .child(rule());
         // The launcher's own update: the card while open; a dot on Settings while narrow.
-        let updating = match self.self_update {
-            SelfUpdate::Downloading(..) | SelfUpdate::Ready(_) => true,
-            SelfUpdate::Stuck(_) => !self.self_update_hidden,
-            _ => false,
-        };
+        let notice = self.launcher_update().sidebar();
         if open {
-            foot = foot.children(self.rail_update_card(soft, cx));
+            foot = foot.children(notice.map(|notice| self.rail_update_card(notice, soft, cx)));
         }
 
         // Discord keeps its own blurple in every theme, as the icon at rest and the fill under the
@@ -698,46 +712,51 @@ impl Launcher {
             let url = self.links.discord.clone();
             let did = SharedString::from("discord");
             let hovered = crate::hover_is(&did);
-            foot = foot.child(keyboard(
-                track_hover(
-                    div()
-                        .id(did.clone())
-                        .relative()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(12.))
-                        .w_full()
-                        .h(px(42.))
-                        .mb(px(4.))
-                        .px(px(17.5))
-                        .rounded(px(radius::ROW))
-                        .when(hovered, |d| d.bg(ui::color(DISCORD_HOVER)))
-                        .cursor_pointer()
-                        .child(ui::icon(
-                            "discord",
-                            19.,
-                            if hovered {
-                                gpui::white()
-                            } else {
-                                ui::color(DISCORD)
-                            },
-                        ))
-                        .child(
-                            fade(ui::text(14., FontWeight::SEMIBOLD, 1.))
-                                .text_color(if hovered {
+            foot = foot.child(crate::a11y::control(
+                "discord",
+                keyboard(
+                    track_hover(
+                        div()
+                            .id(did.clone())
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(12.))
+                            .w_full()
+                            .h(px(42.))
+                            .mb(px(4.))
+                            .px(px(17.5))
+                            .rounded(px(radius::ROW))
+                            .when(hovered, |d| d.bg(ui::color(DISCORD_HOVER)))
+                            .cursor_pointer()
+                            .child(ui::icon(
+                                "discord",
+                                19.,
+                                if hovered {
                                     gpui::white()
                                 } else {
-                                    white(ink::STRONG)
-                                })
-                                .whitespace_nowrap()
-                                .child(tr("Join the Discord")),
-                        )
-                        .when(!open, |d| d.tooltip(ui::tip(tr("Join the Discord"))))
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                    did,
+                                    ui::color(DISCORD)
+                                },
+                            ))
+                            .child(
+                                fade(ui::text(14., FontWeight::SEMIBOLD, 1.))
+                                    .text_color(if hovered {
+                                        gpui::white()
+                                    } else {
+                                        white(ink::STRONG)
+                                    })
+                                    .whitespace_nowrap()
+                                    .child(tr("Join the Discord")),
+                            )
+                            .when(!open, |d| d.tooltip(ui::tip(tr("Join the Discord"))))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                        did,
+                    ),
+                    &t,
                 ),
-                &t,
+                gpui::Role::Button,
+                tr("Join the Discord"),
             ));
         }
         let links = [
@@ -789,7 +808,7 @@ impl Launcher {
                     .absolute()
                     .top(px(9.))
                     .left(px(27.))
-                    .when(!(updating && !open), |d| d.invisible())
+                    .when(open || notice.is_none(), |d| d.invisible())
                     .child(ui::dot(Tone::Accent(soft))),
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -854,7 +873,7 @@ impl Launcher {
 
     /// The launcher's own update, as a card at the open rail's foot (while one downloads, waits,
     /// or could not be applied).
-    fn rail_update_card(&mut self, soft: u32, cx: &mut Context<Self>) -> Option<Div> {
+    fn rail_update_card(&self, notice: UpdateNotice<'_>, soft: u32, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let card = |title: String, right: Option<String>| {
             div()
@@ -880,15 +899,13 @@ impl Launcher {
                         })),
                 )
         };
-        match &self.self_update {
-            SelfUpdate::Downloading(version, f) => Some(
-                card(
-                    trf("Launcher {version}", &[("version", version)]),
-                    Some(format!("{:.0}%", f * 100.)),
-                )
-                .child(div().mt(px(10.)).child(ui::bar(*f, soft))),
-            ),
-            SelfUpdate::Ready(version) => Some(
+        match notice {
+            UpdateNotice::Downloading(version, f) => card(
+                trf("Launcher {version}", &[("version", version)]),
+                Some(format!("{:.0}%", f * 100.)),
+            )
+            .child(div().mt(px(10.)).child(ui::bar(f, soft))),
+            UpdateNotice::Ready { version, .. } => {
                 card(tr("A new version is available").to_string(), None)
                     .child(
                         ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
@@ -896,64 +913,53 @@ impl Launcher {
                             .child(self.launcher_ready_note(version)),
                     )
                     .child(
-                        ui::solid("update-launcher", tr("Update now"), 32., 13., &t)
-                            .mt(px(10.))
-                            .w_full()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.apply_launcher_update(cx);
-                                cx.notify();
-                            })),
-                    ),
-            ),
-            SelfUpdate::Stuck(error) if !self.self_update_hidden => {
-                let why = self.launcher_update_help(error.as_deref());
-                let url = backend::download_page(&self.links.website);
-                Some(
-                    card(tr("A new version is available").to_string(), None)
-                        .child(
-                            ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
-                                .mt(px(6.))
-                                .child(why),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.))
+                        self.update_button(
+                            ui::solid("update-launcher", tr("Update now"), 32., 13., &t)
                                 .mt(px(10.))
-                                .when(self.launcher_download_available(), |actions| {
-                                    actions.child(
-                                        ui::solid(
-                                            "download-launcher",
-                                            tr("Download again"),
-                                            32.,
-                                            13.,
-                                            &t,
-                                        )
-                                        .w_full()
-                                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                                    )
-                                })
-                                .child(
+                                .w_full(),
+                            UpdateAction::Apply,
+                            cx,
+                        ),
+                    )
+            }
+            UpdateNotice::Recovery {
+                error, download, ..
+            } => card(tr("A new version is available").to_string(), None)
+                .child(
+                    ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
+                        .mt(px(6.))
+                        .child(self.launcher_update_help(error)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .mt(px(10.))
+                        .when_some(download, |actions, action| {
+                            actions.child(
+                                self.update_button(
                                     ui::solid(
-                                        "dismiss-launcher-update",
-                                        tr("Dismiss"),
+                                        "download-launcher",
+                                        tr("Download again"),
                                         32.,
                                         13.,
                                         &t,
                                     )
-                                    .w_full()
-                                    .on_click(cx.listener(
-                                        |this, _: &ClickEvent, _, cx| {
-                                            this.self_update_hidden = true;
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .w_full(),
+                                    action,
+                                    cx,
                                 ),
+                            )
+                        })
+                        .child(
+                            self.dismiss_update_button(
+                                ui::solid("dismiss-launcher-update", tr("Dismiss"), 32., 13., &t)
+                                    .w_full(),
+                                cx,
+                            ),
                         ),
-                )
-            }
-            _ => None,
+                ),
         }
     }
 
@@ -1001,6 +1007,7 @@ impl Launcher {
         let strip = self.nav_strip.render(tabs, &t, performance, window);
 
         let (name, how) = self.who_plays();
+        let player = name.clone();
         let face = self.accounts.selected().map(|a| a.uuid.clone());
         let open = self.account_menu;
         // Signed out, the chip is only the face: the Sign in with Microsoft button beside it
@@ -1060,6 +1067,13 @@ impl Launcher {
                     }
                     cx.notify();
                 }));
+        let label: SharedString = match &face {
+            Some(_) => {
+                horizon_launcher::i18n::trf("Switch player: {name}", &[("name", &player)]).into()
+            }
+            None => horizon_launcher::i18n::tr("Account menu").into(),
+        };
+        let chip = crate::a11y::control("account", chip, gpui::Role::Button, label);
         let account = div()
             .relative()
             .child(keyboard(chip, &t))
@@ -1067,68 +1081,78 @@ impl Launcher {
 
         // Signing in with Microsoft, while nobody is: the mockup's button.
         let sign_in = self.accounts.selected().is_none().then(|| {
-            keyboard(
-                div()
-                    .id("topbar-sign-in")
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(44.))
-                    .px(px(if tight { 14. } else { 16. }))
-                    .rounded(px(radius::ROW))
-                    .bg(white(fill::BUTTON))
-                    .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
-                    .cursor_pointer()
-                    .child(microsoft::logo(16.))
-                    .when(!tight, |d| {
-                        d.child(
-                            ui::text(14., FontWeight::MEDIUM, ink::FULL)
-                                .child(tr("Sign in with Microsoft")),
-                        )
-                    })
-                    .when(tight, |d| d.tooltip(ui::tip(tr("Sign in with Microsoft"))))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.start_sign_in();
-                        cx.notify();
-                    })),
-                &t,
+            crate::a11y::control(
+                "topbar-sign-in",
+                keyboard(
+                    div()
+                        .id("topbar-sign-in")
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(44.))
+                        .px(px(if tight { 14. } else { 16. }))
+                        .rounded(px(radius::ROW))
+                        .bg(white(fill::BUTTON))
+                        .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
+                        .cursor_pointer()
+                        .child(microsoft::logo(16.))
+                        .when(!tight, |d| {
+                            d.child(
+                                ui::text(14., FontWeight::MEDIUM, ink::FULL)
+                                    .child(tr("Sign in with Microsoft")),
+                            )
+                        })
+                        .when(tight, |d| d.tooltip(ui::tip(tr("Sign in with Microsoft"))))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.start_sign_in();
+                            cx.notify();
+                        })),
+                    &t,
+                ),
+                gpui::Role::Button,
+                tr("Sign in with Microsoft"),
             )
         });
         // Subtle Sponsor link in the top bar so it stays accessible without cluttering Versions.
         let sponsor = (!self.links.sponsor.is_empty()).then(|| {
             let url = self.links.sponsor.clone();
             let sp_id = SharedString::from("topbar-sponsor");
-            keyboard(
-                track_hover(
-                    div()
-                        .id(sp_id.clone())
-                        .relative()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(7.))
-                        .h(px(38.))
-                        .when(compact, |d| d.w(px(38.)))
-                        .when(!compact, |d| d.px(px(12.)))
-                        .rounded(px(radius::CONTROL))
-                        .bg(white(fill::ROW_HOVER))
-                        .cursor_pointer()
-                        .child(ui::hover_edge(&sp_id, radius::CONTROL, fill::HOVER))
-                        .child(ui::icon("favourite", 15., white(ink::SOFT)).relative())
-                        .when(!compact, |d| {
-                            d.child(
-                                ui::text(13.5, FontWeight::MEDIUM, ink::STRONG)
-                                    .relative()
-                                    .child(tr("Sponsor")),
-                            )
-                        })
-                        .when(compact, |d| d.tooltip(ui::tip(tr("Sponsor"))))
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                    sp_id,
+            crate::a11y::control(
+                "topbar-sponsor",
+                keyboard(
+                    track_hover(
+                        div()
+                            .id(sp_id.clone())
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(7.))
+                            .h(px(38.))
+                            .when(compact, |d| d.w(px(38.)))
+                            .when(!compact, |d| d.px(px(12.)))
+                            .rounded(px(radius::CONTROL))
+                            .bg(white(fill::ROW_HOVER))
+                            .cursor_pointer()
+                            .child(ui::hover_edge(&sp_id, radius::CONTROL, fill::HOVER))
+                            .child(ui::icon("favourite", 15., white(ink::SOFT)).relative())
+                            .when(!compact, |d| {
+                                d.child(
+                                    ui::text(13.5, FontWeight::MEDIUM, ink::STRONG)
+                                        .relative()
+                                        .child(tr("Sponsor")),
+                                )
+                            })
+                            .when(compact, |d| d.tooltip(ui::tip(tr("Sponsor"))))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                        sp_id,
+                    ),
+                    &t,
                 ),
-                &t,
+                gpui::Role::Button,
+                tr("Sponsor"),
             )
         });
         // Search: the palette (⌘K or Ctrl+K anywhere), as a field-shaped button.
@@ -1138,53 +1162,58 @@ impl Launcher {
         } else {
             tr("Ctrl K")
         };
-        let search = keyboard(
-            track_hover(
-                div()
-                    .id(sid.clone())
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(38.))
-                    .w(px(if search_compact { 38. } else { 230. }))
-                    .when(search_compact, |d| d.justify_center())
-                    .when(!search_compact, |d| d.px(px(12.)))
-                    .rounded(px(radius::CONTROL))
-                    .bg(white(fill::FIELD))
-                    .cursor_pointer()
-                    .child(ui::hover_edge(&sid, radius::CONTROL, fill::HOVER))
-                    .child(ui::icon("search-01", 16., white(ink::QUIET)).relative())
-                    .when(!search_compact, |d| {
-                        d.child(
-                            ui::text(13.5, FontWeight::NORMAL, ink::QUIET)
-                                .relative()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(tr("Search…")),
-                        )
-                        .child(
-                            ui::text(11.5, FontWeight::MEDIUM, ink::DIM)
-                                .relative()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .h(px(20.))
-                                .px(px(6.))
-                                .rounded(px(5.))
-                                .child(key.to_string()),
-                        )
-                    })
-                    .when(search_compact, |d| d.tooltip(ui::tip(tr("Search…"))))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.palette_toggle(window, cx);
-                        cx.notify();
-                    })),
-                sid,
+        let search = crate::a11y::control(
+            "topbar-search",
+            keyboard(
+                track_hover(
+                    div()
+                        .id(sid.clone())
+                        .relative()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(38.))
+                        .w(px(if search_compact { 38. } else { 230. }))
+                        .when(search_compact, |d| d.justify_center())
+                        .when(!search_compact, |d| d.px(px(12.)))
+                        .rounded(px(radius::CONTROL))
+                        .bg(white(fill::FIELD))
+                        .cursor_pointer()
+                        .child(ui::hover_edge(&sid, radius::CONTROL, fill::HOVER))
+                        .child(ui::icon("search-01", 16., white(ink::QUIET)).relative())
+                        .when(!search_compact, |d| {
+                            d.child(
+                                ui::text(13.5, FontWeight::NORMAL, ink::QUIET)
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(tr("Search…")),
+                            )
+                            .child(
+                                ui::text(11.5, FontWeight::MEDIUM, ink::DIM)
+                                    .relative()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .h(px(20.))
+                                    .px(px(6.))
+                                    .rounded(px(5.))
+                                    .child(key.to_string()),
+                            )
+                        })
+                        .when(search_compact, |d| d.tooltip(ui::tip(tr("Search…"))))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.palette_toggle(window, cx);
+                            cx.notify();
+                        })),
+                    sid,
+                ),
+                &t,
             ),
-            &t,
+            gpui::Role::Button,
+            tr("Search…"),
         );
         let smp_pill = self.glass_smp_topbar_pill(cx);
         // The build log isn't a top-bar button: it pushed the pages off the bar during a build.

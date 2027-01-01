@@ -503,6 +503,11 @@ def scenarios():
                                 'mob minecraft:cow 12.5 -60 0.5 0 196 persistent noai'], 'difficulty=0')
     add('parrot_tree', 400, TREE + ['mob minecraft:parrot 0.5 -60 0.5 0 183 persistent'], 'difficulty=0')
     add('parrot_falling', 100, ['mob minecraft:parrot 0.5 -50 0.5 0 184 persistent'], 'difficulty=0')
+    # Wolf.registerGoals targets AbstractSkeleton.class, Parched included (#32043), wild or tamed.
+    for i, owned in enumerate(['', ' owned']):
+        add(f'wolf{owned[1:] and "_owned"}_parched', 100, [
+            'player 5.5 -60 0.5', f'mob minecraft:wolf 0.5 -60 0.5 0 {382 + i} persistent{owned}',
+            f'mob minecraft:parched 0.5 -60 6.5 0 {384 + i} persistent noai'], 'time=18000')
     # A wolf the player hits (#3185, #2820): any wolf with a target is angry (the angry texture):
     # NeutralMob.updatePersistentAnger in Wolf.aiStep restarts the 20-39 s timer, one random draw,
     # every tick it has one, not once when hurt.
@@ -512,6 +517,14 @@ def scenarios():
     # isn't called either.
     add('wolf_owner_hurt', 120, ['player 5.5 -60 0.5', 'mob minecraft:wolf 0.5 -60 0.5 0 185 persistent owned',
                                  'mob minecraft:wolf 0.5 -60 3.5 0 186 persistent owned', 'hurt 20 0'])
+    # SitWhenOrderedToGoal.canUse (#32045): a pet whose owner is not on the server sits without an order.
+    for i, species in enumerate(['wolf', 'cat', 'parrot']):
+        add(f'{species}_owner_away', 60, [f'mob minecraft:{species} 0.5 -60 0.5 0 {386 + i} persistent ownergone'])
+        # It gets up when they are back; the saved order (`sit`'s second value) never changes.
+        add(f'{species}_owner_leaves_and_returns', 50, [
+            'player 3.5 -60 0.5', f'mob minecraft:{species} 0.5 -60 0.5 0 {389 + i} persistent ownergone',
+            'owner 20 0 here', 'owner 30 0 gone', 'owner 42 0 here'],
+            'difficulty=0' if species == 'parrot' else '')
     # A wet wolf (#2885): Wolf.aiStep starts the shake of a wet wolf standing still on the ground,
     # Wolf.tick plays its sound (two draws) the same tick and cancels it again in water or rain.
     add('wolf_shake', 200, ['fill 0 -61 0 0 -61 0 minecraft:water', 'mob minecraft:wolf 0.5 -61 0.5 0 183 persistent'])
@@ -588,6 +601,27 @@ def scenarios():
         add(f'{species}_school', 400, [POOL]
             + [f'mob minecraft:{species} {x} -62 {z} {90 * i} {seed + i} persistent'
                for i, (x, z) in enumerate([(-3.5, -2.5), (-1.5, 2.5), (0.5, -0.5), (2.5, 3.5), (3.5, -3.5)])])
+    # AvoidEntityGoal.canUse takes the candidates in the mob's box inflated by (maxDist, 3, maxDist):
+    # a cod (AbstractFish: maxDist 8) flees a player three blocks above it and ignores one four or
+    # seven blocks above it, all within 8 blocks of it. A spider (Spider: an armadillo, maxDist 6)
+    # on a stone pillar is the same with the armadillo on the ground four blocks away, three and
+    # four blocks below the spider's feet. The four-block scene stops before the spider lands from
+    # the pillar (tick 33): the order of its step and fall sounds on landing is another difference.
+    for height, player_y in [(3, -59), (4, -58), (7, -55)]:
+        add(f'cod_player_above{height}', 60, [POOL, f'player 0.5 {player_y} 0.5',
+                                             'mob minecraft:cod 0.5 -62 0.5 0 181 persistent'])
+    for drop, ticks in [(3, 60), (4, 32)]:
+        add(f'spider_armadillo_below{drop}', ticks, [f'fill 0 -60 0 0 -{61 - drop} 0 minecraft:stone',
+                                                    f'mob minecraft:spider 0.5 {drop - 60} 0.5 0 371 persistent',
+                                                    'mob minecraft:armadillo 4.5 -60 0.5 0 372 persistent noai'])
+    # Two players, and `getNearestEntity` over them: the cod flees the nearest that passes
+    # `TargetingConditions.forCombat()`. A player four blocks above it is no candidate, so the cod flees one
+    # five blocks away at its level, and one 7.5 blocks away from whom it walks (1.6, past seven blocks)
+    # although the player above is within seven. With the second player four blocks above as well, nothing is
+    # fled. The pool reaches x 10 so that the farther player stands in water.
+    for name, x, y in (('beside5', 5.5, -62), ('beside7half', 7.5, -62), ('above4', 5.5, -58)):
+        add(f'cod_players_above4_{name}', 60, ['fill -5 -63 -5 10 -61 5 minecraft:water', 'player 0.5 -58 0.5',
+                                               f'player2 {x} {y} 0.5', 'mob minecraft:cod 0.5 -62 0.5 0 181 persistent'])
     # A jobless villager outside a stone box, its composter inside and the doorway on the far
     # side: the path around needs more than the 256 nodes of the follow range (16 * 16); the
     # villager's setRequiredPathLength(48) raises PathFinder.maxVisitedNodes to 768.
@@ -684,6 +718,23 @@ def scenarios():
             'at 46 block 5 -60 1 minecraft:stone',
         ])
 
+    # Seed 20 starts EatBlockGoal before the lamb wanders. At tick 50 the
+    # bite finishes growth beside the post, from the floor or a tuft.
+    for food, x, plants in [('grass_block', 0.85, []), ('short_grass', 1.0, ['block 1 -60 0 minecraft:short_grass'])]:
+        add(f'sheep_graze_by_fence_{food}', 60, [
+            'block 0 -60 0 minecraft:oak_fence', *plants,
+            f'mob minecraft:sheep {x} -60 0.5 0 20 persistent age=-600',
+        ])
+
+    # Contact during a dive already in progress. Both boxes are within reach
+    # across the pane, but only the low pane leaves the eye ray clear.
+    for height in (1, 3):
+        add(f'phantom_sweep_pane_{height}', 1, [
+            'player 2.8625 -60 2.5',
+            'mob minecraft:phantom 1.9875 -59.8 2.5 0 1 persistent',
+            *[f'block 2 {-60 + y} 2 minecraft:glass_pane' for y in range(height)],
+        ], 'sweep time=18000')
+
     return s
 
 
@@ -697,7 +748,7 @@ def write_scenarios(path, chosen):
             f = line.split()
             # `at TICK block ...` changes blocks before that tick; `watch` boxes stay relative.
             head, f = (f[:2], f[2:]) if f[0] == 'at' else ([], f)
-            if f[0] == 'player':
+            if f[0] in ('player', 'player2'):
                 f[1] = repr(float(f[1]) + ox)
                 f[3] = repr(float(f[3]) + oz)
             elif f[0] == 'mob':

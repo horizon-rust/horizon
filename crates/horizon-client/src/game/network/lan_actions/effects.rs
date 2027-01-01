@@ -113,12 +113,16 @@ impl Game<'_> {
         let blocks: Vec<_> = host
             .broken
             .iter()
-            .copied()
+            .cloned()
             .chain(
                 self.lan_events
                     .iter()
                     .filter(|event| event.kind == 2001)
-                    .map(|event| event.pos.map(f64::from)),
+                    .map(|event| {
+                        let state = horizon_world::registry::BlockStateId(event.data as u32);
+                        let sounds = &self.res.facts().get(state).sounds;
+                        (event.pos.map(f64::from), sounds.break_sound.clone())
+                    }),
             )
             .collect();
         sounds.retain(|sound| !captured_block_break(sound, &blocks));
@@ -132,7 +136,7 @@ impl Game<'_> {
         };
         let sounds = self.audio.capture.take().unwrap_or_default();
         self.audio.capture = Some(Vec::new());
-        let blocks: Vec<[f64; 3]> = std::mem::take(&mut host.broken);
+        let blocks = std::mem::take(&mut host.broken);
         for sound in sounds {
             // Block breaks are heard through the level event.
             if captured_block_break(&sound, &blocks) {
@@ -211,7 +215,10 @@ impl Game<'_> {
 
     /// The guests' items in use and Riptide spins, for the players around
     /// (`LivingEntity.startUsingItem`, `stopUsingItem` and `startAutoSpinAttack`
-    /// set DATA_LIVING_ENTITY_FLAGS).
+    /// set DATA_LIVING_ENTITY_FLAGS), and for the guest's own client
+    /// (`ServerEntity.sendDirtyEntityData` sends to the player too): it starts and
+    /// stops its use by them (`LocalPlayer.onSyncedDataUpdated`), which is what
+    /// brings the two together again after they disagree.
     pub(in crate::game) fn lan_living_flags(&mut self) {
         let Some(host) = self.lan.as_mut() else {
             return;
@@ -223,6 +230,9 @@ impl Game<'_> {
                 .as_ref()
                 .is_some_and(|m| m.auto_spin_attack_ticks > 0);
             g.living_flags = crate::game::lan::living_flags(using, spinning);
+            if g.sent_living != Some(g.living_flags) {
+                g.tell_living(g.living_flags);
+            }
         });
     }
 

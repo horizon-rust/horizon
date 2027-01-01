@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Select CI checks from one fail-closed Git diff.
 
-The default answers Rust selection; --launcher uses the launcher's dependency paths.
+The default answers Rust selection. --launcher selects the launcher and staged SDK on all events.
 --all emits the shared Rust, launcher and tooling decisions in one answer.
 server_build: needs_server_build's answer, which no job reads (see SERVER_BUILD_CHECK).
 """
@@ -65,6 +65,18 @@ WGPU_HAL = "third_party/wgpu-hal/"
 # prose and assets no Rust build reads (EMBEDDED above aside).
 MODDING_EXAMPLES = "docs/modding/examples/"
 
+# Rust tests read these documentation files at run time. test_scope.py reuses this mapping so its package-level
+# selection and this workspace-level gate cannot drift apart.
+RUST_TEST_READERS = {
+    "horizon-client": ("docs/api/launch-reference.md",),
+    "horizon-ctl": ("docs/horizon-ctl-commands.md",),
+    "horizon-mod-package": ("docs/modding/src/how-to/native-mods/07-local-developer-builds.md",),
+    "horizon-server": ("docs/api/server-reference.md",),
+    "horizon-server-launch": ("docs/hosting.md",),
+    "horizon-shader-api": ("docs/api/shaders-reference-0.2.md",),
+}
+RUST_TEST_DOCUMENTS = frozenset(path for paths in RUST_TEST_READERS.values() for path in paths)
+
 
 def needs_rust(paths):
     # The vendored library tests live in verify-test, even for a README-only change there.
@@ -81,10 +93,13 @@ def needs_wgpu_hal(changes):
 
 def needs_rust_alone(paths):
     """needs_rust without EMBEDDED."""
-    return any(not (
-        path.startswith("docs/") and not path.startswith(MODDING_EXAMPLES) or path.endswith(".md")
-        or path.startswith(("tools/", "tests/")) and path.endswith(".py") and path not in RUST_DECIDES
-    ) for path in paths)
+    return any(
+        path in RUST_TEST_DOCUMENTS or not (
+            path.startswith("docs/") and not path.startswith(MODDING_EXAMPLES) or path.endswith(".md")
+            or path.startswith(("tools/", "tests/")) and path.endswith(".py") and path not in RUST_DECIDES
+        )
+        for path in paths
+    )
 
 
 # verify's second clippy, the server build (horizon-client without default features): what it checks differently from
@@ -136,7 +151,7 @@ ANDROID_CHECK = {".github/workflows/android-arm64.yml", ".github/workflows/ci.ym
                  "tools/ci/rust_changes.py", "tools/ci/rust-version"}
 ANDROID_CHECK_PREFIXES = ("crates/horizon-threads/", "crates/horizon-system/", "crates/horizon-client-input/",
                           "crates/horizon-client-render/", "crates/horizon-client/", "crates/horizon-client-lib/",
-                          "crates/horizon-client-debug/", ".cargo/", "third_party/")
+                          "crates/horizon-client-debug/", "crates/horizon-client-services/", ".cargo/", "third_party/")
 
 
 def needs_android(paths):
@@ -176,7 +191,8 @@ MOD_API_FILES = {"crates/horizon-client/src/game.rs", "crates/horizon-client/src
                  "tools/check_mod_api_unchanged.py", "tools/mod_api_removed_internals.txt",
                  "tools/mod_api_hook_notes_updates.txt", "Cargo.lock",
                  ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/surface_report.py",
-                 "tools/ci/mod_api_baseline.py",
+                 "tools/ci/mod_api_baseline.py", "tools/ci/api_lifecycle.py", "tools/ci/api-lifecycle.json",
+                 "tools/ci/pr_mod_compat.py", "tools/ci/mod_catalog.py", "crates/horizon-stage/examples/catalog_fit.rs",
                  "tools/ci/surface.toml", "crates/horizon-core/src/nbt.rs",
                  # The toolchain the generator parses with and the layouts are compiled by.
                  "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml"}
@@ -289,6 +305,19 @@ def holds_declared(path, declarations):
     return False
 
 
+def needs_sdk(paths):
+    """The staged client libraries, their generator inputs and the compiler they ship with."""
+    inputs = {"Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml",
+              "tools/ci/rust-version", "tools/prebuilt_game.py", "tools/sdk_api_source.py",
+              "tools/ci/install_rust.sh", "tools/ci/build_folder.sh", "tools/ci/rust_changes.py",
+              ".github/workflows/ci.yml"}
+    # Crates and patched dependencies also compile shaders, data and other non-Rust files.
+    return any(path in inputs for path in paths) or needs_rust_alone(
+        path for path in with_embedders(paths)
+        if path.startswith(("crates/", "third_party/")) and not path.endswith(".py")
+    )
+
+
 def needs_mod_api(paths, mentions=lambda rust_files: False, declarations=frozenset()):
     """Whether a change can alter the generated mod API. `mentions` answers for the changed
     Rust files under crates/ that no listed path already covers; `declarations` are the declared lower-crate
@@ -354,7 +383,9 @@ if __name__ == "__main__":
         needs = needs_launcher if args.launcher else needs_rust
         print(f"required={str(needs(paths)).lower()}")
         print(f"server_build={str(needs_server_build(paths)).lower()}")
-        if not args.launcher:
+        if args.launcher:
+            print(f"sdk={str(needs_sdk(paths)).lower()}")
+        else:
             mod_api = needs_mod_api(paths, lambda files: mentions("replaceable", args.base, args.head, files),
                                     declared_internals(args.base, args.head))
             print(f"wgpu_hal={str(needs_wgpu_hal(changes)).lower()}")

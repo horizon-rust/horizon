@@ -198,6 +198,10 @@ pub struct Held {
     /// This instance's native build and the preceding update to rebuild on if startup fails.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_native: Option<(String, String)>,
+    /// The native build pinned for an instance that followed its channel. Only such a pin ends
+    /// with the instance following again: any other can be the player's choice of version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_follows: Option<String>,
     /// The build it plays meanwhile, even if it needs to be downloaded again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
@@ -218,6 +222,7 @@ fn saved_held<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Held,
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(Held {
         previous_native: serde_json::from_value(value["previous_native"].clone()).ok(),
+        native_follows: value["native_follows"].as_str().map(str::to_owned),
         on: value["on"].as_str().map(str::to_owned),
         stayed: value["stayed"].as_str().map(str::to_owned),
         without: serde_json::from_value(value["without"].clone()).unwrap_or_default(),
@@ -412,6 +417,11 @@ impl Store {
     }
 
     fn save(&self, data: &Path) -> Result<(), String> {
+        self.persist(data)?;
+        crate::data_location::sync_dir(data).map_err(|e| format!("{FILE}: {e}"))
+    }
+
+    fn persist(&self, data: &Path) -> Result<(), String> {
         fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
         // A launcher interrupted during migration must leave either all pins or the old store.
         let write = || -> std::io::Result<()> {
@@ -422,8 +432,7 @@ impl Store {
             pending.persist(data.join(FILE))?;
             Ok(())
         };
-        write().map_err(|e| format!("{FILE}: {e}"))?;
-        crate::data_location::sync_dir(data).map_err(|e| format!("{FILE}: {e}"))
+        write().map_err(|e| format!("{FILE}: {e}"))
     }
 }
 
@@ -1147,7 +1156,10 @@ fn instance_at(
         held,
         native_profile: native_profile.unwrap_or(crate::native_mods::Profile::Optimized),
         played: Duration::from_secs(played_secs),
-        last_played: last_played.map(|d| UNIX_EPOCH + Duration::from_secs(d)),
+        // An edited or corrupt store can hold any number: none that can't be a time.
+        last_played: last_played
+            .and_then(|secs| i64::try_from(secs).ok()?.checked_mul(1000))
+            .and_then(crate::worlds::played_at),
         launch,
         java,
         id,
@@ -1592,6 +1604,38 @@ pub fn use_version_for(id: &str, tag: &str) -> Result<(), String> {
     }
 }
 
+/// Ends the native build pin of every instance of game folder `home`, which has no native mod
+/// turned on any more. Each keeps playing the build its native one was made from, so no world is
+/// opened by another: one that followed its channel follows it again, held there until the mods
+/// are checked against a newer build, and any other stays pinned to it.
+pub fn release_native_pins(home: &Path) -> Result<(), String> {
+    if !crate::native_status::enabled_now(home).is_empty() {
+        return Ok(());
+    }
+    let installed = backend::installed_checked()?;
+    for instance in list().into_iter().filter(|i| i.home == home) {
+        let Some(pin) = instance.version else {
+            continue;
+        };
+        let Some(base) = crate::native_mods::checked_about(&pin)?.map(|about| about.base) else {
+            continue;
+        };
+        if !installed.contains(&base) {
+            continue;
+        }
+        edit_id(&instance.id, |meta| {
+            if meta.version.as_ref() == Some(&pin) {
+                let follows = meta.held.native_follows.take() == meta.version;
+                meta.held.previous_native = None;
+                meta.held.stayed = None;
+                meta.held.on = follows.then(|| base.clone());
+                meta.version = (!follows).then(|| base.clone());
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// The instance that started a manual download. Recreated folders have their own identity.
 pub struct ManualInstallTarget {
     id: String,
@@ -1649,6 +1693,11 @@ pub fn finish_manual_install(target: &ManualInstallTarget, tag: &str) -> Result<
     use_version_in(Some(&target.id), Some(target), tag).map(|_| ())
 }
 
+/// Choosing Latest keeps the instance on Horizon’s update track.
+fn version_pin(tag: &str, installed: &[String], selected: Option<&str>) -> Option<String> {
+    (nightly::latest_for(installed, selected).as_deref() != Some(tag)).then(|| tag.to_owned())
+}
+
 fn use_version_in(
     id: Option<&str>,
     target: Option<&ManualInstallTarget>,
@@ -1692,14 +1741,15 @@ fn use_version_in(
     if target.is_some() && instance.follows_horizon() && instance.held.on.as_deref() == Some(tag) {
         return Ok(true);
     }
-    let latest = nightly::latest_for(&installed, settings.selected.as_deref());
-    let pin = (latest.as_deref() != Some(tag)).then(|| tag.to_owned());
+    let pin = version_pin(tag, &installed, settings.selected.as_deref());
     // A finished download leaves the question of the mods open; picking the build answers it.
-    let picked = target.is_none() && instance.held.on.is_some();
+    let picked =
+        target.is_none() && (instance.held.on.is_some() || instance.held.native_follows.is_some());
     if instance.version != pin || picked {
         let meta = store.instances.entry(instance.id.clone()).or_default();
         meta.version = pin;
         meta.held.on = None;
+        meta.held.native_follows = None;
         store.save(&data)?;
     }
     Ok(true)
@@ -1962,6 +2012,7 @@ pub fn create_with_installation(
         |meta| {
             validate_new_pin(pin.as_deref(), downloading)?;
             meta.version = pin;
+            meta.held.native_follows = None;
             Ok(())
         },
     )
@@ -2244,6 +2295,7 @@ pub fn pin_installed_version(query: &str, pin: Option<&str>) -> Result<Instance,
                     backend::resolve_version(Some(tag))
                 })
                 .transpose()?;
+            meta.held.native_follows = None;
             Ok(())
         },
     )
@@ -2257,9 +2309,22 @@ pub(crate) fn hold_followers(tag: &str, keep: impl Fn(&Instance) -> bool) -> Res
     let settings = backend::Settings::load_checked()?;
     let installed = backend::installed_checked()?;
     let mut store = Store::load(&data)?;
+    if mark_followers(tag, keep, &mut store, &settings, installed)? {
+        store.save(&data)?;
+    }
+    Ok(())
+}
+
+fn mark_followers(
+    tag: &str,
+    keep: impl Fn(&Instance) -> bool,
+    store: &mut Store,
+    settings: &backend::Settings,
+    installed: Vec<String>,
+) -> Result<bool, String> {
     // A removed default counts too: it would come back on the new build.
     let hidden = std::mem::take(&mut store.default_hidden);
-    let all = list_checked_with_store(&backend::game_home(), &mut store)?;
+    let all = list_checked_with_store(&backend::game_home(), store)?;
     store.default_hidden = hidden;
     let selected = settings.selected.as_deref();
     let held: Vec<(String, String)> = all
@@ -2279,12 +2344,12 @@ pub(crate) fn hold_followers(tag: &str, keep: impl Fn(&Instance) -> bool) -> Res
     if held.is_empty()
         || !nightly::latest_for(&installed, selected).is_some_and(|next| may_lead(&next))
     {
-        return Ok(());
+        return Ok(false);
     }
     for (id, on) in held {
         store.instances.entry(id).or_default().held.on = Some(on);
     }
-    store.save(&data)
+    Ok(true)
 }
 
 /// Applies a dialog's edits to the instance with exactly this id and verifies a new pin before
@@ -2457,6 +2522,8 @@ fn follow_player(game_home: &Path, home: &Path) {
         let _ = horizon_platform::no_ai::set(home, no_ai);
     }
 }
+
+pub mod picker;
 
 #[path = "instances/switch.rs"]
 mod switch;

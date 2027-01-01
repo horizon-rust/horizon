@@ -2321,9 +2321,13 @@ impl SecretStore for Layered {
     fn keep_for_game_mode(&self, uuid: &str, keep: bool) -> Result<(), String> {
         self.choose(uuid, keep, &Accounts::path())
     }
-    // The keyring's: without it, two launcher processes on Linux both renew one sign-in.
+    // Both halves of the operation lock belong to the wrapped keychain.
+    // All handles to the system keychain still share one process lock.
     fn lock_file(&self) -> Option<PathBuf> {
         self.keychain.lock_file()
+    }
+    fn operations(&self) -> &Mutex<()> {
+        self.keychain.operations()
     }
 }
 
@@ -2350,7 +2354,7 @@ fn keychain_or_why() -> Result<Box<dyn SecretStore>, String> {
 }
 
 /// Microsoft sign-ins. Linux and FreeBSD: the Secret Service with the secrets file beside it
-/// ([`Layered`], #5095). macOS uses only the file. Memory with
+/// ([`Layered`], #5095). macOS and iOS use only the file. Memory with
 /// `HORIZON_NO_KEYCHAIN` (the launcher's own tests) or no keychain on Windows (said in the
 /// UI with [`no_keychain`]).
 pub fn store() -> &'static dyn SecretStore {
@@ -2368,7 +2372,7 @@ pub fn store() -> &'static dyn SecretStore {
                     FileStore::launcher(),
                 ));
             }
-            #[cfg(all(not(test), target_os = "macos"))]
+            #[cfg(all(not(test), any(target_os = "macos", target_os = "ios")))]
             if std::env::var_os("HORIZON_NO_KEYCHAIN").is_none() {
                 return Box::new(FileStore::launcher());
             }
@@ -2398,6 +2402,7 @@ pub fn keychain() -> &'static dyn SecretStore {
 pub fn in_secrets_file() -> bool {
     cfg!(any(
         target_os = "macos",
+        target_os = "ios",
         target_os = "linux",
         target_os = "freebsd"
     )) && store().persistent()

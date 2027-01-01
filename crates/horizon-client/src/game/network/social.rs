@@ -14,10 +14,7 @@ use horizon_client::{
     ui::EditBox,
 };
 use std::collections::{HashMap, HashSet};
-use winit::{
-    event::{ElementState, KeyEvent},
-    keyboard::{KeyCode, PhysicalKey},
-};
+use winit::keyboard::KeyCode;
 
 /// The names a server can make the social screen remember.
 const MOST_SOCIAL_NAMES: usize = 16_384;
@@ -120,9 +117,6 @@ impl Game<'_> {
         let id = self.guess_chat_uuid(message);
         id != 0 && self.social_hides(id)
     }
-    /// `Minecraft.isBlocked`: whether a player's chat is hidden by the player
-    /// or the account has blocked them (`PlayerSocialManager
-    /// .shouldHideMessageFrom`), never for the player's own.
     /// The local player's id the sender checks compare against: the remote
     /// profile on a connection, else the level's player uuid. Reading it
     /// directly (instead of through `social_players`) keeps a chat line from
@@ -138,10 +132,13 @@ impl Game<'_> {
         }
     }
     pub(super) fn social_hides(&mut self, id: u128) -> bool {
-        if !self.social.hidden.contains(&id) && !social::is_blocked_player(id) {
-            return false;
-        }
-        id != self.social_me()
+        self.social_hides_with(id, social::is_blocked_player)
+    }
+    /// `Minecraft.isBlocked` uses `PlayerSocialManager.shouldHideMessageFrom`
+    /// for other players. Chat delivery can refresh the block list, while a
+    /// session read uses the cache alone.
+    pub(super) fn social_hides_with(&self, id: u128, blocked: impl FnOnce(u128) -> bool) -> bool {
+        (self.social.hidden.contains(&id) || blocked(id)) && id != self.social_me()
     }
     /// `Minecraft.isFriendOnlyRestricted`: with chat limited to friends
     /// (`UserFlag.CHAT_FRIENDS_ONLY`), a sender who is not the local player
@@ -171,16 +168,41 @@ impl Game<'_> {
             self.capture(true);
         }
     }
-    /// The page's rows, sorted and filtered as `SocialInteractionsPlayerList` does.
+    /// `SocialInteractionsScreen.showPage`: the current tab and its search results.
     pub(super) fn social_view(&mut self) -> SocialView {
-        let (players, me) = self.social_players();
-        for p in &players {
+        let (mut players, me) = self.social_players();
+        // `ClientPacketListener.getOnlinePlayerIds` has the players the tab list leaves out,
+        // and `getSeenPlayers` those who left.
+        let mut left = Vec::new();
+        if let Some(r) = &self.remote {
+            let unlisted = r
+                .tab_players
+                .values()
+                .filter(|p| !r.listed.contains(&p.uuid));
+            players.extend(unlisted.cloned().map(|mut p| {
+                if let Some(skin) = r.skins.get(&p.uuid) {
+                    p.skin = skin.clone();
+                }
+                p
+            }));
+            let seen = r.seen_players.values();
+            left.extend(
+                seen.filter(|p| !r.tab_players.contains_key(&p.uuid))
+                    .cloned(),
+            );
+        }
+        // `SocialInteractionsPlayerList.addOnlinePlayers` and `countAllPlayersExceptMe`
+        // leave out the local player, even before anyone else has joined.
+        players.retain(|p| p.uuid != me);
+        left.retain(|p| p.uuid != me);
+        for TabPlayer { uuid, name, .. } in players.iter().chain(&left) {
+            let id = *uuid;
             // Kept after a player leaves, for the hidden ones: their number has an end.
             if self.social.names.len() < MOST_SOCIAL_NAMES
-                || self.social.names.contains_key(&p.uuid)
-                || self.social.hidden.contains(&p.uuid)
+                || self.social.names.contains_key(&id)
+                || self.social.hidden.contains(&id)
             {
-                self.social.names.insert(p.uuid, p.name.clone());
+                self.social.names.insert(id, name.clone());
             }
         }
         let hidden = self.social.hidden.clone();
@@ -189,7 +211,7 @@ impl Game<'_> {
         let online = |id: u128| players.iter().find(|p| p.uuid == id);
         let page = self.social.page;
         let ids: Vec<u128> = match page {
-            Page::All => players.iter().map(|p| p.uuid).collect(),
+            Page::All => players.iter().chain(&left).map(|p| p.uuid).collect(),
             Page::Hidden => hidden.iter().copied().collect(),
             // `SocialInteractionsScreen.showPage`'s BLOCKED tab: the online
             // players the account has blocked outside the game
@@ -201,8 +223,9 @@ impl Game<'_> {
                 .collect(),
         };
         for id in ids {
-            let (name, skin, removed) = match online(id) {
-                Some(p) => (p.name.clone(), p.skin.clone(), false),
+            let gone = || left.iter().find(|p| p.uuid == id);
+            let (name, skin, removed) = match online(id).or_else(gone) {
+                Some(p) => (p.name.clone(), p.skin.clone(), online(id).is_none()),
                 None => (
                     self.social.names.get(&id).cloned().unwrap_or_default(),
                     horizon_client::tab_list::default_skin(id).to_owned(),
@@ -223,21 +246,14 @@ impl Game<'_> {
             });
         }
         social_screen::sort_entries(&mut entries);
-        let count = players.len();
-        let server = self.social_server_name();
-        let key = if count > 1 {
-            "gui.socialInteractions.server_label.multiple"
-        } else {
-            "gui.socialInteractions.server_label.single"
-        };
-        let args = [Text::literal(server), Text::literal(count.to_string())];
         let max = social_screen::max_scroll(self.gui_size().1, entries.len());
         self.social.scroll = self.social.scroll.clamp(0.0, max);
         SocialView {
             page,
             search: self.social.search.value.clone(),
             entries,
-            server_label: Text::translate(key, &args),
+            server_name: self.social_server_name(),
+            other_players: players.len() + left.len(),
             scroll: self.social.scroll,
         }
     }
@@ -253,7 +269,7 @@ impl Game<'_> {
         let cursor = self.cursor.pixel();
         let view = self.social_view();
         horizon_client::widgets::begin_screen(|| {
-            horizon_client::widgets::ScreenInfo::new("social", social_screen::TITLE)
+            horizon_client::widgets::ScreenInfo::new("social", view.title().plain())
         });
         social_screen::draw_background(batch, &self.gui.atlas, true);
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
@@ -303,11 +319,11 @@ impl Game<'_> {
                 } else {
                     self.social.hidden.remove(&id);
                 }
-                // `PlayerEntry.onHiddenOrShown`: a line in the chat, and the narrator says it.
+                // `PlayerOptionsScreen.muteOrUnmute`: a line in the chat, and the narrator says it.
                 let key = if hiding {
-                    "gui.socialInteractions.hidden_in_chat"
+                    "gui.player_options.mute.feedback"
                 } else {
-                    "gui.socialInteractions.shown_in_chat"
+                    "gui.player_options.unmute.feedback"
                 };
                 let line = Text::translate(key, &[Text::literal(name)]);
                 self.say_system_now(&line);
@@ -322,20 +338,9 @@ impl Game<'_> {
         // `social_view` clamps it to the list.
         let _ = self.social_view();
     }
-    /// The search box has the focus from the start (`setInitialFocus`): typing fills it.
-    pub(super) fn social_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        let PhysicalKey::Code(key) = event.physical_key else {
-            return;
-        };
-        let shortcut = self.edit_shortcut(event);
-        self.social_key_code(key, shortcut, event.text.as_deref());
-    }
-    /// `social_key`'s press on `key` (`shortcut`: the edit shortcut it makes;
+    /// A press on `key` (`shortcut`: the edit shortcut it makes;
     /// `text`: what it types).
-    fn social_key_code(
+    pub(in crate::game) fn social_key_code(
         &mut self,
         key: KeyCode,
         shortcut: Option<EditShortcut>,

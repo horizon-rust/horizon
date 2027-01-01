@@ -570,6 +570,7 @@ impl Game<'_> {
     fn reset_replay_world_extras(&mut self) {
         // A swing that starts after the seek target must not survive the rebuild.
         self.swing = Default::default();
+        self.drawn_swing = Default::default();
         // A new LocalPlayer holds nothing (vanilla's handleLogin): the snapshot sends only the
         // slots that were full, so an item the replaced session held must not stay in an empty
         // slot.
@@ -580,6 +581,7 @@ impl Game<'_> {
         self.world.weather = Default::default();
         self.border = Default::default();
         self.tab_list = Default::default();
+        self.score.clear_sidebar_cache();
         self.score.board = Default::default();
         self.titles.clear();
         self.titles.reset_times();
@@ -765,6 +767,8 @@ impl Game<'_> {
                 m.previous_yaw = m.yaw;
                 m.previous_head_yaw = m.head_yaw;
                 m.previous_head_pitch = m.head_pitch;
+                // A mod's head pitch expires here as it does on the live player's tick.
+                m.extra.shown_head_pitch = [None, m.extra.shown_head_pitch[0]];
                 m.previous_body_yaw = m.body_yaw;
                 m.yaw = self.yaw;
                 m.head_yaw = self.yaw;
@@ -1167,6 +1171,7 @@ impl Game<'_> {
             // The replay's synthetic connection goes: no detached menu
             // from it may outlive it.
             self.mod_screen_detached_menu = None;
+            self.tell_client_level_entities_leave();
             if let Some(mut remote) = self.remote.take() {
                 remote.session.disconnect();
             }
@@ -1394,7 +1399,15 @@ impl Game<'_> {
 
         // In view first: no two of those share a cache slot, so playback keeps a column outside
         // the view that shares one with a column inside.
-        let mut chunks: Vec<_> = self.world.chunks.iter().collect();
+        // A distant column the server has not forgotten is still live.
+        // A forgotten slot has no light and must not become a fresh chunk
+        // on playback just because its blocks remain in the cache.
+        let mut chunks: Vec<_> = self
+            .world
+            .chunks
+            .iter()
+            .filter(|&(&(x, z), _)| self.streaming.is_lit(x, z))
+            .collect();
         chunks.sort_unstable_by_key(|&(&(x, z), _)| {
             let inside = Self::chunk_inside_remote_range(r.chunk_center, r.view_distance, x, z);
             (!inside, x, z)

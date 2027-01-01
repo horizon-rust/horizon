@@ -371,7 +371,7 @@ impl Split<'_> {
         // The profile's own touch layout, not the `.joining` scratch one the
         // guest started with. Not `touch_settings_path()`: it reads the
         // `OPTIONS` thread-local, which is set only around `start_guest`.
-        guest.game.touch_settings = horizon_client_render::touch::Settings::load(
+        guest.game.touch_settings = horizon_client_ui::touch::Settings::load(
             &guest.options.with_file_name("horizon-touch.json"),
         );
         guest.game.options.player_name = Some(name.clone());
@@ -550,7 +550,6 @@ impl Split<'_> {
             host.renderer.as_ref(),
             None,
             host.settings.horizon.effective_api(),
-            host.settings.horizon.translucent_batching,
             host.settings.vsync,
             &host.settings.horizon,
             // The pack its own game loads, from its profile.
@@ -629,6 +628,9 @@ impl Split<'_> {
     /// Guest `k` (player `k + 1`) leaves: keyboard and mouse stay with whoever had them (P1 if
     /// it was this one), and the server forgets the name (the world may pause again).
     pub(super) fn remove_guest(&mut self, k: usize) {
+        // One dropped while connected logs out here, on its own turn: nothing else will.
+        self.turn(k + 1);
+        self.guests[k].game.client_logging_out();
         // Its turn's buttons and options go back to their owners before the order shifts.
         self.turn(0);
         if self.focus == k + 1 {
@@ -654,6 +656,34 @@ impl Split<'_> {
 fn folder_name(name: &str) -> bool {
     !name.is_empty() && name != "." && !name.contains(['/', '\\']) && !name.contains("..")
 }
+
+#[cfg(test)]
+#[path = "players/logout_tests.rs"]
+mod logout_tests;
+
+#[cfg(test)]
+#[path = "players/shared_parts_tests.rs"]
+mod shared_parts_tests;
+
+#[cfg(test)]
+#[path = "players/chunk_toast_tests.rs"]
+mod chunk_toast_tests;
+
+#[cfg(test)]
+#[path = "players/narrator_tests.rs"]
+mod narrator_tests;
+
+#[cfg(test)]
+#[path = "players/distant_merge_tests.rs"]
+mod distant_merge_tests;
+
+#[cfg(test)]
+#[path = "players/decode_loop_tests.rs"]
+mod decode_loop_tests;
+
+#[cfg(test)]
+#[path = "players/mesher_tests.rs"]
+mod mesher_tests;
 
 #[cfg(test)]
 mod tests {

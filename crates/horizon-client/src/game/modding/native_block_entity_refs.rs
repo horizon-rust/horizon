@@ -17,12 +17,15 @@ use mod_api::{
     BlockEntityTypeKey, LevelRef, PlayerRef, Transaction,
 };
 
+#[path = "native_block_entity_refs/transfer.rs"]
+mod transfer;
+
 /// The most chunks one `level_block_entities` read spans.
 const MAX_BLOCK_ENTITY_CHUNKS: i64 = 64;
 
 impl Game<'_> {
     fn native_block_entity_target(&self, entity: BlockEntityRef) -> Option<(&World, &BlockEntity)> {
-        let world = self.native_level_read_world(entity.fields().level)?;
+        let world = self.native_level_view_world(entity.fields().level)?;
         let fields = entity.fields();
         if world.block_entities.generation(&(
             fields.position[0],
@@ -32,13 +35,18 @@ impl Game<'_> {
         {
             return None;
         }
-        Some((world, loaded_block_entity(world, fields.position)?))
+        // A previously issued handle belongs to the resident copy until
+        // eviction. Looking up a new handle by position still uses the window.
+        let [x, _, z] = fields.position;
+        world.chunks.get_chunk(x >> 4, z >> 4)?;
+        Some((world, stored_block_entity(world, fields.position)?))
     }
 
-    /// Find a block entity in a loaded chunk of an open level, or on a client in
-    /// the level it shows. An entity taken out for its tick cannot be read in that tick.
+    /// Find a block entity in a loaded chunk of an open level. On the client this
+    /// includes mod block entities in viewed levels. An entity taken out for
+    /// its tick cannot be read in that tick.
     pub(super) fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
-        let world = self.native_level_read_world(level)?;
+        let world = self.native_level_view_world(level)?;
         loaded_block_entity(world, pos)?;
         let generation = world.block_entities.generation(&(pos[0], pos[1], pos[2]))?;
         Some(mod_api::__private::game::block_entity_ref(
@@ -53,7 +61,7 @@ impl Game<'_> {
         level: LevelRef,
         pos: [i32; 3],
     ) -> Option<BlockEntityRef> {
-        let world = self.native_level_read_world(level)?;
+        let world = self.native_level_view_world(level)?;
         if !world.loaded(pos[0], pos[2]) {
             return None;
         }
@@ -100,9 +108,9 @@ impl Game<'_> {
         let mut found = Vec::new();
         for chunk_x in chunk_min[0]..=chunk_max[0] {
             for chunk_z in chunk_min[1]..=chunk_max[1] {
-                if !world.chunks.contains_key(&(chunk_x, chunk_z)) {
+                let Some(chunk) = world.chunks.get_chunk(chunk_x, chunk_z) else {
                     continue;
-                }
+                };
                 for &pos in world.block_entities.in_chunk((chunk_x, chunk_z)) {
                     if !inside(pos) {
                         continue;
@@ -115,7 +123,8 @@ impl Game<'_> {
                         continue;
                     };
                     let (x, y, z) = pos;
-                    let Some(block) = self.pack.assets.registry.state(world.block(x, y, z)) else {
+                    let state = chunk.block(x & 15, y, z & 15);
+                    let Some(block) = self.pack.assets.registry.state(state) else {
                         continue;
                     };
                     let id = save::block_entity_id(entity, &block.name).to_owned();
@@ -228,7 +237,8 @@ impl Game<'_> {
     pub(super) fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
         let (world, block_entity) = self.native_block_entity_target(entity)?;
         let [x, y, z] = entity.fields().position;
-        let block = &self.pack.assets.registry.state(world.block(x, y, z))?.name;
+        let state = world.resident_block(x, y, z)?;
+        let block = &self.pack.assets.registry.state(state)?.name;
         mod_api::__private::block_entity_type_key(save::block_entity_id(block_entity, block))
     }
 
@@ -249,7 +259,8 @@ impl Game<'_> {
     pub(super) fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
         let (world, block_entity) = self.native_block_entity_target(entity)?;
         let [x, y, z] = entity.fields().position;
-        let block = &self.pack.assets.registry.state(world.block(x, y, z))?.name;
+        let state = world.resident_block(x, y, z)?;
+        let block = &self.pack.assets.registry.state(state)?.name;
         save_without_metadata(world, (x, y, z), block_entity, block)
     }
 
@@ -819,6 +830,10 @@ fn loaded_block_entity(world: &World, [x, y, z]: [i32; 3]) -> Option<&BlockEntit
     if !world.loaded(x, z) {
         return None;
     }
+    stored_block_entity(world, [x, y, z])
+}
+
+fn stored_block_entity(world: &World, [x, y, z]: [i32; 3]) -> Option<&BlockEntity> {
     world
         .block_entities
         .get(&(x, y, z))

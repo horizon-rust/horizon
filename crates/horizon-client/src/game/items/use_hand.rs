@@ -1,4 +1,5 @@
 use super::*;
+use horizon_world::loot::LootPlace;
 
 impl Game<'_> {
     /// `Level.playSound(player, …, SoundSource.BLOCKS, …)`: a guest's client
@@ -765,7 +766,7 @@ impl Game<'_> {
                         .front
                         .has_editable_text(self.acting_player_text_filtering()) =>
             {
-                self.open_text_edit(key, true)
+                self.open_text_edit(key, true, true)
             }
             _ => {}
         }
@@ -1012,7 +1013,8 @@ impl Game<'_> {
         // and only when at least one arrow was drawn, so a spread effect's
         // random draws happen after the ammo_use draws, never for an empty
         // volley.
-        let count = self.bow_projectile_count(stack);
+        let shooter = self.player_enchantment_place();
+        let count = self.bow_projectile_count(stack, &shooter);
         // `useAmmo` for the first drawn arrow: `processAmmoUse` over 1 (0 for
         // creative, whose materials are infinite), never for the rest. Over
         // the stack's count it returns empty; 0 draws an intangible arrow;
@@ -1025,6 +1027,33 @@ impl Game<'_> {
         };
         let ammo_count = i32::try_from(ammo.count).unwrap_or(i32::MAX);
         let first_empty = ammo_use < 0 || ammo_use > ammo_count;
+        // A data pack can put the bow itself in #minecraft:arrows.
+        let held = self.held().is_some();
+        // Consume ammo before shooting. Bow damage can trigger an
+        // advancement reward that replaces the contents of this slot.
+        if !self.creative
+            && let Some(i) = arrow_slot
+        {
+            let cell = self.stack_in_mut(i);
+            if let Some(s) = cell.as_mut() {
+                if ammo_use > 0 && !first_empty {
+                    s.count = s.count.saturating_sub(ammo_use as u32);
+                    if s.count == 0 {
+                        *cell = None;
+                    }
+                } else if ammo_use < 0 {
+                    // Vanilla's grow(-amount) wraps at i32::MIN and empties the stack.
+                    s.count = if ammo_use == i32::MIN {
+                        0
+                    } else {
+                        s.count.saturating_add(ammo_use.unsigned_abs())
+                    };
+                    if s.count == 0 {
+                        *cell = None;
+                    }
+                }
+            }
+        }
         // Drawn arrows counted arithmetically, not collected first: a
         // data-pack `projectile_count` has no upper bound, and the volley
         // must not allocate (or fill) one entry per arrow before the
@@ -1038,7 +1067,7 @@ impl Game<'_> {
         };
         // `shoot` evaluates the spread only for a non-empty volley.
         let spread = if drawn_count > 0 {
-            self.bow_projectile_spread(stack)
+            self.bow_projectile_spread(stack, &shooter)
         } else {
             0.0
         };
@@ -1060,6 +1089,7 @@ impl Game<'_> {
         };
         let offset = (drawn_count.saturating_sub(1) % 2) as f32 * step / 2.0;
         let mut direction = 1.0f32;
+        let mut piercing_place = None;
         for index in 0..drawn_count {
             let intangible = !first_drawn || index > 0 || ammo_use == 0;
             let angle = offset + direction * index.div_ceil(2) as f32 * step;
@@ -1085,7 +1115,8 @@ impl Game<'_> {
             );
             // AbstractArrow's constructor asks the weapon for its piercing count,
             // with one of the drawn arrows as the ammo (`ArrowItem.createArrow`).
-            let pierce = self.bow_pierce(stack, &Self::one_of(&drawn));
+            let place = piercing_place.get_or_insert_with(|| self.hit_place(None));
+            let pierce = self.bow_pierce(stack, &Self::one_of(&drawn), place);
             if let Some(a) = arrow.arrow.as_mut() {
                 a.set_item(&drawn);
                 a.set_owner(Some(horizon_client::mobs::Who::Player));
@@ -1116,7 +1147,6 @@ impl Game<'_> {
             self.native_entity_shoot_bow(player, &name, projectile, power * 3.0);
             // ProjectileWeaponItem.shoot: one point of wear per arrow, and a
             // bow that breaks mid-volley shoots no more.
-            let held = self.held().is_some();
             self.damage_held(1);
             if held && self.held().is_none() {
                 break;
@@ -1133,48 +1163,16 @@ impl Game<'_> {
         self.audio
             .play("minecraft:entity.arrow.shoot", Some(feet), 1.0, pitch);
         self.award_stat("used", &stack.item, 1);
-        // useAmmo's `split(ammo_use)` settles the source stack for the first
-        // drawn projectile, and nothing for the rest: a positive amount
-        // shrinks the stack by it and an amount over the stack split
-        // nothing, a 0 (creative, Infinity) split nothing either, and a
-        // negative amount's split grew the stack by |amount| — except
-        // i32::MIN, whose wrapping negation in vanilla `grow(-amount)`
-        // stays i32::MIN and empties the stack instead.
-        if !self.creative
-            && let Some(i) = arrow_slot
-        {
-            let cell = self.stack_in_mut(i);
-            if let Some(s) = cell.as_mut() {
-                if ammo_use > 0 && !first_empty {
-                    s.count = s.count.saturating_sub(ammo_use as u32);
-                    if s.count == 0 {
-                        *cell = None;
-                    }
-                } else if ammo_use < 0 {
-                    s.count = if ammo_use == i32::MIN {
-                        0
-                    } else {
-                        s.count.saturating_add(ammo_use.unsigned_abs())
-                    };
-                    if s.count == 0 {
-                        *cell = None;
-                    }
-                }
-            }
-        }
     }
     /// `EnchantmentHelper.processProjectileCount` for `weapon`: the arrows a
     /// shot draws (1, plus Multishot's 2). `ProjectileWeaponItem.draw`
     /// evaluates this before the first projectile's `ammo_use`.
-    fn bow_projectile_count(&mut self, weapon: &ItemStack) -> usize {
+    fn bow_projectile_count(&mut self, weapon: &ItemStack, place: &LootPlace) -> usize {
         let ctx = horizon_client::enchant::EffectContext {
             this: Some("minecraft:player"),
             items: Some(world_items!(self)),
-            // `Enchantment.entityContext`: ORIGIN is the player's position.
-            origin: self
-                .player
-                .as_ref()
-                .map(|p| [p.position.x, p.position.y, p.position.z]),
+            origin: place.origin,
+            place: Some(place),
             ..Default::default()
         };
         let count = world_stations!(self).enchantments.modify_value(
@@ -1190,15 +1188,12 @@ impl Game<'_> {
     /// the drawn arrows fan over (0, plus Multishot's 10 degrees).
     /// `ProjectileWeaponItem.shoot` evaluates this after the draw, only for
     /// a non-empty volley.
-    fn bow_projectile_spread(&mut self, weapon: &ItemStack) -> f32 {
+    fn bow_projectile_spread(&mut self, weapon: &ItemStack, place: &LootPlace) -> f32 {
         let ctx = horizon_client::enchant::EffectContext {
             this: Some("minecraft:player"),
             items: Some(world_items!(self)),
-            // `Enchantment.entityContext`: ORIGIN is the player's position.
-            origin: self
-                .player
-                .as_ref()
-                .map(|p| [p.position.x, p.position.y, p.position.z]),
+            origin: place.origin,
+            place: Some(place),
             ..Default::default()
         };
         let spread = world_stations!(self).enchantments.modify_value(
@@ -1212,8 +1207,9 @@ impl Game<'_> {
     }
     /// `EnchantmentHelper.getPiercingCount` for `ammo`: the weapon's
     /// `projectile_piercing` (Piercing, one entity per level).
-    fn bow_pierce(&mut self, weapon: &ItemStack, ammo: &ItemStack) -> u8 {
+    fn bow_pierce(&mut self, weapon: &ItemStack, ammo: &ItemStack, place: &LootPlace) -> u8 {
         let ctx = horizon_client::enchant::EffectContext {
+            place: Some(place),
             tool: Some(ammo),
             items: Some(world_items!(self)),
             ..Default::default()

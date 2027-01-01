@@ -255,7 +255,17 @@ impl Streaming {
             world.immediate_sections.clear();
             return Vec::new();
         }
-        if !world.light_edits.is_empty() || !self.light_backlog.positions.is_empty() {
+        // A nearby-only pass can leave distant server changes on their frame
+        // budget unless their light can reach one of the requested columns.
+        let needs_backlog = || {
+            !world.immediate_sections.is_empty()
+                || nearby
+                    .iter()
+                    .any(|&(x, _, z)| self.light_backlog.holds((x, z)))
+        };
+        if !world.light_edits.is_empty()
+            || (!self.light_backlog.positions.is_empty() && needs_backlog())
+        {
             if world.light_edits.len() > INLINE_RELIGHT_MAX {
                 // Pending lighting exceeds the inline budget: leave all affected sections dirty
                 // for the normal relighting and worker meshing path instead of uploading stale light.
@@ -276,7 +286,7 @@ impl Streaming {
                 prioritize_chunk_updates,
                 &mut world.immediate_sections,
                 &mut world.dirty_sections,
-                &self.lit,
+                self.lit.columns(),
                 &self.lighting,
                 |x, z| ranges.in_view(x, z),
                 |x, z| chunks.contains_key(&(x, z)),
@@ -318,7 +328,7 @@ impl Streaming {
                     if let Some(&(_, lit)) = lit_cache.iter().find(|&&(c, _)| c == (x, z)) {
                         return lit;
                     }
-                    let lit = neighbours_lit(&self.lit, &self.lighting, x, z);
+                    let lit = neighbours_lit(self.lit.columns(), &self.lighting, x, z);
                     lit_cache.push(((x, z), lit));
                     lit
                 })
@@ -352,9 +362,15 @@ impl Streaming {
             budget,
             || start.elapsed(),
             |(x, sy, z)| {
-                // Invalidate any older in-flight worker job for this section so its stale
-                // `Done::Meshed` is discarded when it finishes.
-                self.meshing.remove(&(x, sy, z));
+                // Invalidate any older queued compile and its result if it already started.
+                if let Some(seq) = self.meshing.remove(&(x, sy, z)) {
+                    self.shared
+                        .queue
+                        .lock()
+                        .unwrap()
+                        .cancelled_meshes
+                        .insert(seq);
+                }
                 let recycled = self.shared.meshes.lock().unwrap().take();
                 let mesh = mesh_section(
                     &context,

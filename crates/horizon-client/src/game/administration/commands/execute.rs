@@ -2,10 +2,38 @@
 //! filtering command sources, then run the final command once per source,
 //! reporting each result to the `store` callbacks of its source.
 use super::{Arg, Context, Dim, Game, R, Target, data::DataRef, err, wrap_degrees};
-use horizon_client::{command::CommandError, nbt_path::NbtPath, text::Text};
+use horizon_client::{
+    command::CommandError,
+    nbt_path::{NbtPath, PathError},
+    text::Text,
+};
 use horizon_core::geometry::trig;
 use horizon_core::nbt::Tag;
 use horizon_world::{heightmap::HeightmapType, worldgen::terrain::TerrainBlockStates};
+use std::cell::OnceCell;
+
+/// One if/unless step shared by its sources. Resolve the path only after
+/// reading the source data, and never reuse a source's match count.
+struct Condition<'a> {
+    context: &'a Context,
+    want: bool,
+    path: OnceCell<Result<NbtPath, PathError>>,
+}
+
+impl Condition<'_> {
+    fn data_matches(&self, data: &Tag) -> R<(bool, i32)> {
+        let Some(Arg::Str(text)) = self.context.get("path") else {
+            return Ok((false, 0));
+        };
+        let path = self
+            .path
+            .get_or_init(|| NbtPath::parse(text))
+            .as_ref()
+            .map_err(|e| horizon_client::data_cmd::path_error(e.clone()))?;
+        let n = path.count(data) as i32;
+        Ok((n > 0, n))
+    }
+}
 
 /// `CommandSourceStack` fields Horizon models: the executing entity (None for
 /// the server), position, rotation, anchor, whether feedback is suppressed
@@ -101,9 +129,14 @@ pub(in crate::game) struct ExecState {
     pub callback: Option<Option<(bool, i32)>>,
     /// The innermost function frame's `return`.
     pub returned: Option<Option<i32>>,
+    /// The `execute` chains and functions running, each of which holds command sources
+    /// (left_entities.rs).
+    pub source_frames: u32,
     /// Function IDs in execution order, with the active frame last.
     pub functions: Vec<String>,
     pub prepared_function: Option<super::super::functions::PreparedFunctionCall>,
+    /// `/debug function` is tracing (`ExecutionControl.tracer`).
+    pub tracing: bool,
     /// Original input for the active parsed mod command, including any execute prefix.
     pub native_command_input: Option<String>,
     /// The leaf text of the mod command whose `run_mod_command` listeners run
@@ -118,6 +151,8 @@ pub(in crate::game) struct ExecState {
     /// The players a selector that picks a few (`@p`, `@r`, `limit=`, `sort=`) picked among every region's
     /// (region_scatter.rs, `pin_picks`): each game the command runs in finds those it holds, not its own pick.
     pub pins: Vec<(super::Selector, Vec<u128>)>,
+    /// The players another game's command is for here, when some have had it in another game (region_scatter.rs).
+    pub reach: Option<super::region_scatter::Reach>,
     /// The score holders the selectors of a command given to the server thread's game found where it was typed
     /// (region_scatter.rs, `holder_pins`): `@s` is the player who typed it, though that game does not hold them.
     pub holder_pins: Vec<(super::Selector, Vec<horizon_client::scoreboard_cmd::Holder>)>,
@@ -184,6 +219,9 @@ impl Game<'_> {
         }
     }
     pub(in crate::game) fn target_rotation(&self, t: Target) -> [f32; 2] {
+        if let Some(left) = self.left_entity(t) {
+            return left.rotation;
+        }
         match t {
             Target::Player => [self.yaw, self.pitch],
             Target::Guest(conn) => self
@@ -367,6 +405,9 @@ impl Game<'_> {
         }
     }
     pub(in crate::game) fn target_eye_height(&self, t: Target) -> f64 {
+        if let Some(left) = self.left_entity(t) {
+            return left.eye_height;
+        }
         match t {
             Target::Player => self
                 .player
@@ -610,6 +651,10 @@ impl Game<'_> {
             .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
             .max(1) as u32;
         if self.exec.commands > limit {
+            // `ExecutionContext.runCommandQueue`, once for everything the first command ran.
+            if self.exec.commands - 1 == limit {
+                log::info!("Command execution stopped due to limit (executed {limit} commands)");
+            }
             return Err(err("command.failed", &[]));
         }
         match root.literals.first().map(String::as_str) {
@@ -778,8 +823,14 @@ impl Game<'_> {
     }
 
     /// ExecuteCommand: `ctx` is the context holding the `execute` literal.
-    #[inline(never)]
     pub(in crate::game) fn run_execute(&mut self, ctx: &Context) -> R<i32> {
+        let frame = self.hold_sources();
+        let result = self.run_execute_sources(ctx);
+        self.release_sources(frame);
+        result
+    }
+    #[inline(never)]
+    fn run_execute_sources(&mut self, ctx: &Context) -> R<i32> {
         // BuildContexts: a modifier may not bring the sources to this many.
         let fork_limit =
             self.ui
@@ -860,7 +911,6 @@ impl Game<'_> {
                 }
                 "if" | "unless" => {
                     function_batch_path = false;
-                    let want = word == "if";
                     // A test on what another game holds (another region's blocks, the server's scores): the
                     // rest of the chain runs there, from this test, with the one source it has now
                     // (region_scatter.rs).
@@ -870,8 +920,13 @@ impl Game<'_> {
                         self.with_source(s, |g| g.route_test_out(home, c));
                         return Ok(0);
                     }
+                    let condition = Condition {
+                        context: c,
+                        want: word == "if",
+                        path: OnceCell::new(),
+                    };
                     if c.child.is_none() {
-                        return self.run_conditional_terminal(c, sources, want, forked);
+                        return self.run_conditional_terminal(&condition, sources, forked);
                     }
                     forked = true;
                     let mut kept = Vec::new();
@@ -880,7 +935,7 @@ impl Game<'_> {
                         // silent and drops its source (`handleError` with
                         // `forked`); one that is not a `CommandSyntaxException`
                         // still reaches `Commands.performCommand`.
-                        let (keep, _) = match self.with_source(s, |g| g.condition(c, want)) {
+                        let (keep, _) = match self.with_source(s, |g| g.condition(&condition)) {
                             Ok(v) => v,
                             Err(e) if !e.unexpected => continue,
                             Err(e) => return Err(e),
@@ -930,20 +985,20 @@ impl Game<'_> {
     #[inline(never)]
     fn run_conditional_terminal(
         &mut self,
-        c: &Context,
+        condition: &Condition<'_>,
         sources: Vec<Source>,
-        want: bool,
         forked: bool,
     ) -> R<i32> {
+        let want = condition.want;
         let numeric = ["entity", "data", "blocks", "items", "slots"]
             .iter()
-            .any(|k| c.has(k));
+            .any(|k| condition.context.has(k));
         let many = sources.len() > 1;
         let mut total = 0;
         let mut failure: Option<CommandError> = None;
         for s in sources {
             self.exec.callback = None;
-            let (keep, count) = match self.with_source(s, |g| g.condition(c, want)) {
+            let (keep, count) = match self.with_source(s, |g| g.condition(condition)) {
                 Ok(v) => v,
                 Err(e) => {
                     self.deliver(s.store, false, 0);
@@ -997,6 +1052,11 @@ impl Game<'_> {
             return Err(err("command.unknown.command", &[]));
         };
         let last = command.last_child();
+        // `TraceCustomExecutor.runGuarded` refuses to run as a `return run`;
+        // its error leaves the function frame alone.
+        if last.command == Some("debug") && last.literals.iter().any(|l| l == "function") {
+            return Err(err("commands.debug.function.noReturnRun", &[]));
+        }
         let result = self.run_chain(command, last);
         // The command's own callbacks do not fire; the function frame gets
         // its result instead.
@@ -1210,8 +1270,31 @@ impl Game<'_> {
         let Some(entity) = s.entity else {
             return Vec::new();
         };
-        let found: Vec<Target> = match c.literals.last().map(String::as_str) {
-            Some("owner") => match entity {
+        let Some(relation) = c.literals.last() else {
+            return Vec::new();
+        };
+        let found = match self.left_entity(entity) {
+            Some(left) => left.related(relation),
+            None => self.related(relation, entity),
+        };
+        found
+            .into_iter()
+            // Not Entity.isRemoved: a dead player's body leaves its level.
+            .filter(|t| {
+                self.left_entity(*t).is_none()
+                    && self.target_position(*t).is_some()
+                    && !self.player_body_removed(*t)
+            })
+            .map(|t| Source {
+                entity: Some(t),
+                ..s
+            })
+            .collect()
+    }
+    /// The entities `on <relation>` reaches from `entity`, in the level in place.
+    pub(in crate::game) fn related(&mut self, relation: &str, entity: Target) -> Vec<Target> {
+        match relation {
+            "owner" => match entity {
                 // OwnableEntity.getOwner → EntityReference.getLivingEntity:
                 // a marker or a display with that UUID is not an owner.
                 Target::Mob(id) => self
@@ -1230,7 +1313,7 @@ impl Game<'_> {
             },
             // Leashable.getLeashHolder: the server's resolved holder, not a
             // saved UUID that is still waiting for tickLeash to restore it.
-            Some("leasher") => {
+            "leasher" => {
                 let leash =
                     match entity {
                         Target::Mob(id) => self.mobs.iter().find(|m| m.id == id).and_then(|m| {
@@ -1259,7 +1342,7 @@ impl Game<'_> {
             }
             // TraceableEntity.getOwner: who shot a projectile, who threw an
             // item, who summoned a vex, who lit a TNT.
-            Some("origin") => match entity {
+            "origin" => match entity {
                 Target::Projectile(id) => self
                     .creatures
                     .projectiles
@@ -1325,8 +1408,8 @@ impl Game<'_> {
                     .collect(),
                 _ => Vec::new(),
             },
-            Some("vehicle") => self.passenger_vehicle_target(entity).into_iter().collect(),
-            Some("passengers") => {
+            "vehicle" => self.passenger_vehicle_target(entity).into_iter().collect(),
+            "passengers" => {
                 let mut passengers = self.player_passengers(entity);
                 if let Some(id) = super::super::native_entities::target_id(entity) {
                     passengers.extend(
@@ -1337,14 +1420,14 @@ impl Game<'_> {
                 }
                 passengers
             }
-            Some("controller") => match entity {
+            "controller" => match entity {
                 Target::Mob(id) if self.mobs.iter().any(|m| m.id == id && m.rider.is_some()) => {
                     vec![Target::Player]
                 }
                 _ => Vec::new(),
             },
-            Some("target") | Some("attacker") => {
-                let attacker = c.literals.last().is_some_and(|l| l == "attacker");
+            "target" | "attacker" => {
+                let attacker = relation == "attacker";
                 match entity {
                     Target::Mob(id) => self
                         .mobs
@@ -1398,16 +1481,7 @@ impl Game<'_> {
                 }
             }
             _ => Vec::new(),
-        };
-        found
-            .into_iter()
-            // Not Entity.isRemoved: a dead player's body leaves its level.
-            .filter(|t| self.target_position(*t).is_some() && !self.player_body_removed(*t))
-            .map(|t| Source {
-                entity: Some(t),
-                ..s
-            })
-            .collect()
+        }
     }
     /// `TraceableEntity.getOwner` for the entities that keep their owner as a
     /// UUID (`EntityReference`), looked up now: an owner who left is nobody.
@@ -1600,11 +1674,13 @@ impl Game<'_> {
     /// Whether the source stays for `if`/`unless` (`want`), and the count the
     /// numeric conditions report.
     #[inline(never)]
-    fn condition(&mut self, c: &Context, want: bool) -> R<(bool, i32)> {
+    fn condition(&mut self, condition: &Condition<'_>) -> R<(bool, i32)> {
+        let c = condition.context;
+        let want = condition.want;
         if c.has("function") {
             return self.condition_function(c, want);
         }
-        let (matched, count) = self.condition_matches(c)?;
+        let (matched, count) = self.condition_matches(condition)?;
         Ok((matched == want, count))
     }
     /// `FallthroughTask.execute`: a fallthrough supplies failure/zero to the
@@ -1635,17 +1711,13 @@ impl Game<'_> {
             && !self.world.loaded_entities.iter().any(|(key, _)| *key == (x, z))
     }
 
-    fn condition_matches(&mut self, c: &Context) -> R<(bool, i32)> {
+    fn condition_matches(&mut self, condition: &Condition<'_>) -> R<(bool, i32)> {
+        let c = condition.context;
         let flag = |b: bool| (b, i32::from(b));
         if c.has("data") {
             let r = self.data_ref_named(c, 0, "source", false)?;
             let data = self.data_of(&r)?;
-            let Some(Arg::Str(p)) = c.get("path") else {
-                return Ok((false, 0));
-            };
-            let path = NbtPath::parse(p).map_err(horizon_client::data_cmd::path_error)?;
-            let n = path.count(&data) as i32;
-            return Ok((n > 0, n));
+            return condition.data_matches(&data);
         }
         if c.has("items") || c.has("slots") {
             return self.condition_items(c);
@@ -1934,6 +2006,37 @@ mod execute_relation_tests;
 mod tests {
     use super::is_player_in_place;
     use horizon_client::lan::playerdata::ints_uuid;
+
+    #[test]
+    fn data_condition_counts_each_sources_current_matches() {
+        use horizon_command::{Registries, vanilla};
+        use horizon_core::nbt::parse_snbt_fully;
+
+        let parsed = vanilla::game_dispatcher().parse(
+            r#"execute if data entity @s "a.b"[{id:1}].values[]"#,
+            &Registries {
+                permission: 4,
+                ..Registries::default()
+            },
+        );
+        assert_eq!(parsed.error(), None);
+        let condition = super::Condition {
+            context: parsed.context.last_child(),
+            want: true,
+            path: Default::default(),
+        };
+        for (snbt, expected) in [
+            (
+                r#"{"a.b":[{id:1,values:[3,4]},{id:2,values:[5]}]}"#,
+                (true, 2),
+            ),
+            (r#"{"a.b":[{id:2,values:[5]}]}"#, (false, 0)),
+            (r#"{"a.b":[{id:1,values:[6]}]}"#, (true, 1)),
+        ] {
+            let data = parse_snbt_fully(snbt).unwrap();
+            assert_eq!(condition.data_matches(&data).unwrap(), expected);
+        }
+    }
 
     const OWNER: [i32; 4] = [0, 0, 0, 12];
     const GUEST: [i32; 4] = [0, 0, 0, 13];

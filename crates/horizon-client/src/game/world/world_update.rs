@@ -12,7 +12,7 @@
 //! say which work each phase finds to do.
 use super::*;
 
-/// How long the unloads after a render distance shrink must stay over before the memory is released.
+/// How long to wait after the first view's columns arrive or a smaller view's columns leave.
 const RELEASE_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
 /// How often [`Game::trim_room`] looks for room a peak left behind.
 const TRIM_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -24,11 +24,40 @@ fn release_settled(pending: bool, last_unload: Option<Instant>, now: Instant) ->
     pending && last_unload.is_some_and(|last| now.saturating_duration_since(last) >= RELEASE_QUIET)
 }
 
+/// Wait for the initial columns, then collect on an idle frame. Ordinary packet traffic
+/// and remeshing can delay that frame but must not keep restarting the quiet period.
+fn release_joined_view(
+    pending: &mut Option<Instant>,
+    waiting_for_columns: bool,
+    idle: bool,
+    now: Instant,
+) -> bool {
+    let Some(last) = pending else {
+        return false;
+    };
+    if waiting_for_columns {
+        *last = now;
+        return false;
+    }
+    if !idle || now.saturating_duration_since(*last) < RELEASE_QUIET {
+        return false;
+    }
+    *pending = None;
+    true
+}
+
 /// Whether a settled release of level `here` may drop the structure starts it keeps: not while a
 /// `/pregen` task, paused or not, is left in it. Its next chunks ask for them, and one built again
 /// has lost what its pieces placed.
 fn release_drops_starts<L: PartialEq>(pregen: Option<L>, here: L) -> bool {
     pregen != Some(here)
+}
+
+/// Start a fresh wait on a distance decrease, or cancel it on release or world close.
+/// A timestamp from the previous view must never count toward the new one.
+pub(super) fn set_release_pending(armed: &mut bool, last: &mut Option<Instant>, pending: bool) {
+    *armed = pending;
+    *last = None;
 }
 
 /// Records an unload timestamp when a settled release is armed and an unload
@@ -76,6 +105,14 @@ fn prune_server_lod_decoded_periodically(save: &SaveDir, levels: &levels::Levels
 type Uploads = Vec<((i32, i32, i32), horizon_client::mesher::SectionMesh)>;
 
 impl Game<'_> {
+    /// Local streaming and the server's chunk cache both report departing
+    /// columns. Avoid reading the clock on frames without a pending unload.
+    pub(in crate::game) fn record_column_unload(&mut self, unloaded: bool) {
+        if self.release_when_settled && unloaded {
+            self.release_last_unload = Some(Instant::now());
+        }
+    }
+
     /// Whether a pending release (`release_when_settled`) has seen unloads and then a quiet spell of
     /// [`RELEASE_QUIET`] since the last one.
     fn release_settled_now(&self, now: Instant) -> bool {
@@ -178,14 +215,35 @@ impl Game<'_> {
             });
         }
     }
+    /// Clears far terrain and waits until its workers let go of the level: before the level's
+    /// save closes or its files are deleted.
+    pub(super) fn release_lod(&mut self) {
+        self.clear_lod();
+        self.ending_lod.wait();
+    }
+    /// Clears far terrain. On the integrated server its workers, which may be generating a chunk,
+    /// end off the frame (`EndingLod`), and `prepare_lod` makes the next one once they have.
+    /// Another server's changed columns can unload meanwhile, and no handoff keeps those for the
+    /// next one: there its workers, which generate nothing, end here.
     pub(super) fn clear_lod(&mut self) {
-        let had_lod = self.lod.is_some();
         // The samplers waiting on the server stop first: dropping the far
         // terrain joins them.
         if let Some(remote) = &self.remote {
             remote.session.cancel_far_terrain();
         }
-        self.lod = None;
+        if let Some(lod) = self.lod.take() {
+            // After the drop: its samplers fill these caches until they end.
+            if let Some(server) = &self.integrated {
+                let clear_caches = server.poster(|g| {
+                    g.save.clear_lod_caches();
+                    g.levels.clear_lod_caches();
+                });
+                self.ending_lod.end(move || {
+                    drop(lod);
+                    clear_caches();
+                });
+            }
+        }
         if let Some(request) = self.lod_request.take() {
             // The server may already have published edits for the next level.
             drop(horizon_client::lan::handoff::take_changed(request.dim.id()));
@@ -196,12 +254,6 @@ impl Game<'_> {
         self.lod_covered_at = None;
         if let Some(renderer) = &mut self.renderer {
             renderer.clear_lods();
-        }
-        if had_lod && let Some(server) = &self.integrated {
-            server.post(|g| {
-                g.save.clear_lod_caches();
-                g.levels.clear_lod_caches();
-            });
         }
     }
     /// Clears far terrain for a world or dimension change, arming the next
@@ -220,7 +272,7 @@ impl Game<'_> {
         else {
             return;
         };
-        self.clear_lod();
+        self.release_lod();
         if let Some(server) = &self.integrated {
             server.ack_lod_eviction(target);
         }
@@ -258,7 +310,7 @@ impl Game<'_> {
                 "Horizon: far terrain also reads Bobby's chunks of {}",
                 remote.level
             );
-            let registry = self.pack.assets.registry;
+            let registry = self.pack.assets.registry.clone();
             let biomes = self.res.biomes().clone();
             let dimension = &remote.dimension;
             let layout =
@@ -266,7 +318,7 @@ impl Game<'_> {
             let sky_light = dimension.has_skylight;
             let decode: terrain::DecodeChunk =
                 Box::new(move |root: &horizon_core::nbt::NamedTag| {
-                    horizon_client::save::decode_lit(root, registry, &biomes, layout, sky_light)
+                    horizon_client::save::decode_lit(root, &registry, &biomes, layout, sky_light)
                 });
             terrain::Bobby::new(bobby, decode, self.res.facts())
         });
@@ -275,11 +327,15 @@ impl Game<'_> {
             dir, bobby, validate,
         ))
     }
+    fn in_drawn_world(&self) -> bool {
+        self.renderer.is_some() && self.player.is_some() && self.title.is_none()
+    }
+    fn wants_lod(&self) -> bool {
+        self.in_drawn_world() && self.far_terrain_choice().0 > 0
+    }
     pub(super) fn prepare_lod(&mut self) {
         self.service_integrated_lod_eviction();
-        let in_world = self.renderer.is_some() && self.player.is_some() && self.title.is_none();
-        let enabled = in_world && self.far_terrain_choice().0 > 0;
-        if !enabled {
+        if !self.wants_lod() {
             if self.lod.is_some() || self.lod_source_attempted || self.lod_request.is_some() {
                 // Turning far terrain off drops its tiles here, not through
                 // `Lod::removed`: that drop is the unload the pending
@@ -292,7 +348,7 @@ impl Game<'_> {
                 );
                 self.clear_lod();
             }
-            if in_world {
+            if self.in_drawn_world() {
                 // Far terrain is off in an already-entered world: toggling it
                 // on later must not start a world-entry first-load hold.
                 self.lod_first_load = false;
@@ -312,6 +368,8 @@ impl Game<'_> {
         if (self.lod_cache_invalidated && self.server_far_terrain().is_none())
             || self.lod_source_attempted
             || self.export_server_calls_blocked()
+            // One at a time: they would share the level's files and caches.
+            || self.ending_lod.running()
         {
             return;
         }
@@ -437,17 +495,20 @@ impl Game<'_> {
     /// The integrated handoff: the columns the single-player server changed
     /// in bulk without sending them, which far terrain still drew as this
     /// window last saw them, summarized again. Keep the latest edits in the
-    /// bounded handoff while waiting for the source. These columns aren't
+    /// bounded handoff until the next far terrain is made: it may still wait
+    /// for the last one to end, or for its source. These columns aren't
     /// resident, so the initial replay of loaded chunks can't recover them.
     fn apply_handoff_lod_edits(&mut self) {
         // Only the owner has the integrated server. A split-screen guest
         // updates in the same process while the owner's lookup is pending.
-        if self.integrated.is_some() && self.remote.is_some() && self.lod_request.is_none() {
+        let waiting = self.lod.is_none() && !self.lod_source_attempted && self.wants_lod();
+        if self.integrated.is_some() && self.remote.is_some() && !waiting {
             let changed = horizon_client::lan::handoff::take_changed(self.dim.id());
             if let Some(lod) = &mut self.lod {
                 for chunk in changed {
-                    let column = (chunk.x, chunk.z);
-                    if self.world.chunks.contains_key(&column) {
+                    // A forgotten slot is no longer the source of far
+                    // terrain, even while we keep its blocks for a return.
+                    if self.streaming.is_lit(chunk.x, chunk.z) {
                         continue;
                     }
                     lod.observe(&chunk, self.res.facts());
@@ -531,7 +592,6 @@ impl Game<'_> {
             std::env::var_os("HORIZON_DEFER_HIDDEN").is_none_or(|v| v != "0")
         });
         *ENABLED
-            && self.settings.horizon.cave_culling
             && self.title.is_none()
             && self
                 .renderer
@@ -606,9 +666,7 @@ impl Game<'_> {
         // A render distance shrink releases its memory only once the unloads it causes are over:
         // the smaller view is resident already, so the first update after the change has nothing
         // left to wait for, and the unloads come later (remotely, only when the server sends them).
-        if self.release_when_settled && !unloaded.is_empty() {
-            self.release_last_unload = Some(Instant::now());
-        }
+        self.record_column_unload(!unloaded.is_empty());
         (uploads, unloaded)
     }
     /// Synchronously load or generate `key` to `FULL` status (resident and lit) in any open
@@ -777,7 +835,7 @@ impl Game<'_> {
                 let poi_claims = self.poi_claim_snapshot();
                 self.save.save_later_with_poi_claims(
                     &modified,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     world_biomes!(self),
                     self.regions.abandoned.as_deref(),
                     Some(poi_claims),
@@ -877,7 +935,9 @@ impl Game<'_> {
                         break;
                     }
                     for key in asks {
-                        if let Some(chunk) = self.world.chunks.get(&key) {
+                        if (self.remote.is_none() || self.streaming.is_lit(key.0, key.1))
+                            && let Some(chunk) = self.world.chunks.get(&key)
+                        {
                             self.lod_observe.remove(&key);
                             lod.observe(chunk, self.res.facts());
                             remaining -= 1;
@@ -888,7 +948,9 @@ impl Game<'_> {
                     && let Some(&key) = self.lod_observe.iter().next()
                 {
                     self.lod_observe.remove(&key);
-                    if let Some(chunk) = self.world.chunks.get(&key) {
+                    if (self.remote.is_none() || self.streaming.is_lit(key.0, key.1))
+                        && let Some(chunk) = self.world.chunks.get(&key)
+                    {
                         lod.observe(chunk, self.res.facts());
                     }
                 }
@@ -1033,24 +1095,38 @@ impl Game<'_> {
             renderer.set_terrain_loading(
                 arriving || (meshing && self.view_arrival.recent(now)) || sampling,
             );
-            // The smaller view a render distance drop asked for has settled:
-            // give the peak's memory back once more, now the freed sections
-            // and meshes have left every thread's heap (#19332).
+            // A distance drop already requested a release and will do so again
+            // when the smaller view settles (#19332). It covers the join too.
+            if self.release_when_settled {
+                self.release_after_join = None;
+            }
             // Far-tile removals wait in `Lod::removed_pending` for replacement
             // meshes, then upload and fade out in `Renderer` (`lod_batch_pending`),
             // so none of those states are settled yet.
-            if release_due
+            let idle = (release_due || self.release_after_join.is_some())
                 && !arriving
                 && !meshing
                 && !sampling
                 && !lod_removals_pending
-                && !renderer.lod_batch_pending()
-            {
-                self.release_when_settled = false;
-                self.release_last_unload = None;
+                && !renderer.lod_batch_pending();
+            if release_due && idle {
+                set_release_pending(
+                    &mut self.release_when_settled,
+                    &mut self.release_last_unload,
+                    false,
+                );
                 renderer.release_settled_memory();
                 self.pending_uploads.shrink_to_fit();
                 settled = true;
+            } else if release_joined_view(
+                &mut self.release_after_join,
+                radius < 0 || view_arriving,
+                idle,
+                now,
+            ) {
+                // Workers idle with pages freed by other threads after the initial load.
+                // Collect those pages, keeping the tables and renderer sized for this view.
+                horizon_threads::release_everywhere();
             }
             if let (Some(lod), Some(player)) = (&mut self.lod, &self.player) {
                 let lod_distance = far_distance.min(horizon_client::lod::MAX_CHUNKS);
@@ -1107,8 +1183,11 @@ impl Game<'_> {
         // after a render-distance drop (`follow_distances`), so shrink its
         // streaming maps and collect its heap, as the window does (#19332).
         if self.renderer.is_none() && self.release_settled_now(now) && !self.streaming.busy() {
-            self.release_when_settled = false;
-            self.release_last_unload = None;
+            set_release_pending(
+                &mut self.release_when_settled,
+                &mut self.release_last_unload,
+                false,
+            );
             if release_drops_starts(self.pregen_level(), self.dim) {
                 self.streaming.forget_kept_starts();
             }
@@ -1133,15 +1212,14 @@ impl Game<'_> {
     }
     /// A map or list keeps the room of its fullest moment. These hold an entry for each column,
     /// mob or block entity of the level, so a smaller view that has settled needs far less of it.
-    fn shrink_level_tables(&mut self) {
+    pub(in crate::game) fn shrink_level_tables(&mut self) {
         self.streaming.shrink_to_fit();
         self.world.chunks.shrink_to_fit();
         self.world.inhabited.shrink_to_fit();
         self.world.block_entities.shrink_to_fit();
         self.block_ticks.shrink_to_fit();
         self.random_tick_sections.shrink_to_fit();
-        self.portals.sections.shrink_to_fit();
-        self.portals.travel_sections.shrink_to_fit();
+        self.portals.level.shrink_to_fit();
         self.mobs.shrink_to_fit();
         self.spawners.shrink_to_fit();
     }
@@ -1158,8 +1236,7 @@ impl Game<'_> {
         self.block_ticks.trim();
         self.world.block_entities.trim();
         self.random_tick_sections.trim();
-        self.portals.sections.trim();
-        self.portals.travel_sections.trim();
+        self.portals.level.trim();
         for level in self.levels.parked.values_mut() {
             level.trim_room();
         }
@@ -1246,8 +1323,30 @@ pub(in crate::game) fn view_center(own: (i32, i32), cache: (i32, i32)) -> (i32, 
 
 #[cfg(test)]
 mod release_settled_tests {
-    use super::{record_release_unload, release_drops_starts, release_settled};
+    use super::{
+        record_release_unload, release_drops_starts, release_joined_view, release_settled,
+    };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn first_view_releases_once_even_with_intermittent_updates() {
+        let start = Instant::now();
+        let mut pending = Some(start);
+        let mut update = |waiting, idle, secs| {
+            release_joined_view(
+                &mut pending,
+                waiting,
+                idle,
+                start + Duration::from_secs(secs),
+            )
+        };
+        assert!(!update(true, false, 3));
+        assert!(!update(false, true, 5));
+        assert!(!update(false, false, 6));
+        assert!(update(false, true, 7));
+        assert!(!update(true, false, 8));
+        assert!(!update(false, true, 20));
+    }
 
     /// A render distance shrink is released only after its unloads: a smaller view already
     /// resident, with nothing unloaded yet, is not settled; an unload arms it, and the release

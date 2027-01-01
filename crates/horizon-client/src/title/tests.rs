@@ -570,6 +570,22 @@ fn delete_requires_confirmation_and_both_cancel_paths_preserve_world() {
 }
 
 #[test]
+fn a_world_that_cannot_be_deleted_shows_the_toast_over_the_list() {
+    let mut f = Fixture::new();
+    f.world("World", "World");
+    f.select();
+    f.click("Delete");
+    let open = crate::save::SessionLock::acquire(&f.title.saves.join("World")).unwrap();
+    f.click("Delete");
+    drop(open);
+    assert!(
+        matches!(&f.title.pending_toast, Some(WorldToast::DeleteFailure(folder)) if folder == "World")
+    );
+    assert!(matches!(&f.title.mode, Mode::Select { worlds, .. } if worlds.len() == 1));
+    assert!(f.title.saves.join("World/level.dat").is_file());
+}
+
+#[test]
 fn deleting_one_of_two_worlds_keeps_the_list() {
     let mut f = Fixture::new();
     f.world("One", "One");
@@ -753,9 +769,12 @@ fn failed_operations_show_error_and_leave_world_intact() {
     let mut f = Fixture::new();
     f.world("World", "World");
     f.select();
+    let icon = f.title.saves.join("World/icon.png");
+    fs::write(icon, b"icon").unwrap();
     f.click("Edit");
-    fs::remove_file(f.title.saves.join("World/level.dat")).unwrap();
-    f.click("Save");
+    let open = crate::save::SessionLock::acquire(&f.title.saves.join("World")).unwrap();
+    f.click("Reset Icon");
+    drop(open);
     assert!(matches!(f.title.mode, Mode::Error { .. }));
     f.click("Back");
     assert!(matches!(f.title.mode, Mode::Edit { .. }));
@@ -786,20 +805,22 @@ fn a_world_folder_holding_a_link_is_not_opened() {
         1
     );
     f.select();
-    assert_eq!(
-        f.click("Play Selected World"),
-        Action::None,
-        "the world opened"
+    let language = lang::Language::of(
+        "en_us",
+        [("symlink_warning.message.world".into(), "See %1$s".into())],
     );
+    let (action, _) = lang::scoped(language, || f.click("Play Selected World"));
+    assert_eq!(action, Action::None, "the world opened");
     assert!(
         matches!(
             &f.title.mode,
             Mode::Error {
                 alert: Some(Alert::Symlink),
+                message,
                 ..
-            }
+            } if message == "See https://aka.ms/MinecraftSymLinks"
         ),
-        "{:?} is not the symlink warning",
+        "{:?} is missing the symlink warning or its help address",
         f.title.mode
     );
     assert!(
@@ -1073,11 +1094,11 @@ fn offer_data_packs_with_a_feature_asks_and_the_confirm_screen_decides() {
     // Back (`onAbort`): the Data Packs screen reopens with the selection
     // it had, the confirm screen is gone.
     let atlas = atlas();
-    // confirm_experiments::footer_pair's Back, for a 480-wide screen
-    // (COLUMN_SPACING is 10).
+    // Back in the grid's last row, for a 480-wide screen (columnSpacing 10). The message is 3 to 5
+    // lines in any font, so this height is on the row.
+    let row = 190.0;
     let back_x = ((480.0_f32 - (150.0 * 2.0 + 10.0)) / 2.0).trunc() + 150.0 + 10.0 + 1.0;
-    f.title
-        .press_rules(&atlas, (back_x, 262.0 - 45.0 + 1.0), (480.0, 262.0));
+    f.title.press_rules(&atlas, (back_x, row), (480.0, 262.0));
     assert!(f.title.confirm_experiments.borrow().is_none());
     assert!(f.title.take_reopen_data_packs());
     assert_eq!(
@@ -1088,10 +1109,26 @@ fn offer_data_packs_with_a_feature_asks_and_the_confirm_screen_decides() {
     // asks for the read.
     f.title
         .offer_data_packs(&f.root, vec!["vanilla".into(), "test_feature".into()]);
+    // Escape on the packs' details goes back to the question.
+    let details = |f: &Fixture| {
+        f.title
+            .confirm_experiments
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .details
+    };
+    assert!(
+        f.title
+            .press_rules(&atlas, (240.0, row - 40.0), (480.0, 262.0))
+    );
+    assert!(details(&f));
+    f.title.escape();
+    assert!(!details(&f));
     // The Proceed button, left of the pair.
     let proceed_x = ((480.0_f32 - (150.0 * 2.0 + 10.0)) / 2.0).trunc() + 1.0;
     f.title
-        .press_rules(&atlas, (proceed_x, 262.0 - 45.0 + 1.0), (480.0, 262.0));
+        .press_rules(&atlas, (proceed_x, row), (480.0, 262.0));
     assert!(f.title.confirm_experiments.borrow().is_none());
     assert!(f.title.preparing());
     assert_eq!(
@@ -1277,9 +1314,12 @@ fn failed_world_operation_back_button_plays_the_click_sound() {
     let mut f = Fixture::new();
     f.world("World", "World");
     f.select();
+    let icon = f.title.saves.join("World/icon.png");
+    fs::write(icon, b"icon").unwrap();
     f.click("Edit");
-    fs::remove_file(f.title.saves.join("World/level.dat")).unwrap();
-    assert_eq!(f.click_with_sound("Save"), (Action::None, true));
+    let open = crate::save::SessionLock::acquire(&f.title.saves.join("World")).unwrap();
+    assert_eq!(f.click_with_sound("Reset Icon"), (Action::None, true));
+    drop(open);
     assert!(matches!(f.title.mode, Mode::Error { .. }));
     assert_eq!(f.click_with_sound("Back"), (Action::None, true));
     assert!(matches!(f.title.mode, Mode::Edit { .. }));
@@ -1316,8 +1356,7 @@ fn delete_removes_links_without_following_them() {
 #[path = "draw_cursor_tests.rs"]
 mod draw_cursor_tests;
 
-/// 26.3's en_us strings for the buttons' tooltips, standing in for the
-/// prepared resources.
+/// Test translations for title tooltips and world names without dates or version details.
 struct TooltipStrings;
 impl crate::lang::ResourceSource for TooltipStrings {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
@@ -1325,11 +1364,27 @@ impl crate::lang::ResourceSource for TooltipStrings {
             br#"{
                 "gui.friends.open.tooltip": "Friends",
                 "options.language.tooltip": "Change Language",
-                "options.accessibility.tooltip": "Accessibility Settings"
+                "options.accessibility.tooltip": "Accessibility Settings",
+                "narrator.select": "Select %s",
+                "narrator.select.world_info": "%s",
+                "selectWorld.tooltip.fromNewerVersion1": "Newer save.",
+                "selectWorld.tooltip.fromNewerVersion2": "Back up first."
             }"#
             .to_vec()
         })
     }
+}
+
+/// `WorldListEntry.getNarration` ends with the experimental note.
+#[test]
+fn an_experimental_world_is_narrated_as_one() {
+    let f = Fixture::new();
+    f.world("Exp", "Exp");
+    let mut world = only_world(&f);
+    world.experimental = true;
+    let english = crate::lang::Language::load(&[&TooltipStrings], "en_us");
+    let narrated = crate::lang::scoped(english, || super::worlds::world_narration(&world));
+    assert_eq!(narrated.0, "Select Exp. Experimental");
 }
 
 /// Draws `title` at 480 x 262 in English with the pointer at `mouse`: the
@@ -1472,6 +1527,122 @@ fn world_search_hint_is_gray_and_only_shown_empty_and_unfocused() {
     f.title.click(240.0, 60.0, (480.0, 262.0));
     assert!(!f.title.search_focused);
     assert!(!has_hint(&draw(&f.title)));
+}
+
+#[test]
+fn world_rows_keep_filtered_order_and_selection_across_draws() {
+    use crate::widgets::{self, Kind, What};
+
+    let mut f = Fixture::new();
+    f.world("A", "Hidden");
+    f.world("B", "Øcho %s");
+    f.world("C-ØCHO", "Folder match");
+    f.title.enter_singleplayer();
+    let Mode::Select { worlds, .. } = &mut f.title.mode else {
+        unreachable!()
+    };
+    worlds.sort_by(|a, b| a.folder.cmp(&b.folder));
+    worlds[2].downgrade = true;
+    f.title.type_text("øChO");
+    f.title.click(240.0, 96.0, (480.0, 262.0));
+
+    let atlas = atlas();
+    let draw = |title: &Title, size, frame| {
+        widgets::end_frame(frame);
+        widgets::set_narrating(true);
+        let mut batch = HudBatch::scratch(size);
+        let english = crate::lang::Language::load(&[&TooltipStrings], "en_us");
+        crate::lang::scoped(english, || {
+            title.draw(&atlas, &mut batch, (130.0, 60.0), true, &mut |_, _| {})
+        });
+        widgets::end_frame(frame + 1);
+        let narration = widgets::take_last_narration();
+        widgets::set_narrating(false);
+        let rows = widgets::last_labelled()
+            .into_iter()
+            .filter(|w| w.kind == Kind::Row)
+            .map(|w| (w.label, w.x, w.y))
+            .collect::<Vec<_>>();
+        let spoken = |r: widgets::Row| (r.index, r.narration);
+        let list = narration
+            .items
+            .into_iter()
+            .find_map(|item| match item.what {
+                What::List {
+                    total,
+                    hovered,
+                    selected,
+                    ..
+                } => Some((total, hovered.map(spoken), selected.map(spoken))),
+                _ => None,
+            });
+        (rows, list, narration.tooltip)
+    };
+    assert_eq!(
+        draw(&f.title, [480, 262], 101),
+        (
+            vec![
+                ("Øcho %s".into(), 105.0, 51.0),
+                ("Folder match".into(), 105.0, 87.0)
+            ],
+            Some((
+                2,
+                Some((0, "Select Øcho %s".into())),
+                Some((1, "Select Folder match".into()))
+            )),
+            None,
+        )
+    );
+
+    // Scroll one row. Only the folder match has a downgrade warning.
+    f.title.scroll_worlds(-2.0, (130.0, 60.0), (480.0, 149.0));
+    assert_eq!(
+        draw(&f.title, [480, 149], 103),
+        (
+            vec![("Folder match".into(), 105.0, 51.0)],
+            Some((
+                2,
+                Some((1, "Select Folder match".into())),
+                Some((1, "Select Folder match".into()))
+            )),
+            Some("Newer save. Back up first.".into()),
+        )
+    );
+
+    // The same search after a rename and resize must use the current saves.
+    let Mode::Select { worlds, .. } = &mut f.title.mode else {
+        unreachable!()
+    };
+    worlds[1].name = "Renamed".into();
+    assert_eq!(
+        draw(&f.title, [520, 262], 105),
+        (
+            vec![("Folder match".into(), 125.0, 51.0)],
+            Some((
+                1,
+                Some((0, "Select Folder match".into())),
+                Some((0, "Select Folder match".into()))
+            )),
+            Some("Newer save. Back up first.".into()),
+        )
+    );
+    f.title.search.clear();
+    assert_eq!(
+        draw(&f.title, [520, 262], 107),
+        (
+            vec![
+                ("Hidden".into(), 125.0, 51.0),
+                ("Renamed".into(), 125.0, 87.0),
+                ("Folder match".into(), 125.0, 123.0)
+            ],
+            Some((
+                3,
+                Some((0, "Select Hidden".into())),
+                Some((2, "Select Folder match".into()))
+            )),
+            None,
+        )
+    );
 }
 
 #[test]
@@ -2087,6 +2258,10 @@ fn world_with_nothing_to_recover_from_is_listed_but_never_opened() {
         .find(|b| b.label == "Attempt to Restore")
         .unwrap();
     assert!(!restore.enabled);
+    assert_eq!(
+        f.title.button_tooltip(restore.id),
+        Some("recover_world.no_fallback")
+    );
     // Pressed anyway, attemptRestore fails without touching the files.
     f.title.attempt_restore(worlds[0].clone());
     assert!(matches!(
@@ -2315,6 +2490,10 @@ fn a_customized_world_asks_for_a_backup_before_it_opens() {
             ..
         }
     ));
+    // The narrator reads the question on the screen, then its warning.
+    let narrated = f.title.narration().unwrap().title;
+    assert!(narrated.starts_with("Customized worlds are no longer supported"));
+    assert!(narrated.ends_with("We're sorry for the inconvenience!"));
     // BackupConfirmScreen: Create Backup and Load, I Know What I'm Doing!, Cancel.
     assert_eq!(
         f.click("I Know What I'm Doing!"),
@@ -4160,4 +4339,20 @@ fn init_children_measures_the_notice_before_its_first_draw() {
     for (child, (x, y)) in children.iter().zip(f.title.ban_buttons.get()) {
         assert_eq!(child.bounds, [x, y, 100.0, 20.0]);
     }
+}
+
+/// `WorldSelectionList.loadLevels`: a saves folder that does not read is an error, not "no
+/// worlds" and its Create New World; Escape stays and Cancel goes to the title.
+#[test]
+fn an_unreadable_saves_folder_opens_the_error_screen() {
+    let mut f = Fixture::new();
+    fs::remove_dir(&f.title.saves).unwrap();
+    fs::write(&f.title.saves, "a file").unwrap();
+    f.title.enter_singleplayer();
+    f.title.escape();
+    assert_eq!(f.title.mode.id(), "error");
+    let cancel = f.title.buttons(640.0, 480.0).remove(0);
+    f.title
+        .click(cancel.x + 1.0, cancel.y + 1.0, (640.0, 480.0));
+    assert!(matches!(f.title.mode, Mode::Main));
 }

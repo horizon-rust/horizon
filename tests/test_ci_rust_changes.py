@@ -12,7 +12,7 @@ from tools import release_train
 from tools.ci.rust_changes import (
     EMBEDDED, MACOS_MODULES, PLATFORM_CODE, UNKNOWN_CHANGE, changed_entries, changed_paths, declared_internals, mentions,
     needs_android, needs_extension_pair, needs_launcher, needs_macos_lint, needs_mod_api, needs_rust,
-    needs_rust_alone, needs_server_build, needs_tooling, needs_wgpu_hal, needs_windows_wasm_cache, selections,
+    needs_rust_alone, needs_sdk, needs_server_build, needs_tooling, needs_wgpu_hal, needs_windows_wasm_cache, selections,
 )
 
 
@@ -60,6 +60,16 @@ class RustChangesTests(unittest.TestCase):
         # Plain documentation still selects nothing, the book's own pages included.
         self.assertFalse(needs_rust(["docs/setup.md", "docs/modding/src/introduction.md", "README.md"]))
 
+    def test_documentation_read_by_rust_tests_selects_rust(self):
+        for path in [
+            "docs/hosting.md", "docs/horizon-ctl-commands.md", "docs/api/launch-reference.md",
+            "docs/api/server-reference.md", "docs/api/shaders-reference-0.2.md",
+            "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
+        ]:
+            with self.subTest(path=path):
+                self.assertTrue(needs_rust([path]))
+                self.assertTrue(needs_rust_alone([path]))
+
     def test_launcher_checks_follow_the_crates_it_builds(self):
         for path in ["crates/horizon-client/src/game.rs", "launcher/docs/a.md",
                      "launcher/README.md", "website/src/index.html", "tools/pr_ready.py"]:
@@ -91,6 +101,22 @@ class RustChangesTests(unittest.TestCase):
         self.assertTrue(needs_launcher(["tools/ci/install_rust.sh"]))
         self.assertTrue(needs_rust(["tools/ci/install_rust.sh"]))
         self.assertEqual(selections([("M", "tools/ci/install_rust.sh")])["rust_required"], True)
+
+    def test_staged_sdk_follows_game_sources_generator_inputs_and_toolchain(self):
+        for path in ("crates/horizon-client-render/src/gfx/pack_post/terrain.rs", "crates/horizon-core/Cargo.toml",
+                     "crates/horizon-mod-api-gen/internals.txt", "crates/horizon-mod-vocab/changes/hook.toml",
+                     "tools/prebuilt_game.py", "tools/sdk_api_source.py", "tools/ci/rust-version", "Cargo.toml", UNKNOWN_CHANGE):
+            self.assertTrue(needs_sdk([path]), path)
+        self.assertFalse(needs_sdk(["docs/ci-runners.md", "crates/horizon-core/README.md", "launcher/src/lib.rs",
+                                    "launcher/Cargo.toml", "tools/lab.py", "tests/test_prebuilt_game.py"]))
+
+    def test_sdk_follows_patched_dependencies_and_compile_time_inputs(self):
+        for path in ("third_party/naga/src/lib.rs", "crates/horizon-client-render/src/entity.wgsl",
+                     "crates/horizon-mod-package/src/sdk/package-format", "docs/anticheat.md",
+                     "crates/horizon-mod-api-gen/coverage-notes.md"):
+            self.assertTrue(needs_sdk([path]), path)
+        self.assertFalse(needs_sdk(["third_party/naga/README.md", "docs/media/village.webp",
+                                    "crates/horizon-protocol/tools/audit_retained_std.py"]))
 
     def test_the_server_build_clippy_follows_the_client_crates_and_manifests(self):
         for path in ["crates/horizon-world/src/lib.rs", "crates/horizon-perf/src/lib.rs", "tools/parity.py",
@@ -173,7 +199,7 @@ class RustChangesTests(unittest.TestCase):
         for path in [
             "crates/horizon-client-input/src/clipboard.rs", "crates/horizon-client-render/src/android_runtime.rs",
             "crates/horizon-client/src/game.rs", "crates/horizon-client-lib/Cargo.toml",
-            "crates/horizon-client-debug/src/debug_keys.rs",
+            "crates/horizon-client-debug/src/debug_keys.rs", "crates/horizon-client-services/src/desktop.rs",
             "crates/horizon-system/src/lib.rs", "crates/horizon-threads/src/lib.rs", "Cargo.toml", "Cargo.lock",
             ".cargo/config.toml", "rust-toolchain.toml", "tools/ci/rust-version",
             ".github/workflows/ci.yml", ".github/workflows/android-arm64.yml",

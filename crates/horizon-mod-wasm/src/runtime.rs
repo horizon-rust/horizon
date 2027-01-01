@@ -15,7 +15,7 @@ mod threads_tests;
 use crate::{
     Refusal,
     boundary::{Cx, Frame, serve},
-    link::{Group, Member},
+    link::{Group, Layout, Member},
 };
 use mod_api::{
     HookId,
@@ -252,13 +252,32 @@ pub(crate) fn test_engine() -> Engine {
 pub(crate) fn engine_config() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
     without_threads(&mut config);
+    // iOS forbids runtime executable code generation (W^X / JIT) on physical
+    // devices; target Pulley bytecode (already compiled into wasmtime).
+    // Physical iOS also rejects Wasmtime's default 4 GiB virtual memory
+    // reservation per linear memory with ENOMEM (os error 12), and Pulley's
+    // interpreter eagerly allocates `max_wasm_stack` per Store (128 MiB x 49
+    // mods OOMs `Store::new`).
+    #[cfg(target_os = "ios")]
+    let max_wasm_stack = 2 * 1024 * 1024;
+    #[cfg(not(target_os = "ios"))]
+    let max_wasm_stack = horizon_guest_stack::GUEST_STACK_BYTES;
+    #[cfg(target_os = "ios")]
+    {
+        config
+            .target("pulley64")
+            .expect("wasmtime pulley64 target is enabled");
+        config.signals_based_traps(false);
+        config.memory_reservation(0);
+        config.memory_guard_size(0);
+        config.memory_reservation_for_growth(1 << 20);
+        config.memory_may_move(true);
+    }
     config.epoch_interruption(ENGINE_CONFIG.1);
-    config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
+    config.max_wasm_stack(max_wasm_stack);
     // Wasmtime validates this bound even for synchronous engines. No async
     // support or fiber execution is enabled by setting its size.
-    config.async_stack_size(
-        horizon_guest_stack::GUEST_STACK_BYTES + horizon_guest_stack::HOST_HEADROOM,
-    );
+    config.async_stack_size(max_wasm_stack + horizon_guest_stack::HOST_HEADROOM);
     config
 }
 
@@ -268,16 +287,23 @@ struct EpochState {
     stopped: bool,
     engines: Vec<wasmtime::EngineWeak>,
     active_calls: usize,
+    /// Whether the ticker waits for [`EpochTicker::enter`] to wake it.
+    parked: bool,
     #[cfg(test)]
     ticks: u64,
 }
 
-/// Shared epoch ticker for all Wasm engines: parks idle on a condvar while no guest call is
-/// running, and ticks every 1 ms only while at least one [`EpochCallGuard`] is live.
+/// Shared epoch ticker for all Wasm engines: ticks every 1 ms, only while at least one
+/// [`EpochCallGuard`] is live, and parks on a condvar once none was for [`IDLE_TICKS`]. Calls come
+/// by the hundred per tick and frame and last microseconds: waking the ticker at the start and end
+/// of each cost more than many of the calls.
 struct EpochTicker {
     state: Mutex<EpochState>,
     wake: Condvar,
 }
+
+/// How many 1 ms rounds without a guest call the ticker stays up for before it parks.
+const IDLE_TICKS: u32 = 50;
 
 static EPOCH_TICKER: EpochTicker = EpochTicker::new();
 
@@ -290,6 +316,7 @@ impl EpochTicker {
                 stopped: false,
                 engines: Vec::new(),
                 active_calls: 0,
+                parked: false,
                 #[cfg(test)]
                 ticks: 0,
             }),
@@ -312,13 +339,23 @@ impl EpochTicker {
 
     fn run(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle = 0;
         loop {
-            while state.active_calls == 0 {
-                #[cfg(test)]
-                if state.stopped {
-                    return;
+            if state.active_calls > 0 {
+                idle = 0;
+            } else if idle < IDLE_TICKS {
+                idle += 1;
+            } else {
+                state.parked = true;
+                while state.active_calls == 0 {
+                    #[cfg(test)]
+                    if state.stopped {
+                        return;
+                    }
+                    state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
                 }
-                state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                state.parked = false;
+                idle = 0;
             }
             let deadline = Instant::now() + Duration::from_millis(1);
             while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -329,14 +366,11 @@ impl EpochTicker {
                 if remaining.is_zero() {
                     break;
                 }
-                let (next, wait_result) = self
+                state = self
                     .wake
                     .wait_timeout(state, remaining)
-                    .unwrap_or_else(|e| e.into_inner());
-                state = next;
-                if state.active_calls == 0 || wait_result.timed_out() {
-                    break;
-                }
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
             }
             #[cfg(test)]
             if state.stopped {
@@ -362,7 +396,7 @@ impl EpochTicker {
     fn enter(&self) -> EpochCallGuard<'_> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.active_calls += 1;
-        if state.active_calls == 1 {
+        if state.parked {
             self.wake.notify_one();
         }
         EpochCallGuard { ticker: self }
@@ -389,9 +423,6 @@ impl Drop for EpochCallGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.ticker.state.lock().unwrap_or_else(|e| e.into_inner());
         state.active_calls -= 1;
-        if state.active_calls == 0 {
-            self.ticker.wake.notify_one();
-        }
     }
 }
 
@@ -456,6 +487,25 @@ static OUTSIDE_GUEST: std::sync::LazyLock<mod_api::PayloadBusy> =
         thread: Arc::from("<unknown thread>"),
         held_millis: 0,
     });
+
+/// Waits a moment for another thread's call to leave a group; `since` is when the wait began.
+/// The server's tick and the frame share a mod's group and most calls last microseconds, so a
+/// sleep of a whole millisecond, once per contended call, stretched both many times over. Only a
+/// call that turns out long is slept on.
+fn await_turn(since: Instant) {
+    let waited = since.elapsed();
+    if waited < Duration::from_micros(20) {
+        for _ in 0..32 {
+            std::hint::spin_loop();
+        }
+    } else if waited < Duration::from_micros(200) {
+        std::thread::yield_now();
+    } else if waited < Duration::from_millis(5) {
+        std::thread::sleep(Duration::from_micros(100));
+    } else {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
 
 struct Running {
     group: Mutex<Group<State>>,
@@ -710,6 +760,8 @@ pub struct WasmMod {
 
 #[derive(Clone)]
 struct ModuleResources {
+    /// Load-time subscription metadata for this member, shared with its proxies.
+    client_packets: Option<Arc<[String]>>,
     /// Also available to a proxy before it borrows the group's store so it
     /// can lend only the host that this revision received.
     revision: u32,
@@ -1192,6 +1244,14 @@ impl WasmMod {
         self.resources.revision
     }
 
+    pub(crate) fn selected_client_packets(&self) -> Option<&[String]> {
+        self.resources.client_packets.as_deref()
+    }
+
+    pub(crate) fn set_client_packets(&mut self, packets: Option<Arc<[String]>>) {
+        self.resources.client_packets = packets;
+    }
+
     pub(crate) fn check_prepared_hooks(&self, hooks: &[Option<HookId>]) -> Result<(), String> {
         // Asking a handler for its subscriptions can stop the mod (`refuse_changed`).
         if self.is_stopped() {
@@ -1290,16 +1350,20 @@ impl WasmMod {
         members: &[Member<'_>],
         cache: Option<&crate::module_cache::ModuleCache>,
     ) -> Result<Vec<Self>, Refusal> {
-        Self::instantiate_using(engine, memory_mib, members, cache, None)
+        let layouts = Layout::read_together(engine, members, cache)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(Refusal::from_link)?;
+        Self::instantiate_using(engine, memory_mib, members, layouts, None)
     }
 
-    /// Links `members` into one group. `uses` names every call their sources use
+    /// Links `members`, read as `layouts`, into one group. `uses` names every call their sources use
     /// ([`crate::calls::check`]); without it any changed call refuses them.
     pub(crate) fn instantiate_using(
         engine: &Engine,
         memory_mib: u32,
         members: &[Member<'_>],
-        cache: Option<&crate::module_cache::ModuleCache>,
+        layouts: Vec<Layout>,
         uses: Option<&horizon_mod_package::manifest::UsedCalls>,
     ) -> Result<Vec<Self>, Refusal> {
         horizon_guest_stack::check_current().map_err(|error| Refusal::Runtime(error.into()))?;
@@ -1410,7 +1474,7 @@ impl WasmMod {
                 }
             }
         };
-        let mut group = Group::link_cached_with(store, members, cache, compiled, resolve)
+        let mut group = Group::link_read_with(store, members, layouts, compiled, resolve)
             .map_err(|error| denied.take().unwrap_or_else(|| Refusal::from_link(error)))?;
         let _epoch_guard = epoch_guard;
         group.store.data_mut().memory = Some(group.memory);
@@ -1432,7 +1496,7 @@ impl WasmMod {
                 .map_err(load)?
                 .call(&mut group.store, ())
                 .map_err(load)?;
-            let hashing = crate::calls::of_core(layout).ok_or(Refusal::Layout {
+            let (hashing, newest) = crate::calls::of_core(layout).ok_or(Refusal::Layout {
                 built: layout,
                 game: *mod_api::wire::LAYOUT,
             })?;
@@ -1445,7 +1509,7 @@ impl WasmMod {
             let mut table = calls_of(&mut group.store, group.memory, &input, &hook)
                 .map_err(|e| Refusal::Runtime(format!("{name}: its calls: {e:#}")))?;
             table.sort();
-            let (revision, game) = hashing.revision_of(&table);
+            let (revision, game) = hashing.revision_of(&table, newest);
             group.store.data_mut().revision = revision;
             let older = crate::calls::check(game, &table, &calls, &unlinked, uses)?;
             for call in &older.stale {
@@ -1496,6 +1560,7 @@ impl WasmMod {
                 subscribed: &[],
                 listeners: &[],
                 resources: ModuleResources {
+                    client_packets: None,
                     revision,
                     released: Arc::default(),
                     prepared_releases: Arc::default(),
@@ -1597,6 +1662,7 @@ impl WasmMod {
         if resumed.is_none() {
             // Start the busy timeout on contention, not on the uncontended hot path.
             let mut start: Option<Instant> = None;
+            let mut contended: Option<Instant> = None;
             loop {
                 // Publish the holder under the same mutex used by contention snapshots.
                 // This closes the gap between taking the group and naming its current call.
@@ -1654,7 +1720,7 @@ impl WasmMod {
                     break;
                 }
                 drop(holder);
-                std::thread::sleep(Duration::from_millis(1));
+                await_turn(*contended.get_or_insert_with(Instant::now));
             }
         }
         // Deferred releases run only on a top-level call: a resumed nested call is still
@@ -1770,7 +1836,11 @@ impl WasmMod {
                 w.put(&handler);
             }
             args(&mut w);
-            if let Some(what) = w.take_left_out() {
+            // A call that can't be encoded never reaches the mod, so it gets no list at all.
+            let dropped = w.take_left_out();
+            if let Some(what) = dropped
+                && w.error().is_none()
+            {
                 left_out(store.data_mut(), &self.id, what);
             }
             self.invoke(&mut store, id, &w, &mut output)?;
@@ -1800,14 +1870,25 @@ impl WasmMod {
             }
             _ => None,
         };
-        // An export added after the mod was built: the mod has none, which is no failure.
-        let absent = matches!(result, Err(CallError::Refused(_)))
-            && self.resources.missing.binary_search(&id).is_ok();
-        if absent {
+        // An export added after the mod was built: the mod has none. An argument holding a case
+        // added after it was built (`WireError::Newer`): the mod can't be told of this call,
+        // which never reaches it. Neither is a failure.
+        let skipped = match &result {
+            Err(CallError::Refused(_)) if self.resources.missing.binary_search(&id).is_ok() => {
+                Some(format!("{} was built before export {id}", self.id))
+            }
+            Err(CallError::Refused(error)) => match error.downcast_ref::<WireError>() {
+                Some(newer @ WireError::Newer(_)) => {
+                    Some(format!("{} hook {id}: {newer}", self.id))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(why) = skipped {
             drop(panic_stop);
             drop(resources);
             drop(scope);
-            let why = format!("{} was built before export {id}", self.id);
             note(why.clone());
             return Ok(CallOutcome::Failed(why));
         }

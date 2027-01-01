@@ -2,7 +2,7 @@
 //! offscreen renderer: what its arenas hold of a section, read back, is what the mesher handed
 //! over.
 use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
-use crate::game::native_hooks::particle_count_tests::frame_scene;
+use crate::game::native_hooks::particle_count_tests::{frame_event_loop, frame_scene_on};
 use horizon_client::chunk::Chunk;
 use horizon_client::mesher::{Mesher, SectionMesh};
 use std::time::Duration;
@@ -27,7 +27,7 @@ fn pack(shadow: bool) -> horizon_shader_api::Report {
     check(&Pack::from_files(files.into_iter().collect()).unwrap()).unwrap()
 }
 
-fn install(game: &mut super::Game<'_>, shadow: bool) {
+pub(in crate::game) fn install(game: &mut super::Game<'_>, shadow: bool) {
     let renderer = game.renderer.as_mut().unwrap();
     let pack = (
         pack(shadow),
@@ -76,7 +76,7 @@ fn mesh(game: &super::Game<'_>, sy: i32) -> SectionMesh {
 }
 
 /// A frame drawn, after the game's own work before it (the pack's inputs).
-fn frame(game: &mut super::Game<'_>) {
+pub(in crate::game) fn frame(game: &mut super::Game<'_>) {
     game.render_and_flip(Duration::from_secs_f64(1.0 / 60.0))
         .unwrap();
 }
@@ -112,8 +112,20 @@ fn held_as_handed(game: &mut super::Game<'_>, key: (i32, i32, i32), case: &str) 
 
 /// The offscreen game with a section of stone, water, glass, a torch and a lantern, whose
 /// uploads the renderer keeps copies of: the event loop holding the window, and the section.
-fn scene(game: &mut super::Game<'_>) -> (winit::event_loop::EventLoop<()>, (i32, i32, i32)) {
-    let event_loop = frame_scene(game);
+pub(in crate::game) fn scene(
+    game: &mut super::Game<'_>,
+) -> (winit::event_loop::EventLoop<()>, (i32, i32, i32)) {
+    let event_loop = frame_event_loop();
+    let key = scene_on(game, &event_loop);
+    (event_loop, key)
+}
+
+/// [`scene`] in a window of `event_loop`.
+pub(in crate::game) fn scene_on(
+    game: &mut super::Game<'_>,
+    event_loop: &winit::event_loop::EventLoop<()>,
+) -> (i32, i32, i32) {
+    frame_scene_on(game, event_loop);
     for x in -1..=1 {
         for z in -1..=1 {
             let mut chunk = Chunk::empty(x, z);
@@ -143,11 +155,11 @@ fn scene(game: &mut super::Game<'_>) -> (winit::event_loop::EventLoop<()>, (i32,
     game.world.set(12, 63, 10, lantern).unwrap();
     let sy = (62 - game.world.bottom_y()).div_euclid(16);
     game.renderer.as_mut().unwrap().keep_capture_copies(true);
-    (event_loop, (0, sy, 0))
+    (0, sy, 0)
 }
 
 /// Section `key` meshed as the game asks now, uploaded, and a frame drawn.
-fn upload(game: &mut super::Game<'_>, key: (i32, i32, i32)) {
+pub(in crate::game) fn upload(game: &mut super::Game<'_>, key: (i32, i32, i32)) {
     let mesh = mesh(game, key.1);
     game.renderer.as_mut().unwrap().upload(key, &mesh);
     frame(game);
@@ -607,8 +619,8 @@ fn sections_without_looks_are_dropped_when_looks_turn_on() {
     });
 }
 
-/// A post-only pack can use merged solid terrain. A pack that takes any terrain
-/// pass needs the original faces and their sources, even when replacing it in place.
+/// Only packs that draw solid terrain in the main view or the shadow map need
+/// individual solid faces. Translucent faces keep their sources through every switch.
 #[test]
 #[ignore = "daily"]
 fn iris_terrain_passes_restore_individual_faces_and_sources() {
@@ -639,10 +651,21 @@ fn iris_terrain_passes_restore_individual_faces_and_sources() {
             }
         }
         let mut translucent = None;
-        for pass in [None, Some("gbuffers_terrain"), None, Some("gbuffers_water")] {
+        for (pass, draws_solid) in [
+            (None, false),
+            (Some("gbuffers_terrain"), true),
+            (None, false),
+            (Some("shadow"), true),
+            (Some("gbuffers_water"), false),
+            (Some("gbuffers_terrain"), true),
+            (Some("shadow_water"), false),
+        ] {
             let files = tempfile::tempdir().unwrap();
             let dir = files.path().join("shaders");
             std::fs::create_dir(&dir).unwrap();
+            if matches!(pass, Some("shadow" | "shadow_water")) {
+                std::fs::write(dir.join("shaders.properties"), "shadow.enabled=true\n").unwrap();
+            }
             for program in ["composite"].into_iter().chain(pass) {
                 std::fs::write(
                     dir.join(format!("{program}.vsh")),
@@ -658,6 +681,11 @@ fn iris_terrain_passes_restore_individual_faces_and_sources() {
             let (props, _) = read_properties(&pack, &mut macros);
             let renderer = game.renderer.as_mut().unwrap();
             let post = renderer.translate_pack(&pack, "", &props, &macros).unwrap();
+            match pass {
+                Some("gbuffers_water") => assert!(post.water.is_some()),
+                Some("shadow_water") => assert!(post.shadow_water.is_some()),
+                _ => {}
+            }
             renderer
                 .set_shader_pack(0, Some(post), &[])
                 .unwrap()
@@ -680,11 +708,11 @@ fn iris_terrain_passes_restore_individual_faces_and_sources() {
                 .iter()
                 .filter(|quad| quad.iter().all(|v| v.pos[1] == 7.0))
                 .count();
-            if pass.is_some() {
+            if draws_solid {
                 assert_eq!(tops, 64, "{pass:?}");
                 assert_eq!(section.solid_sources.len(), section.solid.len() / 4);
             } else {
-                assert_eq!(tops, 1);
+                assert_eq!(tops, 1, "{pass:?}");
                 assert!(section.solid_sources.is_empty());
             }
             assert!(!section.translucent_sources.is_empty());

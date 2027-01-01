@@ -170,6 +170,8 @@ impl Launcher {
     }
 
     pub(super) fn select_instance(&mut self, instance: &Instance) {
+        self.picker.open = false;
+        self.picker.builds.select(&instance.id);
         // A native build's warning names the mods of the instance it was opened for.
         self.pending_consent = None;
         self.settings.instance =
@@ -773,16 +775,20 @@ impl Launcher {
                 .into_any_element(),
         ));
         let mut tiles: Vec<AnyElement> = Vec::new();
-        let tile = |id: String, chosen: bool| {
-            div()
-                .id(SharedString::from(id))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(40.))
-                .rounded(px(theme::RADIUS))
-                .when(chosen, |d| d.bg(t.accent.opacity(0.18)))
-                .cursor_pointer()
+        let tile = |id: String, name: SharedString, chosen: bool| {
+            let el = crate::keyboard(
+                div()
+                    .id(SharedString::from(id.clone()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(40.))
+                    .rounded(px(theme::RADIUS))
+                    .when(chosen, |d| d.bg(t.accent.opacity(0.18)))
+                    .cursor_pointer(),
+                &t,
+            );
+            crate::a11y::radio(id, el, name, chosen)
         };
         let instance =
             editing_id.and_then(|id| self.instances.list.iter().find(|i| i.id == id).cloned());
@@ -796,32 +802,40 @@ impl Launcher {
         let pictured = picture.is_some();
         if let Some(image) = picture {
             tiles.push(
-                tile("instance-icon-picture".into(), true)
-                    .child(instance_icons::centred(image, 28., self.scale))
-                    .into_any_element(),
+                tile(
+                    "instance-icon-picture".into(),
+                    tr("Instance picture").into(),
+                    true,
+                )
+                .child(instance_icons::centred(image, 28., self.scale))
+                .into_any_element(),
             );
         }
         // Nothing chosen: the instance's mark (its loader's, Horizon's), when it has one.
         let mark = instance.as_ref().and_then(|i| self.instance_mark(i, 28.));
         tiles.push(
-            tile("instance-icon-none".into(), icon.is_none() && !pictured)
-                .overflow_hidden()
-                .child(match mark {
-                    Some(mark) => instance_icons::centred(mark, 28., self.scale).into_any_element(),
-                    None => text(theme::MICRO)
-                        .text_size(px(8.5))
-                        .text_color(t.muted)
-                        .child(tr("NONE"))
-                        .into_any_element(),
-                })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(d) = &mut this.instances.dialog {
-                        d.icon = None;
-                        d.picture = Some(None);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element(),
+            tile(
+                "instance-icon-none".into(),
+                tr("Automatic").into(),
+                icon.is_none() && !pictured,
+            )
+            .overflow_hidden()
+            .child(match mark {
+                Some(mark) => instance_icons::centred(mark, 28., self.scale).into_any_element(),
+                None => text(theme::MICRO)
+                    .text_size(px(8.5))
+                    .text_color(t.muted)
+                    .child(tr("NONE"))
+                    .into_any_element(),
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(d) = &mut this.instances.dialog {
+                    d.icon = None;
+                    d.picture = Some(None);
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
         );
         for name in TEXTURES {
             let Some(image) = self.texture_image(name, 28.) else {
@@ -829,35 +843,43 @@ impl Launcher {
             };
             let chosen = !pictured && icon == Some(Icon::Texture(name.into()));
             tiles.push(
-                tile(format!("instance-icon-{name}"), chosen)
-                    // The well under the picture, unless it is the chosen one: the tile's tint
-                    // marks it.
-                    .when(!chosen, |d| d.bg(t.well))
-                    .child(gpui::img(image).size(px(28.)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(d) = &mut this.instances.dialog {
-                            d.icon = Some(Icon::Texture(name.into()));
-                            d.picture = Some(None);
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                tile(
+                    format!("instance-icon-{name}"),
+                    trf("Texture: {name}", &[("name", name)]).into(),
+                    chosen,
+                )
+                // The well under the picture, unless it is the chosen one: the tile's tint
+                // marks it.
+                .when(!chosen, |d| d.bg(t.well))
+                .child(gpui::img(image).size(px(28.)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(d) = &mut this.instances.dialog {
+                        d.icon = Some(Icon::Texture(name.into()));
+                        d.picture = Some(None);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
         for hex in COLOURS {
             let chosen = !pictured && icon == Some(Icon::Colour(hex.into()));
             let rgb = u32::from_str_radix(&hex[1..], 16).unwrap_or(0);
             tiles.push(
-                tile(format!("instance-icon-{hex}"), chosen)
-                    .child(div().size(px(28.)).bg(gpui::rgb(rgb)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(d) = &mut this.instances.dialog {
-                            d.icon = Some(Icon::Colour(hex.into()));
-                            d.picture = Some(None);
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                tile(
+                    format!("instance-icon-{hex}"),
+                    trf("Colour {hex}", &[("hex", hex)]).into(),
+                    chosen,
+                )
+                .child(div().size(px(28.)).bg(gpui::rgb(rgb)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(d) = &mut this.instances.dialog {
+                        d.icon = Some(Icon::Colour(hex.into()));
+                        d.picture = Some(None);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
         let choose = shell::action("instance-picture", shell::Action::Quiet, &t)
@@ -951,7 +973,8 @@ impl Launcher {
         .max_w(px(600.))
         .child(body)
         .child(foot);
-        Some(crate::pad_nav::viewport_scope(
+        Some(crate::pad_nav::viewport_scope(crate::a11y::dialog(
+            "instance-dialog",
             div()
                 .id("instance-dialog")
                 .absolute()
@@ -969,7 +992,12 @@ impl Launcher {
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .occlude()
                 .child(card),
-        ))
+            if editing {
+                tr("Edit instance")
+            } else {
+                tr("New instance")
+            },
+        )))
     }
 
     /// The Play page's row for the selected instance: its folder, and changing, copying or
@@ -1043,10 +1071,6 @@ impl Launcher {
                 ),
             )
             .children(self.delete_button(&instance, cx));
-        #[cfg(target_os = "linux")]
-        let actions = div()
-            .child(actions)
-            .child(self.steam_shortcuts(&instance, cx));
         Some(index_row(
             n,
             tr("Instance"),

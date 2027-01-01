@@ -29,13 +29,21 @@ impl Screen {
 }
 
 impl Game<'_> {
-    /// A press on a screen that `takes_presses`, to that screen.
-    pub(super) fn screen_press(&mut self, event: &winit::event::KeyEvent) {
+    /// `screen_press` on a key's fields, for a press no window event
+    /// carries (the touch aux grid's synthetic keys).
+    pub(in crate::game) fn screen_press_code(
+        &mut self,
+        key: winit::keyboard::KeyCode,
+        logical_key: &winit::keyboard::Key,
+        text: Option<&str>,
+    ) {
+        let shortcut =
+            self.edit_shortcut_key(logical_key, winit::keyboard::PhysicalKey::Code(key), true);
         match self.screen {
-            Screen::Social => self.social_key(event),
-            Screen::CommandBlock => self.command_block_key(event),
-            Screen::DebugOptions => self.debug_options_key(event),
-            Screen::BlockEditor => self.block_editor_key(event),
+            Screen::Social => self.social_key_code(key, shortcut, text),
+            Screen::CommandBlock => self.command_block_key_code(key, shortcut, text),
+            Screen::DebugOptions => self.debug_options_key_code(key, logical_key, text),
+            Screen::BlockEditor => self.block_editor_key_code(key, shortcut, text),
             _ => {}
         }
     }
@@ -539,7 +547,7 @@ impl Game<'_> {
                 &label,
                 active,
                 hover,
-                false,
+                is_focused,
                 action,
                 agent_id,
             );
@@ -635,7 +643,13 @@ impl Game<'_> {
                 self.set_screen(Screen::ServerLinks);
             }
             // ConfirmLinkScreen.confirmLink(this, CommonLinks...) on the pause screen.
-            12 => self.confirm_trusted_link(BUGS_LINK, Screen::Paused),
+            12 => {
+                #[cfg(feature = "horizon-extras")]
+                let url = crate::game::bugs_link::product_bugs_link();
+                #[cfg(not(feature = "horizon-extras"))]
+                let url: Option<String> = None;
+                self.confirm_trusted_link(url.as_deref().unwrap_or(BUGS_LINK), Screen::Paused);
+            }
             13 => self.confirm_trusted_link(feedback_link(), Screen::Paused),
             // PauseScreen: `new SocialInteractionsScreen(this)`. A stale
             // focus does not press it off a multiplayer server.
