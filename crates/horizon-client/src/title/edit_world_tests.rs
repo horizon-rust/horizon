@@ -158,3 +158,55 @@ fn conversion_journal_refuses_biome_region_adoption() {
     assert!(err.contains("re-run the conversion"), "{err}");
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
+
+/// `WorldListEntry.editWorld`: a world holding a symbolic link shows the symlink warning over the list.
+#[cfg(unix)]
+#[test]
+fn a_world_holding_a_symbolic_link_is_not_edited() {
+    let mut f = Fixture::new();
+    f.world("World", "World");
+    f.title.enter_singleplayer();
+    f.title.select_world_at(240.0, 60.0, (480.0, 262.0));
+    let link = f.title.saves.join("World/link");
+    std::os::unix::fs::symlink(&f.title.saves, link).unwrap();
+    f.click(&lang::get_or("selectWorld.edit", "Edit"));
+    assert!(matches!(
+        &f.title.mode,
+        Mode::Error { alert: Some(Alert::Symlink), return_to, .. }
+            if matches!(**return_to, Mode::Select { .. })
+    ));
+    assert!(f.title.pending_toast.is_none());
+}
+
+/// `WorldListEntry.editWorld` and `EditWorldScreen.onRename`: a world another instance opened
+/// meanwhile shows the access toast on the list, before its screen opens or once it is renamed.
+#[test]
+fn a_world_opened_elsewhere_is_neither_edited_nor_renamed() {
+    let mut f = Fixture::new();
+    f.world("World", "World");
+    f.title.enter_singleplayer();
+    let refused = |f: &mut Fixture| {
+        assert!(matches!(f.title.mode, Mode::Select { .. }));
+        assert!(matches!(
+            f.title.pending_toast.take(),
+            Some(WorldToast::AccessFailure(folder)) if folder == "World"
+        ));
+    };
+    let edit = lang::get_or("selectWorld.edit", "Edit");
+    let lock = |f: &Fixture| crate::save::SessionLock::acquire(&f.title.saves.join("World"));
+
+    f.title.select_world_at(240.0, 60.0, (480.0, 262.0));
+    let open = lock(&f).unwrap();
+    f.click(&edit);
+    refused(&mut f);
+    drop(open);
+
+    // The refreshed list greys Edit out until it is read again.
+    f.title.enter_singleplayer();
+    f.title.select_world_at(240.0, 60.0, (480.0, 262.0));
+    f.click(&edit);
+    assert!(matches!(f.title.mode, Mode::Edit { .. }));
+    let _open = lock(&f).unwrap();
+    f.title.confirm_edit();
+    refused(&mut f);
+}

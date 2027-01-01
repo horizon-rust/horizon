@@ -1,6 +1,7 @@
 //! Server-side region scheduling, resident turns, watchdog, and region teardown.
 
 use super::*;
+use crate::game::initial_spawn::SpawnWait;
 
 /// Whether the level's world phases run by regions on threads of their own. Off unless asked for by name:
 /// `HORIZON_REGIONS=1` (`[regions] enabled = true` in `server.toml` sets it; `0` or unset is off), so the generic
@@ -267,6 +268,7 @@ impl Game<'_> {
             if let Some(link) = w.regions.link.clone() {
                 w.own_region_streaming(&link);
             }
+            self.region_born(&mut w, id);
             for (_, parcel) in self
                 .take_arrivals_by(|d, c| (d == dim && regions.of_chunk(c) == Some(k)).then_some(()))
             {
@@ -392,6 +394,7 @@ impl Game<'_> {
         // The waiting joins' areas where regions hold the ground: only their streamers may load it.
         let joins = self.join_area_in_regions(&set.shared);
         self.regions.join_ready.retain(|c| joins.contains(c));
+        self.regions.join_failed.retain(|c| joins.contains(c));
         for slot in &mut set.games {
             // What is for its next tick, whether or not it is in a tick now: the night skip's wake-up, a save the
             // server ran since, a native mod's packets for its players.
@@ -555,7 +558,11 @@ impl Game<'_> {
                 }
                 match w.server_player_spawn(p.3, &mut p.1) {
                     Ok(feet) => p.5 = Some(feet),
-                    Err(c) if owned(c) => w.regions.join_load.push(c),
+                    Err(SpawnWait::Loading(c)) if owned(c) => w.regions.join_load.push(c),
+                    Err(SpawnWait::Failed(c)) if owned(c) => {
+                        w.regions.join_load.push(c);
+                        self.regions.join_failed.insert(c);
+                    }
                     Err(_) => {}
                 }
             }
@@ -563,8 +570,12 @@ impl Game<'_> {
         for &c in joins {
             if owned(c) {
                 w.regions.join_load.push(c);
-                if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
+                if w.streaming.never_ready(&w.world, c.0, c.1) {
+                    self.regions.join_ready.remove(&c);
+                    self.regions.join_failed.insert(c);
+                } else if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
                     self.regions.join_ready.insert(c);
+                    self.regions.join_failed.remove(&c);
                 }
             }
         }
@@ -680,6 +691,14 @@ impl Game<'_> {
         why: &str,
     ) {
         let mut slot = set.games.remove(k);
+        slot.look();
+        // The regions it split off before it failed are whole: they stay, with their players.
+        for b in std::mem::take(&mut slot.born) {
+            let mut born = Slot::new(b.game, b.id);
+            born.conns = b.conns;
+            born.fresh = true;
+            set.games.push(born);
+        }
         slot.cell
             .abandoned
             .store(true, std::sync::atomic::Ordering::Release);
@@ -693,91 +712,78 @@ impl Game<'_> {
                 "regions: region {uid}'s last writes are not on the disk yet: they are still queued"
             );
         }
-        // The regions it split off before it failed are whole: they stay.
-        for b in std::mem::take(&mut slot.born) {
-            let mut born = Slot::new(b.game, b.id);
-            born.conns = b.conns;
-            born.fresh = true;
-            set.games.push(born);
-        }
         let reason = horizon_protocol::text::translatable("multiplayer.disconnect.generic", &[]);
-        let mut kicked = 0;
-        match game.or_else(|| slot.game.take()) {
-            Some(mut w) => {
-                // Its maps are the server's to save (the shared table holds what its players made):
-                // bring its ids home before it is forgotten, as a normal landing does
-                // (`take_region_back`), or the next map made reuses one of theirs.
-                self.take_maps_back(&mut w);
-                // What can still be saved of it is: its waiting pearls go back to the game that
-                // owns their chunk, before the game is forgotten below.
-                self.take_waiting_pearls_back(&mut w);
-                // Rescue held/waiting crossing parcels back to the server game so entities handed
-                // over by another region (never written to disk yet) aren't dropped with the dead
-                // game.
-                let dim = w.dim;
-                for mut parcel in w.regions.crossing.drain_parcels() {
-                    if parcel.dim.is_none() {
-                        parcel.dim = Some(dim);
-                    }
-                    self.regions.crossing.waiting.push(parcel);
+        let mut gone = Vec::new();
+        if let Some(mut w) = game.or_else(|| slot.game.take()) {
+            // Its maps are the server's to save (the shared table holds what its players made):
+            // bring its ids home before it is forgotten, as a normal landing does
+            // (`take_region_back`), or the next map made reuses one of theirs.
+            self.take_maps_back(&mut w);
+            // What can still be saved of it is: its waiting pearls go back to the game that
+            // owns their chunk, before the game is forgotten below.
+            self.take_waiting_pearls_back(&mut w);
+            // Rescue held/waiting crossing parcels back to the server game so entities handed
+            // over by another region (never written to disk yet) aren't dropped with the dead
+            // game.
+            let dim = w.dim;
+            for mut parcel in w.regions.crossing.drain_parcels() {
+                if parcel.dim.is_none() {
+                    parcel.dim = Some(dim);
                 }
-                for (_, parcel) in w.take_arrivals_by(|_, _| Some(())) {
-                    self.give_arrivals(parcel);
-                }
-                if let Some(shell) = w.lan.as_mut() {
-                    kicked = shell.hub.drop_all_unsaved(&reason);
-                }
-                w.release_region_layout();
-                // It may hold anything half done: it is not dropped (a drop may write), only forgotten.
-                std::mem::forget(w);
+                self.regions.crossing.waiting.push(parcel);
             }
-            None => {
-                if let Some(host) = self.lan.as_mut() {
-                    let gone: Vec<(u32, u128, i32, String, horizon_client::lan::PlayerSender)> =
-                        slot.players
-                            .iter()
-                            .map(|p| {
-                                let name = slot
-                                    .status
-                                    .iter()
-                                    .find(|s| s.uuid == p.uuid)
-                                    .map(|s| s.name.clone())
-                                    .unwrap_or_default();
-                                (p.conn, p.uuid, p.id as i32, name, p.sender.clone())
-                            })
-                            .collect();
-                    kicked = gone.len();
-                    host.hub.drop_away_players(gone, &reason);
-                }
+            for (_, parcel) in w.take_arrivals_by(|_, _| Some(())) {
+                self.give_arrivals(parcel);
             }
+            if let Some(shell) = w.lan.as_mut() {
+                gone.extend(shell.hub.guests.iter().map(|g| g.conn));
+                shell.hub.drop_all_unsaved(&reason);
+            }
+            w.release_region_layout();
+            // It may hold anything half done: it is not dropped (a drop may write), only forgotten.
+            std::mem::forget(w);
         }
-        // Their connections' events are the server's again: it holds no player for them, so they go nowhere.
-        let conns = std::mem::take(&mut slot.conns);
+        // Whoever its hub could not drop: all of them when its thread still holds it.
         if let Some(host) = self.lan.as_mut() {
+            gone.extend((host.hub).drop_away_players(&slot.cell.abandoned, &reason));
+        }
+        let kicked = gone.len();
+        // Their connections' events are the server's again: it holds no player for them, so they go nowhere.
+        // Who left it for another game since its last report is that game's.
+        let mut conns = std::mem::take(&mut slot.conns);
+        conns.extend(gone);
+        if let Some(host) = self.lan.as_mut() {
+            conns.retain(|&c| !host.hub.lan.shared.roster_has(c));
             host.hub.release_away_conns(&conns);
         }
         for &c in &conns {
             self.forget_away_conn(c);
         }
+        // One it split off in the tick that failed or hangs never comes: it goes with it.
+        let mut lost = self.regions.tasks.born_of(uid);
+        lost.retain(|id| set.games.iter().all(|other| other.uid != *id));
+        lost.push(uid);
         // Its chunks are nobody's: the server's streamer, or the region that grows over them, reads them from
         // disk.
         self.streaming.lent = None;
         let shared = Arc::clone(&set.shared);
         Arc::make_mut(&mut set.lent)
-            .retain(|&c| shared.map.owner_of_chunk(c).is_none_or(|o| o.id != uid));
+            .retain(|&c| (shared.map.owner_of_chunk(c)).is_none_or(|o| !lost.contains(&o.id)));
         self.streaming.lent = Some(Arc::clone(&set.lent));
-        // First the queues, then the ground: whoever finds no owner there any more gets behind what waited for it.
-        self.regions
-            .tasks
-            .merge_region(uid, crate::game::region_tasks::SERVER);
-        set.shared.map.release_all(uid);
-        // Nothing can be queued for it now: the portal arrivals its game still holds are this game's.
-        self.take_over_arrivals(uid);
+        for &id in &lost {
+            // First the queues, then the ground: whoever finds no owner there any more gets behind what waited for it.
+            self.regions
+                .tasks
+                .merge_region(id, crate::game::region_tasks::SERVER);
+            set.shared.map.release_all(id);
+            // Nothing can be queued for it now: the portal arrivals its game still holds are this game's.
+            self.take_over_arrivals(id);
+            // The raids and the End's fight it held go on in the server's game, and in the region that owns their
+            // ground when one does.
+            self.recover_level_owned(id);
+        }
         self.tickets
             .give_portal_tickets(std::mem::take(&mut slot.portal));
-        // The raids and the End's fight it held go on in the server's game, and in the region that owns their
-        // ground when one does.
-        self.recover_level_owned(uid);
         // Hung path: its game is still on its thread and nothing of it could be taken back above, but
         // the shared map-id counter it advanced is the server's: the saved last id follows it, so the
         // next map made (here or after a restart) does not collide with one its players made.
@@ -859,6 +865,7 @@ impl Game<'_> {
         self.route_region_chat(Some(&mut set));
         self.streaming.lent = None;
         self.regions.join_ready.clear();
+        self.regions.join_failed.clear();
         // Everything is home: the server's streamer owns the level again, once the regions' chunks are in.
         self.streaming.set_own(None);
         // One still ticking is waited for (the watchdog's limit at most: one that hangs or failed is let go alone),

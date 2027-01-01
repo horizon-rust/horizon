@@ -1652,6 +1652,7 @@ impl Renderer {
                 // stage blends commutatively; here off-screen sectors are
                 // clipped by the rasterizer instead.
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                self.cloud_rebuild.near.draw(&mut pass);
                 if let Some(draw) = &cloud_draw {
                     draw.draw(&mut pass);
                 } else {
@@ -1723,7 +1724,7 @@ impl Renderer {
                     world_primitives::STAGES - 1,
                 );
             }
-            if hand_in_world && HAND_DEPTH_CLEARS_IN_A_PASS {
+            if hand_in_world && hand_depth_clears_in_a_pass(&self.info) {
                 // The attachment's clear leaves the depth the reset below would write,
                 // without filling every pixel.
                 drop(pass);

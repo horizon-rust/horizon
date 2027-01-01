@@ -313,6 +313,7 @@ impl Hooks for Probe {
             "minecraft:chest",
             "minecraft:composter",
             "minecraft:decorated_pot",
+            "minecraft:ender_chest",
         ] {
             let key = r.block_key(block);
             let probe = self.clone();
@@ -662,7 +663,11 @@ fn pull_chooses_the_first_slot_after_extract_and_not_an_existing_stack() {
                 vec![Some(ItemStack::new("minecraft:diamond", 1)), None],
             );
             probe.rules.lock().unwrap().release_first = false;
-            game.hoppers.get_mut(&HOPPER).unwrap().cooldown = 0;
+            game.block_activity
+                .hoppers
+                .get_mut(&HOPPER)
+                .unwrap()
+                .cooldown = 0;
             game.tick_hopper(HOPPER);
             assert_eq!((count(game, HOPPER, 0), count(game, HOPPER, 1)), (1, 1));
         },
@@ -814,6 +819,29 @@ fn dropper_commits_refused_insertion_and_its_storage_notifications() {
     );
 }
 
+/// An ender chest block is no vanilla container, so a mod's storage on it is asked.
+#[test]
+#[ignore = "daily"]
+fn a_hopper_asks_a_mods_storage_on_an_ender_chest() {
+    fixture(
+        "game::machines::native_items::storage_attempt_tests::a_hopper_asks_a_mods_storage_on_an_ender_chest",
+        |game, _, probe| {
+            place(game, ABOVE, "minecraft:ender_chest");
+            game.world
+                .block_entities
+                .insert(ABOVE, BlockEntity::Chest(vec![None; 27]));
+            hopper(game, vec![None; 5]);
+            {
+                let mut rules = probe.rules.lock().unwrap();
+                rules.nontransactional = true;
+                rules.external = vec![None, None];
+            }
+            game.tick_hopper(HOPPER);
+            assert!(trace(&probe).contains(&"face:Down".to_owned()));
+        },
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn vanilla_container_provider_and_entity_never_ask_their_storage() {
@@ -823,7 +851,7 @@ fn vanilla_container_provider_and_entity_never_ask_their_storage() {
             use crate::game::minecarts::{CartKind, Minecart};
             for target in ["minecraft:chest", "minecraft:composter", "minecraft:air"] {
                 hopper(game, vec![None; 5]);
-                game.hoppers.clear();
+                game.block_activity.hoppers.clear();
                 place(game, ABOVE, target);
                 game.world.block_entities.remove(&ABOVE);
                 game.carts.clear();
@@ -1110,7 +1138,7 @@ fn pushes_use_only_the_opposite_face_for_each_hopper_facing() {
                         None,
                     ],
                 );
-                game.hoppers.clear();
+                game.block_activity.hoppers.clear();
                 storage(game, target, vec![None; 2]);
                 probe.rules.lock().unwrap().accept = Some("minecraft:stone");
                 game.tick_hopper(HOPPER);

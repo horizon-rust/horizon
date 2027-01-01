@@ -264,7 +264,10 @@ impl Containers<'_> {
     fn view(&self, pos: Pos, blocked_chests: bool) -> Option<View> {
         let state = self.world.block(pos.0, pos.1, pos.2);
         let name = self.name(state);
-        if is_composter(name) {
+        if is_composter(horizon_client::block_entity_types::acts_as(
+            name,
+            self.registry.template(name),
+        )) {
             let level = self.prop(state, "level").and_then(|l| l.parse().ok())?;
             return Some(View {
                 parts: Parts::One((pos, usize::from(level != 7))),
@@ -290,9 +293,10 @@ impl Containers<'_> {
         // Non-container block entities (signs, banners, beacons, skulls, etc.,
         // or beehives/campfires/brushables) are not `Container`s
         // (HopperBlockEntity.getContainerAt), so a dropper drops in front of
-        // them and a hopper leaves them alone.
+        // them and a hopper leaves them alone. Nor is an ender chest: its
+        // items are the player's.
         let size = entity.slots().len();
-        if size == 0 {
+        if size == 0 || name == ENDER_CHEST {
             return None;
         }
         let kind = match (entity, name) {
@@ -827,7 +831,8 @@ pub(super) fn shelf_signal(
     direction: Direction,
 ) -> Option<i32> {
     let info = registry.state(state)?;
-    let chiseled = info.name == "minecraft:chiseled_bookshelf";
+    let chiseled = horizon_client::block_entity_types::factory_acts_as(&info.name)
+        == "minecraft:chiseled_bookshelf";
     if !chiseled && !info.name.ends_with("_shelf") {
         return None;
     }

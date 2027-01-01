@@ -335,6 +335,25 @@ fn solid_terrain_splits_on_apple_and_intel_integrated_gpus() {
     assert!(!splits(gpu(discrete, vulkan, 0x10de, "GeForce RTX 4060")));
 }
 
+/// The hand's depth clears in a pass of its own on x86 desktops, except on Intel's integrated
+/// GPUs under Vulkan, where the extra pass was measured to cost more than the draw.
+#[test]
+fn hand_depth_clears_in_a_pass_except_on_intel_integrated_vulkan() {
+    use wgpu::{Backend, DeviceType};
+    let clears = |kind, backend, vendor| {
+        let mut info = adapter(kind);
+        (info.backend, info.vendor) = (backend, vendor);
+        super::hand_depth_clears_in_a_pass(&info)
+    };
+    let (shared, discrete) = (DeviceType::IntegratedGpu, DeviceType::DiscreteGpu);
+    assert!(!clears(shared, Backend::Vulkan, 0x8086));
+    let desktop = super::HAND_DEPTH_CLEARS_IN_A_PASS;
+    assert_eq!(clears(shared, Backend::Dx12, 0x8086), desktop);
+    assert_eq!(clears(discrete, Backend::Vulkan, 0x8086), desktop);
+    assert_eq!(clears(shared, Backend::Vulkan, 0x1002), desktop);
+    assert_eq!(clears(discrete, Backend::Vulkan, 0x10de), desktop);
+}
+
 /// GPU culling is offered where the device draws counts the GPU wrote and runs compute
 /// shaders with storage buffers enough, outside OpenGL, where vanilla frames
 /// are never drawn flat, and never
@@ -907,7 +926,7 @@ fn a_chosen_api_without_a_gpu_tries_the_others_before_software() {
     use super::{GraphicsApi, device_search};
     use wgpu::Backends;
     let (v, d, g) = (Backends::VULKAN, Backends::DX12, Backends::GL);
-    let search = |api, os, arch| device_search(api, os, arch, false, false);
+    let search = |api, os, arch| device_search(api, os, arch, false, false, false);
     // #18291: DirectX 12, which the launcher picks after Vulkan or OpenGL crashed in the
     // driver, never goes back to either: its GPU, then WARP.
     assert_eq!(
@@ -934,10 +953,43 @@ fn a_chosen_api_without_a_gpu_tries_the_others_before_software() {
     let all = Backends::default();
     for (os, env) in [("windows", true), ("macos", false)] {
         assert_eq!(
-            device_search(GraphicsApi::Vulkan, os, "x86_64", env, false),
+            device_search(GraphicsApi::Vulkan, os, "x86_64", env, false, false),
             [(vec![all], false), (vec![all], true)]
         );
     }
+}
+/// #32817: after an API hung or crashed in the search, Auto asks it last: a Fermi GPU goes from
+/// DirectX 12, which has only WARP there, to OpenGL.
+#[test]
+fn a_held_api_asks_the_skipped_one_last() {
+    use super::{GraphicsApi, device_search};
+    use wgpu::Backends;
+    let (v, d, g) = (Backends::VULKAN, Backends::DX12, Backends::GL);
+    let held = |api, os| device_search(api, os, "x86_64", false, false, true);
+    assert_eq!(
+        held(GraphicsApi::Dx12, "windows"),
+        [
+            (vec![d], false),
+            (vec![g], false),
+            (vec![d], true),
+            (vec![v], true)
+        ]
+    );
+    // DirectX 12 hung.
+    assert_eq!(
+        held(GraphicsApi::OpenGl, "windows"),
+        [
+            (vec![g], false),
+            (vec![v], false),
+            (vec![g], true),
+            (vec![d], true)
+        ]
+    );
+    // Vulkan hung or crashed, and a PC without OpenGL has nothing else.
+    assert_eq!(
+        held(GraphicsApi::OpenGl, "linux"),
+        [(vec![g], false), (vec![g], true), (vec![v], true)]
+    );
 }
 #[test]
 fn exclusive_recovery_skips_failed_backends_in_the_machines_auto_order() {
@@ -957,7 +1009,7 @@ fn exclusive_recovery_never_reopens_a_failed_backend_inside_another_search() {
         (GraphicsApi::OpenGl, Backends::GL),
     ] {
         assert_eq!(
-            device_search(api, "windows", "x86_64", false, true),
+            device_search(api, "windows", "x86_64", false, true, false),
             [(vec![backend], false), (vec![backend], true)]
         );
     }

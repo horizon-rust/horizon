@@ -13,7 +13,7 @@ else:
     import design_gate as gate
 
 REVIEW = "architecture-review"
-OPTIONS = {**gate.LABELS, REVIEW: ("0052cc", "Request one advisory Greptile architecture review")}
+OPTIONS = {**gate.LABELS, REVIEW: ("0052cc", "Optional AI opinion from Greptile. Decides nothing")}
 WIRE = "capability or wire contract"
 RECENT = """
 query($owner: String!, $name: String!, $label: String!, $after: String) {
@@ -32,7 +32,8 @@ def request_review(item, signals, decision, mode):
     if REVIEW in gate.labels(item) or item["draft"] or item["base"]["ref"] != "main":
         return False
     targets = {"capabilities": {WIRE}, "mod-api": gate.API_SIGNALS}
-    return bool(item["state"] == "open" and decision.token and
+    # Automatic requests are reserved for PRs with a reviewed design proposal.
+    return bool(item["state"] == "open" and decision.label in ("needs-design", "design-approved") and decision.token and
                 (mode == "budgeted" or set(signals).intersection(targets.get(mode, ()))))
 
 
@@ -72,12 +73,7 @@ def review(api, event, mode):
 
 
 def add_labels(api, n, add):
-    for name in add - api.existing_labels():
-        try:
-            api.create_label(name, *OPTIONS[name])
-        except RuntimeError:
-            if name not in api.existing_labels():
-                raise
+    gate.pr_labels.ensure_labels(api, {name: OPTIONS[name] for name in add})
     api.add(n, sorted(add))
 
 
@@ -92,16 +88,17 @@ def publish(api, event, mode):
     item = event.get("issue") or event["pull_request"]
     n = item["number"]
     is_pr = "pull_request" in event or "pull_request" in item
-    signals = []
+    signals, optional = [], False
     if is_pr:
         decision, item, comments, signals = api.evaluate(n)
     else:
         item, comments = api.issue(n)
         command = gate.latest(comments, api.reviewers, {item["user"]["id"]})
         decision = gate.issue_decision(item, comments, api.reviewers) if gate.proposal(item) or command else gate.Decision()
+        optional = gate.optional_design(item, command)
     if item["state"] != "open":
         return
-    sync_labels(gate.pr_labels.Api(api.repo), n, gate.labels(item), decision)
+    sync_labels(gate.pr_labels.Api(api.repo), n, gate.labels(item), gate.Decision() if optional else decision)
     old = next((c for c in comments if (c.get("user") or {}).get("id") == gate.ACTIONS_ID
                 and (c.get("body") or "").endswith(gate.MARK)), None)
     if not decision.label and old is None:
@@ -111,9 +108,15 @@ def publish(api, event, mode):
             print("review=true", file=out)
     info = [f"🤖 Agent: **Mod-first review** · `{decision.label}`", decision.message] if decision.label else [
         "🤖 Agent: **Mod-first review** · The change that prompted this review is gone."]
+    if optional:
+        info = ["🤖 Agent: **Mod-first review** · A design is only needed for new features or mod API. Other work can be "
+                "claimed as it is.", decision.message]
     if signals:
         info.append("Detected " + ", ".join(signals) + ".")
-    if is_pr and decision.label:
+    if is_pr and decision.label in ("needs-architecture", "architecture-approved"):
+        info.append(f"Head `{item['head']['sha']}`. One review on this PR covers the internal change. "
+                    "After approval, re-run any failed checks.")
+    elif is_pr and decision.blocked:
         info.append(f"Head `{item['head']['sha'][:12]}`. After issue approval, comment `/design check` here. "
                     "After scope approval, re-run any failed checks.")
     info.append(f"[Design guide](https://github.com/{api.repo}/blob/main/{gate.GUIDE}) · "
@@ -127,5 +130,8 @@ def publish(api, event, mode):
 
 if __name__ == "__main__":
     action = review if sys.argv[1:] == ["--review"] else publish
-    action(gate.Github(os.environ["REPO"]), json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()),
-           os.getenv("GREPTILE_ARCHITECTURE", ""))
+    try:
+        action(gate.Github(os.environ["REPO"]), json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()),
+               os.getenv("GREPTILE_ARCHITECTURE", ""))
+    except gate.ns.Refused as error:
+        sys.exit(str(error))

@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    Lookup,
+    Prefetch,
+    Startup,
+}
+
 impl SaveDir {
     /// Every chunk coordinate already persisted on disk for this dimension.
     /// Reads only the 4 KiB Anvil location header per region file,
@@ -110,13 +117,18 @@ impl SaveDir {
     /// Whether the saved chunk at `x, z` is old ([`Self::old_chunk_bits`]'s test), from its
     /// record alone: false for a chunk not saved.
     pub fn is_old_chunk(&self, x: i32, z: i32) -> bool {
-        self.old_chunk_probe(x, z, false).unwrap_or(false)
+        self.old_chunk_probe(x, z, Probe::Lookup).unwrap_or(false)
+    }
+
+    pub(crate) fn warm_map_chunk(&self, chunk: ChunkPos) {
+        self.old_chunk_probe(chunk.x, chunk.z, Probe::Startup);
     }
 
     /// Keep a distant search out of the gameplay file cache. A speculative read
     /// must neither report failures nor read a native backend out of order.
     /// On a race or error the search itself takes the usual locked path.
-    pub(super) fn old_chunk_probe(&self, x: i32, z: i32, prefetch: bool) -> Option<bool> {
+    fn old_chunk_probe(&self, x: i32, z: i32, mode: Probe) -> Option<bool> {
+        let prefetch = mode != Probe::Lookup;
         let key = (x, z);
         let sequence = {
             let cache = self.old_chunks.lock().ok()?;
@@ -142,7 +154,7 @@ impl SaveDir {
                 .ok()
                 .map(|root| root.is_some_and(|root| record_is_old(&root)));
         }
-        let probe = match self.anvil_old_chunk(x, z) {
+        let probe = match self.anvil_old_chunk(x, z, mode) {
             Some(probe) => probe,
             None if prefetch => return None,
             None => OldProbe {
@@ -160,6 +172,9 @@ impl SaveDir {
             // Enough for three full radius-50 searches. Each answer holds
             // at most eight names and 256 bytes of key text.
             if cache.single.len() >= 32768 {
+                if mode == Probe::Startup {
+                    return Some(old);
+                }
                 cache.single.clear();
             }
             cache.single.insert(key, probe);
@@ -178,7 +193,7 @@ impl SaveDir {
             .is_none_or(|starts| starts.iter().any(|key| names.contains(key)))
     }
 
-    pub(super) fn anvil_old_chunk(&self, x: i32, z: i32) -> Option<OldProbe> {
+    fn anvil_old_chunk(&self, x: i32, z: i32, mode: Probe) -> Option<OldProbe> {
         if self.backend.is_some() {
             return None;
         }
@@ -195,6 +210,8 @@ impl SaveDir {
         };
         let pos = ChunkPos::new(x, z);
         let record = match cached {
+            // The idle worker must never hold a gameplay file across I/O.
+            Some(_) if mode == Probe::Startup => return None,
             Some(None) => None,
             Some(Some(file)) => file.try_lock().ok()?.read(pos).ok()?,
             None => {
@@ -214,7 +231,8 @@ impl SaveDir {
             }
         };
         let Some(record) = record else {
-            return Some(OldProbe::default());
+            // Do not fill the cache with guesses about unexplored terrain.
+            return (mode != Probe::Startup).then(OldProbe::default);
         };
         let (root, mut starts) = record.structure_probe(Limits::chunks()).ok()?;
         let old = record_is_old(&root);
@@ -239,7 +257,7 @@ impl SaveDir {
                 crate::parallel::helper_lanes().min(8),
                 |part| {
                     let c = part[0];
-                    self.old_chunk_probe(c.x, c.z, true);
+                    self.old_chunk_probe(c.x, c.z, Probe::Prefetch);
                 },
             );
         }
@@ -464,6 +482,8 @@ impl SaveDir {
             .map_or_else(|| horizon_core::biome::obfuscate_seed(0), |c| c.biome_seed);
         let pos = ChunkPos::new(chunk.x, chunk.z);
         let layout = chunk.layout();
+        // The level's lowest and highest block; the column may have more.
+        let (floor, top) = (self.shape.min_y, self.shape.min_y + self.shape.height - 1);
         let mut neighbours = HashMap::new();
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -480,13 +500,8 @@ impl SaveDir {
                 let Some(Tag::List(sections)) = root.tag.get("sections") else {
                     continue;
                 };
-                let per_block = number(root.tag.get("DataVersion")).is_some_and(|v| v >= 5116);
-                for section in sections {
-                    if let Some(y) = number(section.get("Y"))
-                        && let Some(palette) = section_biomes(section, biomes, per_block)
-                    {
-                        neighbours.insert((key, y as i32), palette);
-                    }
+                for (y, palette) in sampled_biomes(&root.tag, sections, biomes) {
+                    neighbours.insert((key, y), palette);
                 }
             }
         }
@@ -496,19 +511,30 @@ impl SaveDir {
             layout.height(),
             seed,
             |[x, y, z]| {
-                let y = y.clamp(layout.min_y() >> 2, (layout.max_y() - 1) >> 2);
-                if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 2)) {
-                    let index = if palette.strategy().entries() == 64 {
-                        (y & 3) << 4 | (z & 3) << 2 | (x & 3)
+                // `ChunkAccess.getBiome`: a cell above the level reads its highest block.
+                let y = (y * 4).clamp(floor, top);
+                if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 4)) {
+                    let found = biome_at(palette, [x * 4, y, z * 4]);
+                    // A chunk that a Horizon build of December 2026 upgraded can have the table's
+                    // first biome in its outermost cells, where the column goes on past the level.
+                    // It never got to the last height here, so a biome 0 there is the chunk's own.
+                    let further_in = if y < floor + 4 && layout.min_y() < floor {
+                        [floor + 2; 2]
+                    } else if y > top - 4 && layout.max_y() > top + 1 {
+                        [top - 3, top - 6]
                     } else {
-                        (y & 3) << 10 | (z & 3) << 6 | (x & 3) << 2 | 0x222
+                        return found;
                     };
-                    return palette.get(index as usize);
+                    if found != 0 || palette.strategy().entries() == 64 {
+                        return found;
+                    }
+                    let ids = further_in.map(|y| biome_at(palette, [x * 4, y, z * 4]));
+                    return ids.into_iter().find(|&id| id != 0).unwrap_or(0);
                 }
                 // At the edge of saved terrain extend the last available cell.
                 let x = x.wrapping_sub(pos.x.wrapping_mul(4)).clamp(0, 3);
                 let z = z.wrapping_sub(pos.z.wrapping_mul(4)).clamp(0, 3);
-                u32::from(chunk.biome(x * 4 + 2, y * 4 + 2, z * 4 + 2))
+                u32::from(chunk.biome(x * 4 + 2, y, z * 4 + 2))
             },
         ) else {
             return;
@@ -648,15 +674,14 @@ impl SaveDir {
     ) -> Option<SavedNoiseBiomes> {
         let root = self.read_record("region", x, z)?;
         let status = ChunkStatus::parse(&record_status(&root.tag)?).ok()?;
-        let layout = self.shape.column();
         Some(SavedNoiseBiomes {
-            layout,
-            sections: noise_biomes(&root.tag, biomes, layout)?,
+            shape: self.shape,
+            sections: noise_biomes(&root.tag, biomes, self.shape)?,
             status,
             // `decode_proto` upgrades saved blocks even when it cannot read the retrogen.
             upgrading: (root.tag.get("retrogen")).is_some_and(|data| {
                 BelowZeroRetrogen::from_nbt(data).is_ok()
-                    || holds_saved_blocks(&root.tag, registry, layout)
+                    || holds_saved_blocks(&root.tag, registry, self.shape.column())
             }),
         })
     }
@@ -683,8 +708,7 @@ impl SaveDir {
             return Ok(None);
         };
         let tables = self.tables.get().map(|t| &**t);
-        let Some(mut proto) = decode_proto(&root, registry, biomes, tables, self.shape.column())
-        else {
+        let Some(mut proto) = decode_proto(&root, registry, biomes, tables, self.shape) else {
             if self.backend.is_none() && self.decode_full_chunk(&root, registry, biomes).is_some() {
                 return Err(Unread { whole: true });
             }

@@ -245,12 +245,15 @@ impl Game<'_> {
                     self.world
                         .block(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
                 let mob = self.mobs.iter().find(|m| {
+                    let (lo, hi) = (m.bounds().min_position(), m.bounds().max_position());
                     m.alive()
                         && (t.left_owner || !ridden.contains(&Who::Mob(m.id)))
-                        && (m.position.x - p.x).abs() < m.kind.width / 2.0 + 0.125
-                        && (m.position.z - p.z).abs() < m.kind.width / 2.0 + 0.125
-                        && p.y >= m.position.y
-                        && p.y <= m.position.y + m.kind.height
+                        && p.x > lo.x - 0.125
+                        && p.x < hi.x + 0.125
+                        && p.z > lo.z - 0.125
+                        && p.z < hi.z + 0.125
+                        && p.y >= lo.y
+                        && p.y <= hi.y
                 });
                 // A player (`canHitEntity`: not the thrower before it has left
                 // them), the box grown by the 0.3 pick margin.
@@ -511,8 +514,9 @@ impl Game<'_> {
     }
     /// `HealOrHarmMobEffect.applyInstantaneousEffect` with a source (a
     /// potion or a cloud): indirectMagic, not plain magic, credited to the
-    /// mob or the guest that threw it when there is one.
-    fn apply_indirect_effect_action(&mut self, a: EffectAction, owner: &PotionOwner) {
+    /// mob or the guest that threw it when there is one. Its harm knocks the player
+    /// back from `at`, where the potion landed or the cloud is.
+    fn apply_indirect_effect_action(&mut self, a: EffectAction, owner: &PotionOwner, at: Vec3) {
         let a = match a {
             EffectAction::Hurt("minecraft:magic", amount) => {
                 let thrower = owner
@@ -541,7 +545,29 @@ impl Game<'_> {
             }
             a => a,
         };
-        self.apply_effect_action_by(a, owner.entity);
+        // `getOwner` is null once the mob is gone: the difficulty then scales nothing.
+        let living_cause = owner.attacker.is_some_and(|id| {
+            self.mob_index
+                .get(&self.mobs, id)
+                .is_some_and(|m| !m.removed)
+        });
+        if self.apply_effect_action_by(a, owner.entity, living_cause)
+            && let Some(p) = self.player.as_mut()
+        {
+            // `LivingEntity.dealDefaultKnockback`. A thrown potion pushes from where it is, not
+            // along its flight (`AbstractThrownPotion.calculateHorizontalHurtKnockbackDirection`).
+            let (xd, zd) = (at.x - p.position.x, at.z - p.position.z);
+            p.health.indicate_damage(xd, zd, p.yaw);
+            let attack = self.current_attack();
+            let damage_type = "minecraft:indirect_magic";
+            let source = HurtSource {
+                damage_type,
+                causing: owner.entity,
+                direct: attack.projectile_direct(damage_type),
+                position: Some(at.components()),
+            };
+            self.knock_back_player(f64::from(0.4_f32), xd, zd, source, &attack, 0.0);
+        }
     }
     /// A splash potion's effects on the player in place, by their distance,
     /// for the stack's `potion_duration_scale`. `ThrownSplashPotion.onHitAsPotion`
@@ -579,7 +605,7 @@ impl Game<'_> {
                         if let Some(a) =
                             horizon_client::effects::instant(e.id, e.amplifier, intensity)
                         {
-                            self.apply_indirect_effect_action(a, owner);
+                            self.apply_indirect_effect_action(a, owner, at);
                         }
                     } else {
                         let d = (intensity * f64::from(e.duration) * duration_scale + 0.5) as i32;
@@ -681,7 +707,19 @@ impl Game<'_> {
             };
             self.potion_hit_block(stack, cell, face, who);
         }
-        self.affect_entities_around(stack, at, owner.player);
+        // Projectile hits already carry the potion's id and NBT. A potion in its
+        // own tick has no enclosing attack, so resolve its thrower here.
+        let mut attack = if self.combat.attack().projectile_is_potion
+            && self.combat.attack().attacker == owner.entity
+        {
+            self.current_attack()
+        } else if owner.entity != 0 {
+            self.attack_of(owner.entity)
+        } else {
+            Default::default()
+        };
+        attack.projectile_is_potion = true;
+        self.affect_entities_around(stack, at, owner.player, &attack);
         let lingering = &*stack.item == "minecraft:lingering_potion";
         // AbstractThrownPotion.onHit: level event 2007 and sound 1054 for a
         // potion with instant effects, 2002 and 1053 otherwise.
@@ -803,18 +841,10 @@ impl Game<'_> {
                 hits.push((i, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
-        // The thrower's attack, for each player's own turn. A potion that lands in its own tick
-        // has none around it; one nobody threw goes on in what is there, which names the potion.
-        let attack = match owner.entity {
-            0 => None,
-            id if self.combat.attack().attacker == id => Some(self.current_attack()),
-            id => Some(self.attack_of(id)),
-        };
-        self.for_each_player_meeting(reach, |g| match &attack {
-            Some(attack) => g.with_attack(attack.clone(), |g| {
+        self.for_each_player_meeting(reach, |g| {
+            g.with_attack(attack.clone(), |g| {
                 g.splash_on_player(&effects, at, age, owner, duration_scale)
-            }),
-            None => g.splash_on_player(&effects, at, age, owner, duration_scale),
+            })
         });
         for (i, intensity, inverted) in hits {
             for e in &effects {
@@ -879,7 +909,7 @@ impl Game<'_> {
                     let id = m.id;
                     let pending = super::mace::swap_dealt_stats(m, (0, 0));
                     let hurt = m.damage_by(
-                        crate::game::entity::damage_level_of!(self, scoped),
+                        crate::game::entity::damage_level_of!(self, &attack),
                         harm,
                         source,
                         "minecraft:splash_potion",

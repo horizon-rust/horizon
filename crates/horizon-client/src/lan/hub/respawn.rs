@@ -116,6 +116,7 @@ impl Hub {
             // and so were the blocks told under its ground claims.
             g.collision_exclusions.clear();
             g.claim_blocks = ghost_blocks::ClaimBlocks::entered(&g.dimension);
+            g.lift = None;
             // restartClientLoadTimerAfterRespawn: the client loads a whole new level before it
             // reports it loaded. A previous landing hold does not survive respawn.
             g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
@@ -188,6 +189,7 @@ impl Hub {
                     g.weather_override = None;
                     g.time_override = None;
                     g.claim_blocks = ghost_blocks::ClaimBlocks::entered(&g.dimension);
+                    g.lift = None;
                 }
                 g.level_entered = self.ticks;
                 g.credits_pending = false;
@@ -215,6 +217,7 @@ impl Hub {
             g.sent_air = (300, 0.0);
             g.sent_frozen = 0;
             g.sent_shared = 0;
+            g.sent_living = Some(0);
             g.sent_pose = crate::pose::Pose::Standing;
             g.sent_main_hand = 1;
             g.sent_skin = 0;
@@ -411,6 +414,7 @@ impl Hub {
             g.time_override = None;
             // So were the blocks told under its ground claims, and their repair.
             g.claim_blocks = ghost_blocks::ClaimBlocks::entered(&g.dimension);
+            g.lift = None;
             // The load timer is not restarted: vanilla resets the client's loaded state on death and
             // respawn only, and covers a level change with its separate `isChangingDimension` term.
             g.center = None;

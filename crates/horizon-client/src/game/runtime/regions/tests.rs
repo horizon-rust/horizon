@@ -462,6 +462,140 @@ fn a_map_made_in_a_hung_region_survives_the_watchdog() {
     a_map_survives_the_watchdog_letting_go(true);
 }
 
+/// A region that is let go loses the players it holds then, whatever its last report said: who came in since
+/// can log in again, and who went on to another region plays on there.
+#[test]
+#[ignore = "daily"]
+fn a_region_that_is_let_go_loses_the_players_it_holds_and_no_others() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let dim = game.dim;
+            let shared = {
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.publish_roster();
+                hub.away.extend([12, 13]);
+                Arc::clone(&hub.lan.shared)
+            };
+            let mut slots = Vec::new();
+            for uid in [9, 10] {
+                let mut w = spare_game(game);
+                w.lan = Some(game.lan.as_ref().unwrap().region_shell());
+                slots.push(Slot::new(w, uid));
+            }
+            let mut second = slots.pop().unwrap();
+            let mut first = slots.pop().unwrap();
+            for conn in [12, 13] {
+                let kit = game.take_player_kit(conn, dim).unwrap();
+                let w = first.game.as_mut().unwrap();
+                w.give_player_kit(kit, dim);
+            }
+            // Its last report: before 12 came and before 13 went on.
+            let of = |g: &horizon_client::lan::guest::Guest| AwayPlayer {
+                conn: g.conn,
+                uuid: g.uuid,
+                sender: g.sender.clone(),
+            };
+            let mut w = first.game.take().unwrap();
+            first.players = vec![of(w.lan.as_ref().unwrap().hub.guest(13).unwrap())];
+            first.conns = vec![13];
+            let kit = w.take_player_kit(13, dim).unwrap();
+            (second.game.as_mut().unwrap()).give_player_kit(kit, dim);
+            std::mem::forget(w);
+            let mut set = ResidentSet {
+                games: vec![first, second],
+                lent: Arc::default(),
+                shared: Arc::new(SetShared::default()),
+            };
+
+            game.let_region_go(&mut set, 0, None, "its tick hangs (test)");
+            let held = |game: &Game<'_>, conn| {
+                let away = game.lan.as_ref().unwrap().hub.away.contains(&conn);
+                (shared.roster_has(conn), away)
+            };
+            assert_eq!(held(game, 12), (false, false), "in the region");
+            assert_eq!(held(game, 13), (true, true), "in the other region");
+            let local = "127.0.0.1:1".parse().unwrap();
+            assert_eq!(shared.try_admit(local, 12, "guest12"), None);
+
+            // A tick that failed so badly that its host is gone.
+            let mut w = set.games[0].game.take().unwrap();
+            std::mem::forget(w.lan.take());
+            game.let_region_go(&mut set, 0, Some(w), "its tick failed (test)");
+            assert!(!shared.roster_has(13), "the other region's player");
+        });
+    });
+}
+
+/// The server kicks players 12 and 13 in their region, 12 also for a second login. Before the region's next tick
+/// 12 has left and logged in again.
+#[test]
+#[ignore = "daily"]
+fn a_kick_in_another_region_does_not_reach_the_next_login() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|region, mut server, _, _| {
+            let host = region.lan.as_ref().unwrap();
+            host.hub.publish_roster();
+            server.lan = Some(host.region_shell());
+            server.regions.worker = false;
+            server.regions.tasks = Arc::clone(&region.regions.tasks);
+            for uuid in [12, 13] {
+                server.kick_away(uuid, horizon_protocol::text::literal("kicked"));
+            }
+            (server.lan.as_mut().unwrap().hub.away_duplicates).push((12, 12));
+            let dim = region.dim;
+            region.take_player_kit(12, dim).unwrap();
+            let hub = &mut region.lan.as_mut().unwrap().hub;
+            hub.drop_on_the_way(12, &horizon_protocol::text::literal("left"));
+            let mut again = crate::game::native_guest_turn_tests::guest(14, 12);
+            again.placed = true;
+            hub.guests.push(again);
+            hub.publish_roster();
+            server.kick_away_duplicates();
+            region.run_region_tasks();
+            let hub = &region.lan.as_ref().unwrap().hub;
+            let kicked = [13, 14].map(|conn| hub.guest(conn).is_none_or(|g| g.disconnect_pending));
+            assert_eq!(kicked, [true, false]);
+        });
+    });
+}
+
+/// A region that is let go while it takes in a player who waited in its queue does not keep them: they are
+/// disconnected and can log in again.
+#[test]
+#[ignore = "daily"]
+fn a_player_taken_in_by_a_region_that_was_let_go_is_disconnected() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let shared = {
+                let hub = &game.lan.as_ref().unwrap().hub;
+                hub.publish_roster();
+                Arc::clone(&hub.lan.shared)
+            };
+            let mut hung = spare_game(game);
+            hung.lan = Some(game.lan.as_ref().unwrap().region_shell());
+            let mut slot = Slot::new(hung, 9);
+            let mut hung = slot.game.take().unwrap();
+            let kit = game.take_player_kit(12, game.dim).unwrap();
+            let arrival = crate::game::region_tasks::Arrival {
+                dim: game.dim,
+                position: [4.5, 64.0, 4.5],
+                rotation: None,
+                keep_motion: false,
+            };
+            let mut set = ResidentSet {
+                games: vec![slot],
+                lent: Arc::default(),
+                shared: Arc::new(SetShared::default()),
+            };
+            game.let_region_go(&mut set, 0, None, "its tick hangs (test)");
+            assert!(shared.roster_has(12), "on the way, in no region");
+            hung.adopt_player(kit, arrival);
+            assert!(!shared.roster_has(12), "the region that woke up");
+            std::mem::forget(hung);
+        });
+    });
+}
+
 /// A spent region's waiting pearl goes back to the server's game (its chunk's owner here)
 /// instead of riding its shell into the spares: the server holds it waiting, ticketed.
 #[test]
@@ -482,6 +616,7 @@ fn a_spent_regions_waiting_pearl_goes_back_to_the_server() {
             spent.lan.as_mut().unwrap().ender_pearls.push(
                 crate::game::lan_ender_pearls::WaitingPearl {
                     owner: [0, 0, 0, 1],
+                    conn: 0,
                     dim: Dim::Overworld,
                     chunk: (62, 125),
                     tag,
@@ -3509,7 +3644,7 @@ fn cross_region_teleport_dismounts_vehicle_discards_hook_and_closes_menu() {
                 a.open_block_menu(12, chest_pos.into()),
                 crate::game::lan_actions::MenuOpen::Opened
             );
-            assert_eq!(a.lid_openers.get(&(5, 64, 5)), Some(&1));
+            assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), Some(&1));
 
             // Cross-region teleport guest 12 into region `b`.
             a.teleport_player_task(
@@ -3524,7 +3659,7 @@ fn cross_region_teleport_dismounts_vehicle_discards_hook_and_closes_menu() {
 
             // Source region `a` cleaned up boat rider and chest opener count.
             assert_eq!(a.boat_passengers(boat_id), 0);
-            assert_eq!(a.lid_openers.get(&(5, 64, 5)), None);
+            assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), None);
 
             // Destination region `b` adopts guest 12 with no vehicle, hook, or menu.
             b.run_region_tasks();
@@ -4931,7 +5066,7 @@ fn take_region_back_reregisters_tick_and_sculk_while_preserving_live_state() {
 
             // Live region state advanced beyond the stale saved NBT.
             born.game.world.inhabited.insert(key, 500);
-            born.game.hoppers.insert(
+            born.game.block_activity.hoppers.insert(
                 hopper_pos,
                 crate::game::machines::HopperState::with_cooldown(7),
             );
@@ -4971,7 +5106,10 @@ fn take_region_back_reregisters_tick_and_sculk_while_preserving_live_state() {
                 "live InhabitedTime must not be overwritten by stale saved NBT"
             );
             assert_eq!(
-                a.hoppers.get(&hopper_pos).map(|h| h.cooldown),
+                a.block_activity
+                    .hoppers
+                    .get(&hopper_pos)
+                    .map(|h| h.cooldown),
                 Some(7),
                 "live hopper cooldown must not be overwritten by stale saved NBT"
             );
