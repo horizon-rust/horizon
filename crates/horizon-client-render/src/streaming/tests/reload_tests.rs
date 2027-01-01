@@ -579,6 +579,16 @@ fn block_column_job(entered: &(Mutex<bool>, Condvar), release: &(Mutex<bool>, Co
     }
 }
 
+/// Marks generation aborted without draining the queue, so that what is queued next is still
+/// there for `abort_generation`. A worker that chose this streamer for a job another one took may
+/// yet take one more, and drops it: each gets an empty job, which goes first.
+fn hold_queued_jobs(streaming: &mut Streaming) {
+    streaming.shared.aborted.store(true, Ordering::SeqCst);
+    for _ in 0..horizon_threads::jobs::pool().threads() {
+        streaming.submit(None, 0, Job::Free(Vec::new()));
+    }
+}
+
 fn isolate_column_job(
     streaming: &mut Streaming,
     world: &mut World,
@@ -1042,7 +1052,7 @@ fn a_save_after_abort_has_the_proto_chunks_decorations_held() {
         assert!(*running);
         drop(running);
         // No worker takes a decoration from now on: the third stays queued.
-        streaming.shared.aborted.store(true, Ordering::SeqCst);
+        hold_queued_jobs(&mut streaming);
         send_out(&mut streaming, (5, 0), (3, 0));
 
         match stop {
@@ -1185,10 +1195,13 @@ fn a_save_after_abort_has_the_columns_other_jobs_held() {
             streaming.finishing.insert((20, 0));
             let late = Done::Generated(marked((20, 0), 20), Some(0));
             streaming.shared.done.send(late);
-            // No worker takes these before the abort: they stay queued.
-            streaming.shared.aborted.store(true, Ordering::SeqCst);
+            // No worker takes these before the abort, which drains them. Nothing that still runs
+            // after one is queued with them, or the worker it wakes could drop them instead.
+            hold_queued_jobs(&mut streaming);
             finish(&mut streaming, (8, 0), 8, false);
             view(&mut streaming, (10, 0), 10);
+            streaming.abort_generation();
+            // These run whether a worker takes them before or after the next abort.
             finish(&mut streaming, (12, 0), 12, true);
             streaming.finishing.insert((16, 0));
             let read = streaming.read_under(16, 0);
