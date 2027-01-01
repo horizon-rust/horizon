@@ -499,9 +499,10 @@ impl Launcher {
                     Support::Partial(_) => ui::warn(),
                     Support::No(_) => white(0.4),
                 };
+                // The button says it is being checked: no verdict before there is one.
                 ui::text(13., FontWeight::MEDIUM, ink::FULL)
                     .text_color(tone)
-                    .child(tr(support.label()))
+                    .when(!checking, |d| d.child(tr(support.label())))
             };
             let mut summary_line = match p.built_for() {
                 Some(target) => format!("{target} · {}", p.summary),

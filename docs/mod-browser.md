@@ -16,7 +16,7 @@ mods, `.hmod`) aren't on Modrinth or CurseForge (Modrinth has no `horizon` loade
 | Resource packs | `resourcepacks/` beside `options.txt` | **Works** when made for 26.4.1 ([resource-packs.md](resource-packs.md) lists what Horizon reads). Older packs are **Partly**: they load with vanilla's compatibility warning |
 | Modpacks (`.mrpack`, CurseForge zip) | the Modpacks page's import | **Partly**: Horizon runs the mods it can port, from the player's own downloads ([modpacks.md](modpacks.md)) |
 | Shader packs (`.hshader` and `shaders/`-format zips) | `shaderpacks/` beside `options.txt` | **Works** for compatible registry builds targeting 26.4.1, 26.4 or 26.3. The launcher checks the registry index before install (a `.hshader` by the game's own check, [shaders.md](shaders.md)). Modrinth shader packs are also available for Horizon; CurseForge is not a search source |
-| Data packs (Horizon's registry, Modrinth) | `datapacks/` of the world picked on the **Data packs** tab (`mods install <pack> --world <world>`); not in the Installed list: each world's list on Home has them | **Partly**: Horizon runs a data pack's functions, function tags, predicates and item modifiers, not yet its recipes, loot tables, advancements, other tags or worldgen. The install reads the zip and says what of it runs; a pack with none of those (worldgen only, such as Tectonic) is refused |
+| Data packs (Horizon's registry, Modrinth) | `datapacks/` of the world picked on the **Data packs** tab (`mods install <pack> --world <world>`); not in the Installed list: each world's list on Home has them | Checked from its files before install ([below](#data-packs)). The registry's packs made for 26.4.1 are **Works** |
 
 Mods, resource packs and shader packs go into the game folder of the instance selected in the sidebar, and the
 Installed list, updates and Remove are that instance's: picking another instance reads its list. The page says which
@@ -67,6 +67,21 @@ and the prepared 26.4.1 resources in `.local`.
 On the Mac mini (M4 Pro, offscreen) with Macaw's Fences and Walls (the default): check 4.0 s, install 3.1 s, world
 load 5.4 s without mods and 7.3 s with it (resources 1.1 s and 2.6 s: the mod content folder is built on the first
 start); the hedge places and its recipe crafts 4.
+
+## Data packs
+
+Before a Modrinth data pack is offered for install, the launcher downloads the version it would install, as for a Java
+mod, and reads its `pack.mcmeta` and the names of its files, with those of the overlays this version uses. What the game
+reads is one list, `horizon_world::datapack_files`, which the game's loaders walk too.
+
+- **Works**: the game reads every file, and the pack is made for this data pack format. It doesn't say that what the
+  files do in play matches vanilla.
+- **Partly**: the row's page says why: kinds of files Horizon doesn't read yet, or another data pack format.
+- **Doesn't run**: nothing in it is read, or its `pack.mcmeta` makes the game drop the pack. Never offered for install.
+
+Files vanilla passes over don't count: notes, files outside a registry folder, and an older version's folder
+(`recipes/`) beside the current one (`recipe/`). The file names are kept in `mod-browser/datapacks-1/<checksum>.json`
+under the game folder and the zip isn't, so a launcher that reads more judges them again without a download.
 
 ## Checks on every download
 

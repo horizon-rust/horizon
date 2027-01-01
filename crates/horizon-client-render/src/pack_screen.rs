@@ -14,25 +14,7 @@ use crate::{
 };
 use std::{collections::HashMap, sync::Arc};
 
-/// `PackCompatibility`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Compat {
-    Compatible,
-    TooOld,
-    TooNew,
-    Unknown,
-}
-
-impl Compat {
-    fn key(self) -> &'static str {
-        match self {
-            Compat::TooOld => "old",
-            Compat::TooNew => "new",
-            Compat::Unknown => "unknown",
-            Compat::Compatible => "compatible",
-        }
-    }
-}
+pub use horizon_world::pack_format::Compat;
 /// `PackSource`: how the description is decorated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {

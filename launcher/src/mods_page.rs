@@ -61,8 +61,8 @@ pub(super) enum Event {
     },
     UpdateApplied(PathBuf, (SourceId, String)),
     Updates(u64, HashMap<(SourceId, String), UpdateOffer>),
-    /// A Java mod's check: its jar read, or why it couldn't be.
-    Checked((SourceId, String), Result<Box<Check>, String>),
+    /// A check that ended: a Java mod's jar or a data pack read, or why it couldn't be.
+    Checked((SourceId, String), Checking),
     /// The search generation spans all pages, including when More beats a download.
     About(Weak<()>, String, Option<Box<horizon::fit::About>>),
     /// Registry files taken down that the launcher turned off.
@@ -80,10 +80,18 @@ pub(super) struct UpdateOffer {
     offer: installed::Offer,
 }
 
-/// Where a Java mod's check is.
+/// Whether the launcher reads `p`'s file to say how well it runs: a Java mod's or a data pack's.
+/// The registry's are judged before they are listed.
+pub(super) fn checked(p: &Project) -> bool {
+    matches!(p.kind, PackKind::Mod | PackKind::DataPack) && p.source != SourceId::Horizon
+}
+
+/// Where a Java mod's or a data pack's check is.
 pub(super) enum Checking {
     Running,
     Done(Box<Check>),
+    /// A data pack's: how well it runs.
+    Pack(Support),
     Failed(String),
 }
 
@@ -212,7 +220,7 @@ pub(super) struct Mods {
     /// Dependency statuses of the installed entries, by a key of the entries themselves:
     /// computing them reads each mod's `.hmod`, never on each draw.
     dep_statuses: std::cell::RefCell<Option<(String, Vec<installed::DependencyStatus>)>>,
-    /// Java mods' checks, by source and project.
+    /// Java mods' and data packs' checks, by source and project.
     pub(super) checks: HashMap<(SourceId, String), Checking>,
     /// Missing while checking; None when the registry could not be read.
     about: HashMap<String, Option<horizon::fit::About>>,
@@ -792,8 +800,7 @@ impl Mods {
                     .is_none_or(|about| about.as_ref().is_some_and(|a| a.checking));
         }
         self.java_for(p.kind).is_none()
-            && p.kind == PackKind::Mod
-            && p.source != SourceId::Horizon
+            && checked(p)
             && matches!(
                 self.checks.get(&(p.source, p.id.clone())),
                 None | Some(Checking::Running)
@@ -880,14 +887,16 @@ impl Mods {
                 ),
             };
         }
-        if p.kind != PackKind::Mod || !metadata.installable() {
+        if !checked(p) || !metadata.installable() {
             return metadata;
         }
         match self.checks.get(&(p.source, p.id.clone())) {
             Some(Checking::Done(c)) => java::support_of(c),
+            Some(Checking::Pack(support)) => support.clone(),
             Some(Checking::Failed(e)) => {
                 Support::Partial(trf("Not checked: {error}", &[("error", e)]))
             }
+            _ if p.kind == PackKind::DataPack => metadata,
             _ => Support::Partial(tr("Checking its jar…").into()),
         }
     }

@@ -6,6 +6,7 @@
 //! checked before install ([`java`]), modpacks (imported and ported), resource packs
 //! (`resourcepacks/`) and data packs (into a world, [`installed::install_datapack`]). Java code
 //! itself doesn't run in Horizon (docs/modding/src/how-to/content-mods.md).
+pub mod datapack;
 pub mod details;
 pub mod download;
 pub mod horizon;
@@ -429,14 +430,15 @@ pub fn support(kind: Kind, game_versions: &[String], loaders: &[String]) -> Supp
             tr("Horizon's shader loader can open Iris and OptiFine packs. Some effects may differ.").into(),
         ),
         Kind::DataPack => {
+            let unchecked = tr("Not checked yet: the launcher reads its files to say what of it runs.");
             if game_versions.iter().any(|v| v == GAME) {
-                return Support::Partial(datapack_support().into());
+                return Support::Partial(unchecked.into());
             }
             let made_for = match newest_release(game_versions) {
                 Some(newest) => trf("Made for {newest}: the game may refuse it.", &[("newest", newest)]),
                 None => tr("Lists no Minecraft version.").into(),
             };
-            Support::Partial(format!("{made_for} {}", datapack_support()))
+            Support::Partial(format!("{made_for} {unchecked}"))
         }
         Kind::Mod => {
             if !loaders.iter().any(|l| java::LOADERS.contains(&l.as_str())) {
@@ -454,14 +456,6 @@ pub fn support(kind: Kind, game_versions: &[String], loaders: &[String]) -> Supp
             }
         }
     }
-}
-
-/// What a data pack does in Horizon today, said before install; the install says it for the
-/// pack's own files (`crate::datapacks::coverage`).
-pub fn datapack_support() -> &'static str {
-    crate::i18n::tr(
-        "Horizon runs a data pack's functions, function tags, predicates, item modifiers, recipes, loot tables, advancements, villager trades, damage types, most tags and most worldgen (biomes, features, structures, dimensions). Other files, such as world presets, are not read yet.",
-    )
 }
 
 /// A Minecraft version whose mods port-pack carries over: 1.21 and later (the data folders

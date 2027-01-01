@@ -37,6 +37,8 @@ pub mod world {
     /// terrain answers the biome and height questions structure starts ask.
     pub use horizon_world::worldgen::structure_terrain;
     pub use horizon_world::{compression, region, session_lock, world_storage};
+    /// What the game reads of a data pack, and the formats a `pack.mcmeta` declares.
+    pub use horizon_world::{datapack_files, pack_format};
 }
 
 /// What a server list and a profile head need of the network protocol.

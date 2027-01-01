@@ -161,9 +161,6 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     })
                 }).collect());
             } else {
-                if datapack && !found.is_empty() {
-                    println!("{}\n", horizon_launcher::browser::datapack_support());
-                }
                 for p in &found {
                     let support = p.support();
                     if p.source == SourceId::Horizon {
@@ -179,7 +176,8 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                         }
                         continue;
                     }
-                    let unchecked = p.kind == Kind::Mod && support.installable();
+                    let unchecked =
+                        matches!(p.kind, Kind::Mod | Kind::DataPack) && support.installable();
                     println!(
                         "{}  ({})  {} · {} downloads\n  {}",
                         p.title,
@@ -192,10 +190,10 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                         p.downloads,
                         p.summary
                     );
-                    if unchecked {
-                        println!("  horizon-launcher mods check {}", p.slug);
-                    } else if datapack {
+                    if datapack {
                         println!("  horizon-launcher mods install {} --world <world>", p.slug);
+                    } else if unchecked {
+                        println!("  horizon-launcher mods check {}", p.slug);
                     } else if let Some(why) = support.reason() {
                         println!("  {why}");
                     }

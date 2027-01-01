@@ -799,7 +799,7 @@ fn data_packs_go_into_a_world_when_something_in_them_runs() {
         "terrain",
         "1.0",
         &[],
-        &datapack_zip(&["data/t/worldgen/world_preset/w.json"]),
+        &datapack_zip(&["data/t/tags/worldgen/noise/n.json"]),
         false,
     );
     let tools = fake.project("tools").unwrap();
@@ -828,8 +828,8 @@ fn data_packs_go_into_a_world_when_something_in_them_runs() {
         .unwrap();
     assert_eq!(
         refused,
-        "Pack terrain would change nothing in Horizon yet: Horizon doesn't read its 1 worldgen \
-         world preset."
+        "Pack terrain would change nothing in Horizon yet: Horizon doesn't read its 1 noise \
+         tag."
     );
     // A pack of only recipes, or only worldgen, now does something.
     for (slug, file) in [

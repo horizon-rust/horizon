@@ -602,14 +602,16 @@ fn coverage_says_what_runs() {
             ("data/a/loot_table/k.json", "{}"),
             ("data/a/worldgen/biome/b.json", "{}"),
             ("data/a/worldgen/world_preset/w.json", "{}"),
+            ("data/a/worldgen/icons.json", "{}"),
+            ("data/a/tags/worldgen/noise/n.json", "{}"),
             ("assets/a/lang/en_us.json", "{}"),
         ],
     );
-    let c = coverage(&file).unwrap();
+    let c = Listing::read(&file).unwrap().coverage();
     assert_eq!(
         c.summary(),
-        "Runs its 1 function, 1 item tag, 1 item modifier, 2 loot tables, 1 predicate, 1 \
-         worldgen. Not read yet: 1 worldgen world preset."
+        "Runs its 1 function, 1 item tag, 1 item modifier, 2 loot tables, 1 predicate, 2 \
+         worldgen. Not read yet: 1 noise tag."
     );
     // A pack for 1.20 or older: its folders are plural already.
     let old = Coverage {
@@ -633,6 +635,41 @@ fn coverage_says_what_runs() {
     assert_eq!(
         many.not_read(),
         "8 kind8s, 7 kind7s, 6 kind6s, 5 kind5s, 4 kind4s, 3 kind3s and 2 other kinds"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_listing_counts_the_overlays_that_apply_and_skips_older_folders() {
+    let root = scratch("listing");
+    let file = root.join("p.zip");
+    zip_file(
+        &file,
+        &[
+            (
+                "pack.mcmeta",
+                r#"{"pack":{"min_format":129,"max_format":129,"description":"T"},
+                    "overlays":{"entries":[
+                        {"directory":"now","min_format":129,"max_format":129},
+                        {"directory":"later","min_format":900,"max_format":901}]}} // signed"#,
+            ),
+            ("data/a/recipe/r.json", "{}"),
+            // What a pack for several versions keeps for the older ones.
+            ("data/a/recipes/r.json", "{}"),
+            ("data/a/worldgen/feature/f.json", "{}"),
+            ("data/a/worldgen/configured_feature/f.json", "{}"),
+            // No current folder beside it: nothing reads these.
+            ("data/a/functions/x.mcfunction", ""),
+            ("now/data/a/recipe/r.json", "{}"),
+            ("now/data/a/enchantment/e.json", "{}"),
+            ("later/data/a/predicate/p.json", "{}"),
+        ],
+    );
+    let listing = Listing::read(&file).unwrap();
+    assert_eq!(listing.compatibility(), Ok(Compat::Compatible));
+    assert_eq!(
+        listing.coverage().summary(),
+        "Runs its 1 enchantment, 1 recipe, 1 worldgen. Not read yet: 1 function."
     );
     fs::remove_dir_all(&root).unwrap();
 }

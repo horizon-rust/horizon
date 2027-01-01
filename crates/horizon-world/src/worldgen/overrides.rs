@@ -99,6 +99,13 @@ const TAG_KINDS: [(&str, &str); 7] = [
         FLAT_LEVEL_GENERATOR_PRESET_TAGS,
     ),
 ];
+/// Whether the chunk generator reads `folder` of a pack's namespace (`worldgen/noise`).
+pub(crate) fn reads_folder(folder: &str) -> bool {
+    KINDS
+        .iter()
+        .chain(&TAG_KINDS)
+        .any(|(kind, _)| *kind == folder)
+}
 /// The pack folders the worldgen resolver reads, in walk order.
 pub const PACK_KINDS: [&str; 5] = [
     "dimension",

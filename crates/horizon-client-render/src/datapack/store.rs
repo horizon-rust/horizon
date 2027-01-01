@@ -30,57 +30,8 @@ pub struct DataStore {
     /// apply them to the resource root, below every pack.
     pub filters: Vec<PackFilter>,
 }
-/// The mob variant registries a world's packs add entries to
-/// (`RegistryDataLoader.WORLDGEN_REGISTRIES`), which `SpawnRegistries` reads.
-pub const MOB_VARIANT_KINDS: [&str; 12] = [
-    "pig_variant",
-    "cow_variant",
-    "chicken_variant",
-    "cat_variant",
-    "wolf_variant",
-    "frog_variant",
-    "zombie_nautilus_variant",
-    "pig_sound_variant",
-    "cow_sound_variant",
-    "chicken_sound_variant",
-    "cat_sound_variant",
-    "wolf_sound_variant",
-];
-const CONTENT_KINDS: &[&str] = &[
-    "advancement",
-    "banner_pattern",
-    "block_transformer",
-    "chat_type",
-    "context_float_provider",
-    "context_int_provider",
-    "damage_type",
-    "data_maps",
-    "decorated_pot_pattern",
-    "dialog",
-    "dimension_type",
-    "dispense_behavior",
-    "enchantment",
-    "enchantment_provider",
-    "instrument",
-    "item_modifier",
-    "jukebox_song",
-    "loot_modifiers",
-    "loot_table",
-    "painting_variant",
-    "predicate",
-    "recipe",
-    "recipe_filter",
-    "sulfur_cube_archetype",
-    "test_environment",
-    "test_instance",
-    "timeline",
-    "trade_set",
-    "trial_spawner",
-    "trim_material",
-    "trim_pattern",
-    "villager_trade",
-    "world_clock",
-];
+use horizon_world::datapack_files::CONTENT_KINDS;
+pub use horizon_world::datapack_files::MOB_VARIANT_KINDS;
 
 // Nested registries read by the content tables, including the holder IDs
 // needed to bind biome and structure tags in loot conditions.

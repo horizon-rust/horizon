@@ -156,11 +156,7 @@ impl Launcher {
                     .detach();
                 }
                 Event::Updates(..) => {}
-                Event::Checked(key, result) => {
-                    let state = match result {
-                        Ok(c) => Checking::Done(c),
-                        Err(e) => Checking::Failed(e),
-                    };
+                Event::Checked(key, state) => {
                     m.checks.insert(key, state);
                     // A row may leave the list (`shown`): measure them again (`cull`).
                     m.results_list.reset();
@@ -491,8 +487,8 @@ impl Launcher {
         self.recheck_held();
     }
 
-    /// Checks the Java mods among `found` that aren't checked yet, a few at a time, on threads:
-    /// a cached check answers at once, else the jar is downloaded and read.
+    /// Checks the Java mods and data packs among `found` that aren't checked yet, a few at a time,
+    /// on threads: a cached check answers at once, else the file is downloaded and read.
     pub(crate) fn mods_check(&mut self, found: Vec<Project>) {
         let m = &mut self.mods;
         if m.java.is_some() {
@@ -500,7 +496,7 @@ impl Launcher {
         }
         let todo: Vec<Project> = found
             .into_iter()
-            .filter(|p| p.kind == PackKind::Mod && p.source != SourceId::Horizon)
+            .filter(super::checked)
             .filter(|p| p.support().installable())
             .filter(|p| !m.checks.contains_key(&(p.source, p.id.clone())))
             .collect();
@@ -521,13 +517,23 @@ impl Launcher {
                 for _ in 0..CHECKING {
                     s.spawn(|| {
                         while let Some(p) = queue.lock().unwrap_or_else(|e| e.into_inner()).next() {
-                            let result = browser::source(p.source)
-                                .ok_or_else(|| {
-                                    trf("{source} isn't set up.", &[("source", p.source.label())])
-                                })
-                                .and_then(|source| {
-                                    java::check_project(&home, &*source, &p, everything, &|_| {})
-                                });
+                            let source = browser::source(p.source).ok_or_else(|| {
+                                trf("{source} isn't set up.", &[("source", p.source.label())])
+                            });
+                            if p.kind == PackKind::DataPack {
+                                let state = source
+                                    .and_then(|source| {
+                                        browser::datapack::check_project(
+                                            &home, &*source, &p, everything,
+                                        )
+                                    })
+                                    .map_or_else(Checking::Failed, Checking::Pack);
+                                let _ = tx.send(Event::Checked((p.source, p.id), state));
+                                continue;
+                            }
+                            let result = source.and_then(|source| {
+                                java::check_project(&home, &*source, &p, everything, &|_| {})
+                            });
                             // The project's page, if open, shows the verdict beside its version.
                             if let Ok((version, check)) = &result {
                                 let key = (p.source, p.id.clone());
@@ -538,8 +544,10 @@ impl Launcher {
                                         check.verdict,
                                     )));
                             }
-                            let result = result.map(|(_, check)| Box::new(check));
-                            let _ = tx.send(Event::Checked((p.source, p.id), result));
+                            let state = result.map_or_else(Checking::Failed, |(_, check)| {
+                                Checking::Done(Box::new(check))
+                            });
+                            let _ = tx.send(Event::Checked((p.source, p.id), state));
                         }
                     });
                 }
