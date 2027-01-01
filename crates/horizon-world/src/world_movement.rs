@@ -8,8 +8,8 @@ use crate::{
     entity_obstruction::EntityIdentity,
 };
 use horizon_core::geometry::{
-    Aabb, Axis, COLLISION_EPSILON, ShapeOp, Vec3, VoxelShape, entity_collision_bounds,
-    try_resolve_step_movement_into,
+    Aabb, Axis, COLLISION_EPSILON, OrientedBox, ShapeOp, Vec3, VoxelShape, entity_collision_bounds,
+    try_resolve_step_movement_with_boxes,
 };
 use std::{cell::RefCell, ops::ControlFlow};
 
@@ -29,6 +29,11 @@ pub trait EntityMovementWorld {
         entity: EntityIdentity,
         bounds: Aabb,
     ) -> Result<Vec<VoxelShape>, Self::Error>;
+    /// Oriented entity parts intersecting the same query. Ordinary worlds
+    /// return just voxel entity shapes through `entity_collisions`.
+    fn oriented_collisions(&self, _bounds: Aabb) -> Vec<OrientedBox> {
+        Vec::new()
+    }
     /// Obtain the border, check isInsideCloseToBorder and fetch its shape only
     /// when applicable. Called before block iteration for each collision query.
     fn movement_border(
@@ -58,11 +63,9 @@ pub fn resolve_world_movement<W, E>(
 where
     W: BlockCollisionWorld<Error = E> + EntityMovementWorld<Error = E>,
 {
+    let query = entity_collision_bounds(request.movement, request.bounds, request.max_step);
     let entities = world
-        .entity_collisions(
-            request.entity,
-            entity_collision_bounds(request.movement, request.bounds, request.max_step),
-        )
+        .entity_collisions(request.entity, query)
         .map_err(CollisionScanError::World)?;
     if request.movement.length_squared() == 0.0 {
         return Ok(request.movement);
@@ -81,11 +84,13 @@ where
         cells.max(request.candidate_budget)
     });
     let mut shapes = MOVE_SHAPES.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-    let result = try_resolve_step_movement_into(
+    let boxes = world.oriented_collisions(query);
+    let result = try_resolve_step_movement_with_boxes(
         request.movement,
         request.bounds,
         request.max_step,
         request.on_ground,
+        &boxes,
         &mut shapes,
         |bounds, shapes| {
             // A box's blocks are a few dozen shapes at most: reuse thread-local storage across ticks.
@@ -149,6 +154,7 @@ where
         .entity_collisions(request.entity, request.bounds)
         .map_err(CollisionScanError::World)?
         .is_empty()
+        || !world.oriented_collisions(request.bounds).is_empty()
     {
         return Ok(false);
     }

@@ -6,6 +6,7 @@
 //! date at the entity type's update interval (`tracking`); each client's
 //! `Tracker` is the set of entities it has been paired with.
 use super::tracking;
+use crate::collisions::CompoundCollider;
 use horizon_protocol::viewed_levels::MAX_ENTITIES;
 use horizon_protocol::{
     buf::pack_degrees,
@@ -105,6 +106,8 @@ pub struct EntityState {
     /// Horizon clients that negotiated both `horizon:general_entity` and
     /// `horizon:attachment_sync`.
     pub general: bool,
+    /// The local solid shape of a general entity, unchanged by movement.
+    pub collider: Option<Arc<CompoundCollider>>,
 }
 
 /// How long the room kept for entities has been far more than they need: a
@@ -222,6 +225,31 @@ struct ServerEntity {
     hidden: Option<u8>,
     /// A mod-declared general entity row (`EntityState::general`).
     general: bool,
+    collider: Option<Box<SentCollider>>,
+}
+
+/// Packed angles lose enough precision to put the ends of long parts in
+/// different blocks. Remember the last full-precision rotation so a settled
+/// body can stop sending updates and finish interpolating on the client.
+struct SentCollider {
+    shape: Arc<CompoundCollider>,
+    rotation: Option<[f32; 2]>,
+}
+
+/// Shared by pairing and the next change, including a reset. Nothing about
+/// the local boxes changes with a move packet.
+fn collider_packet(id: i32, shape: Option<&CompoundCollider>) -> Option<play::Clientbound> {
+    use horizon_protocol::general_entity::{self, Message};
+    let mut writer = mod_api::wire::Writer::new();
+    writer.put(shape.map_or(&[][..], CompoundCollider::boxes));
+    let payload = Message::Collider {
+        id,
+        data: writer.into_bytes(),
+    };
+    Some(play::Clientbound::CustomPayload(CustomPayload {
+        channel: general_entity::CHANNEL.into(),
+        data: general_entity::encode(&payload).ok()?,
+    }))
 }
 
 /// An entity a client tracks, as the mods hear of it.

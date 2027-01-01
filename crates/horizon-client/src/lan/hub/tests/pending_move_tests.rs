@@ -131,10 +131,8 @@ fn recheck_displaced_report_refusal_keeps_last_reported_at_guest_position() {
         g.record_player_displacement(1, 10, g.position, [2.0, 64.0, 0.0], true);
     });
     // Place a solid obstacle across the translated walk remainder [2.0 -> 2.5].
-    hub.entity_colliders.push(Aabb::new(
-        Vec3::new(2.3, 64.0, -1.0),
-        Vec3::new(3.3, 66.0, 1.0),
-    ));
+    hub.entity_colliders
+        .push(Aabb::new(Vec3::new(2.3, 64.0, -1.0), Vec3::new(3.3, 66.0, 1.0)).into());
     hub.recheck_displaced_report(conn, &world, &collision, border.geometry());
 
     let pending = hub.guests[0].pending_move.as_ref().unwrap();
@@ -192,10 +190,8 @@ fn recheck_displaced_report_refusal_restores_horizontal_collision_flag() {
         hub.guests.update(0, |g| {
             g.record_player_displacement(1, 10, g.position, [2.0, 64.0, 0.0], initial_ground);
         });
-        hub.entity_colliders.push(Aabb::new(
-            Vec3::new(2.3, 64.0, -1.0),
-            Vec3::new(3.3, 66.0, 1.0),
-        ));
+        hub.entity_colliders
+            .push(Aabb::new(Vec3::new(2.3, 64.0, -1.0), Vec3::new(3.3, 66.0, 1.0)).into());
         hub.recheck_displaced_report(conn, &world, &collision, border.geometry());
         hub.resolve_move(conn, true);
 

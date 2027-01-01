@@ -296,7 +296,7 @@ impl Game<'_> {
     /// and the state the server hears.
     pub(super) fn tick_local_player_body(
         &mut self,
-        entity_collisions: Vec<horizon_core::geometry::Aabb>,
+        entity_collisions: Vec<horizon_client::collisions::EntityObstacle>,
         pushed: Vec3,
         sprint_window: i32,
         was_gliding_before_hook: Option<bool>,

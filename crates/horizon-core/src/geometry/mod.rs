@@ -6,6 +6,7 @@
 pub mod border;
 mod column_mask;
 mod movement;
+mod oriented_box;
 mod shape;
 mod sweep;
 mod traversal;
@@ -15,7 +16,9 @@ pub use column_mask::ColumnMask;
 pub use movement::{
     block_floor_height, candidate_step_heights, entity_collision_bounds, resolve_shape_movement,
     resolve_step_movement, try_resolve_step_movement, try_resolve_step_movement_into,
+    try_resolve_step_movement_with_boxes,
 };
+pub use oriented_box::OrientedBox;
 pub use shape::{ShapeError, ShapeOp, ShapeRotation, VoxelShape};
 pub use sweep::sweep_intersected_blocks;
 pub use traversal::{

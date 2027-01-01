@@ -5,9 +5,10 @@
 // the border tests exercise them directly; the `clippy.toml` ban (arismoko/horizon#2414)
 // targets their callers elsewhere, not this file.
 #![allow(clippy::disallowed_methods)]
+mod obstacle;
 use crate::{Result, world::World};
 use horizon_core::{
-    geometry::{Aabb, COLLISION_EPSILON, Vec3, VoxelShape, border::BorderGeometry},
+    geometry::{Aabb, COLLISION_EPSILON, OrientedBox, Vec3, VoxelShape, border::BorderGeometry},
     position::{BlockPos, ChunkPos},
 };
 use horizon_world::{
@@ -28,6 +29,7 @@ use horizon_world::{
         resolve_world_movement,
     },
 };
+pub use obstacle::{CompoundCollider, EntityObstacle, PosedCollider};
 use std::{io, path::Path, sync::Arc};
 
 pub fn load(root: &Path, registry: &BlockRegistry) -> Result<BlockCollisionRegistry> {
@@ -141,7 +143,7 @@ pub struct SceneCollisions<'w, 'r> {
 /// Already selected entity boxes alongside the resident block collision world.
 pub struct EntityCollisions<'a, W> {
     pub blocks: W,
-    pub entities: &'a [Aabb],
+    pub entities: &'a [EntityObstacle],
     /// The world border and the moving entity's x and z
     /// (`CollisionGetter.borderCollision`); None: the blocks' answer.
     pub border: Option<(&'a BorderGeometry, [f64; 2])>,
@@ -210,13 +212,34 @@ impl<W: EntityMovementWorld<Error = io::Error>> EntityMovementWorld for EntityCo
         bounds: Aabb,
     ) -> io::Result<Vec<VoxelShape>> {
         let mut shapes = self.blocks.entity_collisions(entity, bounds)?;
-        for &aabb in self.entities {
-            // EntityGetter.getEntityCollisions expands its entity query by 1e-7.
-            if aabb.intersects(bounds.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7))) {
-                shapes.push(VoxelShape::from_box(aabb).map_err(io::Error::other)?);
+        // EntityGetter.getEntityCollisions expands its entity query by 1e-7.
+        let query = bounds.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
+        for obstacle in self.entities {
+            if let EntityObstacle::Aligned(b) = obstacle
+                && b.intersects(query)
+            {
+                shapes.push(VoxelShape::from_box(*b).map_err(io::Error::other)?);
             }
         }
         Ok(shapes)
+    }
+    fn oriented_collisions(&self, bounds: Aabb) -> Vec<OrientedBox> {
+        let mut boxes = self.blocks.oriented_collisions(bounds);
+        let query = bounds.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
+        for obstacle in self.entities {
+            if let EntityObstacle::Compound(shape) = obstacle
+                && obstacle.bounds().intersects(query)
+            {
+                boxes.extend(
+                    shape
+                        .parts()
+                        .iter()
+                        .filter(|b| b.intersects(query))
+                        .copied(),
+                );
+            }
+        }
+        boxes
     }
     /// `WorldBorder.isInsideCloseToBorder`: an entity inside the border and
     /// near it collides with its walls.
@@ -317,7 +340,7 @@ impl<'w> SceneCollisions<'w, '_> {
         max_step: f32,
         on_ground: bool,
         border: Option<(&BorderGeometry, [f64; 2])>,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
     ) -> Result<Vec3> {
         if entities.is_empty()
             && border.is_none_or(|(border, [x, z])| {

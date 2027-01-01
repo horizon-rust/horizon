@@ -450,7 +450,10 @@ impl Game<'_> {
         self.clip_ray_fluids(origin, dir, reach, false)
     }
     /// Skip the shared push-out query for spectators and passengers.
-    pub(super) fn closest_space_nudge(&self, mod_boxes: &[Aabb]) -> [Option<f64>; 2] {
+    pub(super) fn closest_space_nudge(
+        &self,
+        mod_boxes: &[horizon_client::collisions::EntityObstacle],
+    ) -> [Option<f64>; 2] {
         match self.player.as_ref() {
             Some(p) if !p.spectator && self.riding.is_none() => {
                 closest_space_nudge(p, &self.world, self.mob_suffocation(), mod_boxes)
@@ -465,7 +468,10 @@ impl Game<'_> {
     /// (PowderSnowBlock.canEntityWalkOnPowderSnow), freeze-immune wear
     /// (LivingEntity.canFreeze), the dimension's FAST_LAVA, the sleeping
     /// pose and blindness (Player.isMobilityRestricted, which stops a sprint).
-    pub(crate) fn sync_player_body(&mut self, mod_boxes: &[Aabb]) {
+    pub(crate) fn sync_player_body(
+        &mut self,
+        mod_boxes: &[horizon_client::collisions::EntityObstacle],
+    ) {
         let glider = self.glider_worn();
         let sleeping = self.sleeping.is_some();
         let item_in_use = self

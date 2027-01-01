@@ -197,6 +197,7 @@ impl Game<'_> {
                     dimensions_override: None,
                     render_bounds_override: None,
                     pickable_override: None,
+                    collider: None,
                     fall_distance: 0.0,
                     payload_version: catalog.payload_version(type_slot),
                     payload_bytes: Vec::new(),

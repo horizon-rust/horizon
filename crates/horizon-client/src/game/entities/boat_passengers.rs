@@ -10,6 +10,7 @@ use super::{
     lan_mobs::guest_bounds,
     minecarts::{self, Minecart},
 };
+use horizon_client::collisions::EntityObstacle;
 use horizon_client::mobs::riders::RidingQuery;
 use horizon_client::{
     camera::wrap_degrees,
@@ -479,33 +480,39 @@ impl Game<'_> {
     /// `getEntityCollisions` of boat or cart `id` within `area`, with
     /// `AbstractBoat.canVehicleCollide`: the other boats, minecarts,
     /// shulkers and pushable mobs and players, but not its own passengers.
-    pub(super) fn boat_obstacles(&self, id: u32, area: Aabb) -> Vec<Aabb> {
+    pub(super) fn boat_obstacles(&self, id: u32, area: Aabb) -> Vec<EntityObstacle> {
         let mut out = Vec::new();
         self.mobs_meeting(area, |j, m, b| {
             if pushable(m) && (m.extra.mount.is_none() || self.mob_root_vehicle(j) != Some(id)) {
-                out.push(b);
+                out.push(b.into());
             }
         });
         out.extend(
             self.boats_meeting(area)
                 .filter(|(_, b, _)| b.id != id)
-                .map(|(_, _, bb)| bb),
+                .map(|(_, _, bb)| EntityObstacle::from(bb)),
         );
         out.extend(
             self.carts_meeting(area)
                 .filter(|(_, c, _)| c.id != id)
-                .map(|(_, _, bb)| bb),
+                .map(|(_, _, bb)| EntityObstacle::from(bb)),
         );
         out.extend(
             self.players_outside(id)
                 .into_iter()
                 .map(|(bb, _)| bb)
-                .filter(|bb| bb.intersects(area)),
+                .filter(|bb| bb.intersects(area))
+                .map(EntityObstacle::from),
         );
+        for (other, root, obstacle) in self.collidable_general_entities() {
+            if other != id && root != Some(id) && obstacle.intersects(area) {
+                out.push(obstacle);
+            }
+        }
         out
     }
     /// What boat `b` may run into this tick.
-    pub(super) fn boat_move_obstacles(&self, b: &Boat) -> Vec<Aabb> {
+    pub(super) fn boat_move_obstacles(&self, b: &Boat) -> Vec<EntityObstacle> {
         let reach = b.velocity.length() + 1.0;
         self.boat_obstacles(b.id, b.bounds().inflate(Vec3::new(reach, reach, reach)))
     }

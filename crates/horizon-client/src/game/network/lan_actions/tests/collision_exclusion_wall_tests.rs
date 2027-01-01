@@ -80,7 +80,12 @@ fn a_block_in_a_players_exclusions_does_not_push_it_out() {
         let solid =
             horizon_core::geometry::Aabb::new(Vec3::new(3.1, 65.2, 5.1), Vec3::new(3.9, 65.4, 5.9));
         assert_eq!(
-            crate::game::closest_space_nudge(&body, &game.world, game.mob_suffocation(), &[solid]),
+            crate::game::closest_space_nudge(
+                &body,
+                &game.world,
+                game.mob_suffocation(),
+                &[solid.into()]
+            ),
             [Some(0.1), None]
         );
     });

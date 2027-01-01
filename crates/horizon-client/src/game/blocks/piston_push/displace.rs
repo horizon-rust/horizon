@@ -75,7 +75,7 @@ impl Game<'_> {
                 },
                 self.border.geometry(),
                 [position.x, position.z],
-                bounds,
+                self.moving_shape(target, bounds),
                 movement,
                 step,
                 on_ground,

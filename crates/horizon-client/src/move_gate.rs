@@ -8,7 +8,10 @@
 //! decide, fire, apply — in that one function, on the authoritative side, only
 //! when a listener subscribes (one branch otherwise: no snapshot, no
 //! allocation, no mod scan).
+mod compound;
+use crate::collisions::EntityObstacle;
 use crate::collisions::{EntityCollisions, SceneCollisions};
+pub use compound::resolve_compound;
 use horizon_core::geometry::{Aabb, Vec3, border::BorderGeometry};
 use horizon_world::block_collision_scan::BlockCollisionWorld;
 use horizon_world::collision_context::CollisionContext;
@@ -238,7 +241,7 @@ mod collide {
         max_step: f32,
         on_ground: bool,
         border: Option<(&BorderGeometry, [f64; 2])>,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
     ) -> crate::Result<Vec3> {
         let _ = gate;
         scene.resolve_in_border_with(bounds, movement, max_step, on_ground, border, entities)

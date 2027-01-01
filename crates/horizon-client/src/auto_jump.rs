@@ -35,7 +35,11 @@ pub trait AutoJumpWorld {
     /// `getBlockState(p).getCollisionShape(level, p, CollisionContext.of(player))`.
     fn collision_shape(&mut self, p: BlockPos) -> Result<VoxelShape, Self::Error>;
     /// `level.getCollisions(player, bounds)` flattened with `toAabbs`, in order.
-    fn collision_boxes(&mut self, bounds: Aabb) -> Result<Vec<Aabb>, Self::Error>;
+    fn collision_boxes(
+        &mut self,
+        bounds: Aabb,
+        rays: [(Vec3, Vec3); 2],
+    ) -> Result<Vec<Aabb>, Self::Error>;
 }
 
 /// `LocalPlayer.canAutoJump`. `staying_on_surface` is
@@ -146,7 +150,7 @@ pub fn update_auto_jump<W: AutoJumpWorld>(
     let right_begin = seg_begin.add_vector(right_offset);
     let right_end = seg_end.add_vector(right_offset);
     let mut obstacle = NO_OBSTACLE;
-    for b in world.collision_boxes(test_box)? {
+    for b in world.collision_boxes(test_box, [(left_begin, left_end), (right_begin, right_end)])? {
         if intersects_segment(b, left_begin, left_end)
             || intersects_segment(b, right_begin, right_end)
         {
@@ -198,7 +202,7 @@ mod tests {
                 VoxelShape::empty()
             })
         }
-        fn collision_boxes(&mut self, bounds: Aabb) -> Result<Vec<Aabb>, ()> {
+        fn collision_boxes(&mut self, bounds: Aabb, _: [(Vec3, Vec3); 2]) -> Result<Vec<Aabb>, ()> {
             let b = Aabb::new(Vec3::new(1.0, 0.0, -5.0), Vec3::new(2.0, 1.0, 5.0));
             Ok(if b.intersects(bounds) {
                 vec![b]

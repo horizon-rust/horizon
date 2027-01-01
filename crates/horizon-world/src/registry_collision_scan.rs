@@ -129,6 +129,12 @@ impl<W: crate::world_movement::EntityMovementWorld> crate::world_movement::Entit
             .entity_collisions(entity, bounds)
             .map_err(CollisionQueryError::Context)
     }
+    fn oriented_collisions(
+        &self,
+        bounds: horizon_core::geometry::Aabb,
+    ) -> Vec<horizon_core::geometry::OrientedBox> {
+        self.world.oriented_collisions(bounds)
+    }
     fn movement_border(
         &mut self,
         entity: crate::entity_obstruction::EntityIdentity,

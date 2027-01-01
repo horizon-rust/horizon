@@ -30,6 +30,7 @@ fn entity(id: i32, kind: &str, at: [f64; 2]) -> EntityState {
         idle: false,
         bare: false,
         general: false,
+        collider: None,
         leash: None,
         spectator: false,
         watching: false,

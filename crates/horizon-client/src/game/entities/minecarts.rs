@@ -7,6 +7,7 @@
 
 use super::{Game, Hit, InteractTarget, Keys, entity::Entity};
 use horizon_client::actions::Action;
+use horizon_client::collisions::EntityObstacle;
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::mobs::seen_grid::SeenGrid;
 use horizon_client::{

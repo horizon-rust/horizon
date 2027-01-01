@@ -898,7 +898,7 @@ impl Bench {
         let boats: Vec<_> = self
             .boats
             .values()
-            .map(|copy| crate::game::boats::Boat::bounds_at(copy.at))
+            .map(|copy| crate::game::boats::Boat::bounds_at(copy.at).into())
             .collect();
         MotionWorld {
             entities: &boats,

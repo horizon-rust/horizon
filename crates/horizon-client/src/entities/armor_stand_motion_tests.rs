@@ -314,7 +314,7 @@ fn a_stand_lands_on_and_stops_at_the_entity_boxes_it_is_given() {
     .unwrap();
     let shulker = Aabb::new(Vec3::new(20.0, 4.0, 20.0), Vec3::new(21.0, 5.0, 21.0));
     let context = crate::test_resources::server_loop_context();
-    let run = |stand: &mut ArmorStand, boxes: &[Aabb], ticks: usize| {
+    let run = |stand: &mut ArmorStand, boxes: &[EntityObstacle], ticks: usize| {
         for _ in 0..ticks {
             let mut scene = SceneCollisions {
                 world: &world,
@@ -334,14 +334,14 @@ fn a_stand_lands_on_and_stops_at_the_entity_boxes_it_is_given() {
             }
         }
     };
-    for (boxes, floor) in [(&[shulker][..], 5.0), (&[][..], 4.0)] {
+    for (boxes, floor) in [(&[shulker.into()][..], 5.0), (&[][..], 4.0)] {
         let mut stand = ArmorStand::new(1, Vec3::new(20.5, 8.0, 20.5), 0.0);
         run(&mut stand, boxes, 20);
         let y = stand.position.y;
         assert!((y - floor).abs() < 1.0e-9, "rests at {floor}, got {y}");
         assert!(stand.on_ground, "on the ground at {floor}");
     }
-    for (boxes, blocked) in [(&[shulker][..], true), (&[][..], false)] {
+    for (boxes, blocked) in [(&[shulker.into()][..], true), (&[][..], false)] {
         let mut stand = ArmorStand::new(1, Vec3::new(18.0, 4.0, 20.5), 0.0);
         stand.on_ground = true;
         stand.velocity = Vec3::new(2.0, 0.0, 0.0);

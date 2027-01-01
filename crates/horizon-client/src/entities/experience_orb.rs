@@ -228,7 +228,7 @@ impl ExperienceOrb {
         fluids: &crate::motion::FluidResources,
         context: &horizon_world::native_load_context::LoopContext,
         on_sound: &mut dyn FnMut([f64; 3], f32),
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
     ) -> (bool, OrbMove) {
         let mut world = world;
         self.tick_among_inner(
@@ -262,7 +262,7 @@ impl ExperienceOrb {
         fluids: &crate::motion::FluidResources,
         context: &horizon_world::native_load_context::LoopContext,
         on_sound: Option<&mut dyn FnMut([f64; 3], f32)>,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
         blocks: Option<&BoundMovementProperties>,
         invulnerable: &mut dyn FnMut(&mut World, &str) -> bool,
     ) -> (bool, OrbMove) {
@@ -295,7 +295,7 @@ impl ExperienceOrb {
         fluids: &crate::motion::FluidResources,
         context: &horizon_world::native_load_context::LoopContext,
         on_sound: Option<&mut dyn FnMut([f64; 3], f32)>,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
         blocks: Option<&BoundMovementProperties>,
         invulnerable: &mut dyn FnMut(&mut W, &str) -> bool,
     ) -> (bool, OrbMove) {

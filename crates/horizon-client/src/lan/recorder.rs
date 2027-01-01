@@ -16,6 +16,7 @@ use super::prediction::window::{
     Window,
 };
 use super::prediction::{Over, Replay};
+use crate::collisions::EntityObstacle;
 use crate::fast_hash::{FxHashMap, FxHashSet};
 use crate::motion::PlayerMotion;
 use crate::sprint::Keys;
@@ -859,7 +860,7 @@ pub fn play_turn(
     dim: &str,
     inputs: Turn,
     tick: u64,
-    mod_boxes: &[Aabb],
+    mod_boxes: &[EntityObstacle],
     run: impl FnMut(&mut PlayerMotion, Keys, bool) -> crate::Result<()>,
 ) -> Option<Over> {
     match recorder {
@@ -974,7 +975,7 @@ impl Recorder {
         dim: &str,
         inputs: Turn,
         tick: u64,
-        mod_boxes: &[Aabb],
+        mod_boxes: &[EntityObstacle],
         mut run: impl FnMut(&mut PlayerMotion, Keys, bool) -> crate::Result<()>,
     ) -> Option<Over> {
         let (Some(record), Some(server)) = (g.record.as_deref_mut(), g.motion.as_deref()) else {
@@ -1051,8 +1052,8 @@ impl Recorder {
                     .inflate(Vec3::new(2.0, 2.0, 2.0));
                 mod_boxes
                     .iter()
-                    .copied()
                     .filter(|b| b.intersects(reach))
+                    .cloned()
                     .collect()
             });
             let step = Step {

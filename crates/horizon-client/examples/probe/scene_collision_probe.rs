@@ -74,7 +74,8 @@ pub fn main() -> Result<()> {
                 Ok(Aabb::new(
                     vector(&Value::Array(a[..3].to_vec()))?,
                     vector(&Value::Array(a[3..].to_vec()))?,
-                ))
+                )
+                .into())
             })
             .collect::<Result<Vec<_>>>()?;
         let mut selected = collisions::EntityCollisions {

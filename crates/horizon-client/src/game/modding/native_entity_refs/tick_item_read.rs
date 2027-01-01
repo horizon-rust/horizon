@@ -54,6 +54,7 @@ mod general_handle_tests {
             dimensions_override: None,
             render_bounds_override: None,
             pickable_override: None,
+            collider: None,
             fall_distance: fall,
             payload_version: 1,
             payload_bytes: Vec::new(),

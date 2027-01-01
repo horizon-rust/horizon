@@ -466,7 +466,7 @@ pub struct Hub {
     /// The boxes of the active level's entities that `canBeCollidedWith` a player on the
     /// server (boats, living shulkers, held-still happy ghasts), set by the game before each
     /// drain: a guest's move collides with them (`EntityGetter.getEntityCollisions`).
-    pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
+    pub entity_colliders: Vec<crate::collisions::EntityObstacle>,
     /// Where those entities have been lately, for the copies the clients have of them.
     pub solids: super::solids::Solids,
     /// Where the shulker boxes' lids have been lately.

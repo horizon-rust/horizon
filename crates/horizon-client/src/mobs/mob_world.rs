@@ -4,6 +4,7 @@ use super::{
     player_selection, seen_grid, spawning, species_slots, vehicle_boxes, village_index, villager,
     visibility,
 };
+use crate::collisions::EntityObstacle;
 use crate::{blocks::BlockFacts, health::DamageLevel, world::World};
 use horizon_core::{
     geometry::{Aabb, Vec3},
@@ -201,7 +202,7 @@ pub struct MobWorld<'a> {
     pub others_solid: Option<&'a [u32]>,
     /// Extra non-mob solid entities (`Entity.canBeCollidedWith`), such as
     /// collidable mod-declared general entities, as `(id, mount, bounds)`.
-    pub solid_entities: &'a [(u32, Option<u32>, Aabb)],
+    pub solid_entities: &'a [(u32, Option<u32>, EntityObstacle)],
     /// The boats and minecarts that count for `maxEntityCramming`. None where the caller keeps
     /// none.
     pub vehicles: Option<&'a vehicle_boxes::VehicleBoxes>,

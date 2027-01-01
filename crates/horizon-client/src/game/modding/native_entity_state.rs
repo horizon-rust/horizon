@@ -601,6 +601,57 @@ impl Game<'_> {
             true
         })
     }
+    pub(super) fn entity_collider(&self, entity: EntityRef) -> Option<Vec<mod_api::ColliderBox>> {
+        let Target::General(id) = self.native_entity_target(entity)? else {
+            return None;
+        };
+        let row = self.general_row(id)?;
+        row.is_collidable().then(|| {
+            row.collider
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.boxes().to_vec())
+        })
+    }
+
+    pub(super) fn entity_set_collider(
+        &mut self,
+        entity: EntityRef,
+        boxes: &[mod_api::ColliderBox],
+    ) -> bool {
+        let Some(Target::General(id)) = self.native_entity_target(entity) else {
+            return false;
+        };
+        let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|r| r.id == id && r.is_collidable())
+        else {
+            return false;
+        };
+        if row.collider.as_ref().map_or(&[][..], |old| old.boxes()) == boxes {
+            return true;
+        }
+        let replacement = if boxes.is_empty() {
+            None
+        } else {
+            let Some(shape) = horizon_client::collisions::CompoundCollider::new(boxes) else {
+                return false;
+            };
+            Some(shape)
+        };
+        let recording = self.lan.as_ref().is_some_and(|host| host.hub.recording());
+        let old = recording.then(|| row.obstacle());
+        row.collider = replacement;
+        row.on_ground = false;
+        if let Some(old) = old {
+            let new = row.obstacle();
+            self.note_collider_replacement([old, new]);
+        }
+        true
+    }
+
     /// Sets a declared general entity's bounding box dimensions (`width` and `height`, in blocks).
     pub(super) fn entity_set_dimensions(
         &mut self,

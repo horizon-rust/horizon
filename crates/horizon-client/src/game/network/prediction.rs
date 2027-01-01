@@ -422,6 +422,52 @@ impl Game<'_> {
         }
     }
 
+    /// A guest may still be moving against the previous shape until it
+    /// acknowledges this change. Record nearby parts, including parts far
+    /// from the entity origin, using the same bounded history as lid moves.
+    pub(in crate::game) fn note_collider_replacement(
+        &mut self,
+        poses: [horizon_client::collisions::EntityObstacle; 2],
+    ) {
+        use horizon_client::{collisions::EntityObstacle, lan::prediction};
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        let tick = host.hub.ticks;
+        let dim = self.dim.id();
+        for i in 0..host.hub.guests.len() {
+            if host.hub.guests[i].dimension != dim {
+                continue;
+            }
+            host.hub.guests.update(i, |g| {
+                let Some(record) = g.record.as_deref_mut() else {
+                    return;
+                };
+                let slack = prediction::slack(std::array::from_fn(|i| {
+                    g.position[i] - g.previous_position[i]
+                }));
+                let nearest = |b: horizon_core::geometry::Aabb| {
+                    let lo = b.min_position().components();
+                    let hi = b.max_position().components();
+                    let pos =
+                        std::array::from_fn(|i| g.position[i].clamp(lo[i], hi[i]).floor() as i32);
+                    prediction::near(g.position, pos, slack).then_some(pos)
+                };
+                for pose in &poses {
+                    let pos = match pose {
+                        EntityObstacle::Aligned(b) => nearest(*b),
+                        EntityObstacle::Compound(shape) => {
+                            shape.parts().iter().find_map(|part| nearest(part.bounds()))
+                        }
+                    };
+                    if let Some(pos) = pos {
+                        record.changed_near(tick, pos);
+                    }
+                }
+            });
+        }
+    }
+
     /// Records a dynamic block-entity collision shape change (such as a shulker lid opening or
     /// closing) for nearby guests' prediction records so the RTT gap before the client receives
     /// the block event is excused cleanly without broadening static excuses.

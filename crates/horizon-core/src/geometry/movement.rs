@@ -1,5 +1,5 @@
 //! Entity geometry helpers operating on an already selected collider list.
-use super::{Aabb, Axis, Vec3, VoxelShape};
+use super::{Aabb, Axis, OrientedBox, Vec3, VoxelShape};
 
 /// BlockGetter's floor-height decision for caller-selected collision shapes.
 /// The lower block is queried lazily only if the current shape is empty.
@@ -74,6 +74,20 @@ pub fn try_resolve_step_movement_into<S: std::borrow::Borrow<VoxelShape>, E>(
     max_step: f32,
     on_ground: bool,
     shapes: &mut Vec<S>,
+    collect: impl FnMut(Aabb, &mut Vec<S>) -> Result<(), E>,
+) -> Result<Vec3, E> {
+    try_resolve_step_movement_with_boxes(movement, aabb, max_step, on_ground, &[], shapes, collect)
+}
+
+/// The same Y-first move with additional oriented entity boxes. Select them
+/// once like the voxel entity shapes and reuse them on the step-up pass.
+pub fn try_resolve_step_movement_with_boxes<S: std::borrow::Borrow<VoxelShape>, E>(
+    movement: Vec3,
+    aabb: Aabb,
+    max_step: f32,
+    on_ground: bool,
+    boxes: &[OrientedBox],
+    shapes: &mut Vec<S>,
     mut collect: impl FnMut(Aabb, &mut Vec<S>) -> Result<(), E>,
 ) -> Result<Vec3, E> {
     let resolved = if movement.length_squared() == 0.0 {
@@ -81,7 +95,7 @@ pub fn try_resolve_step_movement_into<S: std::borrow::Borrow<VoxelShape>, E>(
     } else {
         shapes.clear();
         collect(aabb.expand_towards(movement), shapes)?;
-        resolve_borrowed_shape_movement(movement, aabb, shapes.as_slice())
+        resolve_borrowed_shape_movement(movement, aabb, shapes.as_slice(), boxes)
     };
     let landed = movement.y != resolved.y && movement.y < 0.0;
     if max_step > 0.0
@@ -99,13 +113,30 @@ pub fn try_resolve_step_movement_into<S: std::borrow::Borrow<VoxelShape>, E>(
         }
         shapes.clear();
         collect(query, shapes)?;
-        let heights =
+        let mut heights =
             collect_step_heights_inline(step_box, shapes.as_slice(), max_step, resolved.y as f32);
+        // Separating the obstacle downward from the horizontal sweep is
+        // equivalent to lifting the mover above the contacted patch. A tilted
+        // surface can continue far above that patch outside the mover's path.
+        let sweep = step_box.expand_towards(Vec3::new(movement.x, 0.0, movement.z));
+        for b in boxes {
+            let Some(lift) = b.push_out(sweep, super::Direction::Down) else {
+                continue;
+            };
+            let height = lift as f32;
+            if height >= 0.0 && height <= max_step && height != resolved.y as f32 {
+                heights.push_unique(height);
+            }
+        }
+        if !boxes.is_empty() {
+            heights.sort();
+        }
         for &height in heights.as_slice() {
             let candidate = resolve_borrowed_shape_movement(
                 Vec3::new(movement.x, height as f64, movement.z),
                 step_box,
                 shapes.as_slice(),
+                boxes,
             );
             if candidate.horizontal_distance_squared() > resolved.horizontal_distance_squared() {
                 return Ok(candidate.subtract(Vec3::new(
@@ -125,14 +156,15 @@ pub fn try_resolve_step_movement_into<S: std::borrow::Borrow<VoxelShape>, E>(
 /// This helper does not collect shapes, step up, set grounded flags, modify
 /// velocity, or apply inside-block effects.
 pub fn resolve_shape_movement(movement: Vec3, aabb: Aabb, shapes: &[&VoxelShape]) -> Vec3 {
-    resolve_borrowed_shape_movement(movement, aabb, shapes)
+    resolve_borrowed_shape_movement(movement, aabb, shapes, &[])
 }
 fn resolve_borrowed_shape_movement<S: std::borrow::Borrow<VoxelShape>>(
     movement: Vec3,
     aabb: Aabb,
     shapes: &[S],
+    boxes: &[OrientedBox],
 ) -> Vec3 {
-    if shapes.is_empty() {
+    if shapes.is_empty() && boxes.is_empty() {
         return movement;
     }
     let mut result = [0.0; 3];
@@ -142,6 +174,13 @@ fn resolve_borrowed_shape_movement<S: std::borrow::Borrow<VoxelShape>>(
             continue;
         }
         let moved = aabb.move_by(Vec3::new(result[0], result[1], result[2]));
+        let mut amount = amount;
+        if !boxes.is_empty() {
+            let body = OrientedBox::from(moved);
+            for b in boxes {
+                amount = b.collide(axis, &body, amount);
+            }
+        }
         result[axis as usize] = VoxelShape::collide_all(
             axis,
             moved,

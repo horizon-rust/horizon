@@ -241,7 +241,7 @@ impl Game<'_> {
                 },
                 self.border.geometry(),
                 at,
-                before,
+                self.moving_shape(target, before),
                 limited,
                 step_height,
                 on_ground,

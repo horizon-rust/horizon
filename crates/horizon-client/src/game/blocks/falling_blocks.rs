@@ -1,6 +1,7 @@
 //! Falling block entities (`FallingBlockEntity.tick`): one block's tick (`tick_one_falling`), its move
 //! (`fall_step`) and the item entity it leaves as a drop (`drop_falling_block`, `Entity.spawnAtLocation`).
 use super::*;
+use horizon_client::collisions::EntityObstacle;
 
 /// The most model variants cached for one block state: past it a falling
 /// block rebuilds its model each frame instead of growing the cache. A
@@ -40,7 +41,7 @@ struct AirScene<'a> {
     collision: &'a horizon_world::block_collision::BlockCollisionRegistry,
     border: &'a horizon_core::geometry::border::BorderGeometry,
     facts: &'a horizon_items::blocks::BlockFacts,
-    entities: &'a [Aabb],
+    entities: &'a [EntityObstacle],
 }
 
 impl AirScene<'_> {
@@ -456,7 +457,11 @@ impl Game<'_> {
     /// so a block falling onto one that just landed lands on top of it. `i` is
     /// its place in the list; the caller has checked it is ticking.
     /// `entities` are the boxes that stop its move.
-    pub(in crate::game) fn tick_one_falling(&mut self, i: usize, entities: &[Aabb]) -> Result<()> {
+    pub(in crate::game) fn tick_one_falling(
+        &mut self,
+        i: usize,
+        entities: &[EntityObstacle],
+    ) -> Result<()> {
         if self.tick_falling_in_air(i, entities)? {
             return Ok(());
         }
@@ -505,7 +510,7 @@ impl Game<'_> {
     /// the move ([`air_move`]). It is written where it stands: `extract` and `put_back` move the
     /// shorter side of the list, for thousands of blocks half of it each time. False, with
     /// nothing changed, for any other tick.
-    fn tick_falling_in_air(&mut self, i: usize, entities: &[Aabb]) -> Result<bool> {
+    fn tick_falling_in_air(&mut self, i: usize, entities: &[EntityObstacle]) -> Result<bool> {
         if mod_api::__private::listened(mod_api::HookId::EntityMove)
             || mod_api::__private::listened(mod_api::HookId::EntityGravity)
             || self.entity_section_scope().is_some()
@@ -523,7 +528,7 @@ impl Game<'_> {
     }
 
     /// What [`AirScene::air_move`] reads, the blocks moving among `entities`.
-    fn air_scene<'a>(&'a self, entities: &'a [Aabb]) -> AirScene<'a> {
+    fn air_scene<'a>(&'a self, entities: &'a [EntityObstacle]) -> AirScene<'a> {
         AirScene {
             world: &self.world,
             collision: self.collision,
@@ -573,7 +578,7 @@ impl Game<'_> {
         &mut self,
         f: &mut FallingBlock,
         entity_drops: bool,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
     ) -> Result<FallStep> {
         if self.res.facts().is_air(f.state) {
             return Ok(FallStep::Gone);

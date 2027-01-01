@@ -189,6 +189,12 @@ impl<W: EntityMovementWorld> EntityMovementWorld for Excluding<'_, W> {
     ) -> Result<Vec<VoxelShape>, Self::Error> {
         self.world.entity_collisions(entity, bounds)
     }
+    fn oriented_collisions(
+        &self,
+        bounds: horizon_core::geometry::Aabb,
+    ) -> Vec<horizon_core::geometry::OrientedBox> {
+        self.world.oriented_collisions(bounds)
+    }
     fn movement_border(
         &mut self,
         entity: EntityIdentity,

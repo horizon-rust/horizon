@@ -1,4 +1,5 @@
 use super::Game;
+use horizon_client::entities::ObstacleGrid;
 use horizon_core::geometry::Vec3;
 
 impl Game<'_> {
@@ -73,10 +74,26 @@ pub(super) fn tick_items(
     entered: &mut Vec<horizon_client::entities::ItemSplash>,
 ) {
     let mut items = game.dropped.lift();
+    // Between server updates the client applies gravity too. Use the same
+    // shown mod solids as player travel, including gaps between their parts.
+    let mut obstacles = if items.is_empty() {
+        ObstacleGrid::default()
+    } else {
+        ObstacleGrid::new(
+            game.collidable_general_entities()
+                .into_iter()
+                .map(|(_, _, obstacle)| obstacle)
+                .collect(),
+        )
+    };
+    let mut nearby = Vec::new();
     let mut i = 0;
     while i < items.len() {
+        if !obstacles.is_empty() {
+            obstacles.near(crate::game::ahead::reach(&items[i]), &mut nearby);
+        }
         let (_, discarded, _, _, _) =
-            game.tick_item_with_block_contacts(&mut items[i], None, &[], true, &mut |splash| {
+            game.tick_item_with_block_contacts(&mut items[i], None, &nearby, true, &mut |splash| {
                 entered.push(splash)
             });
         let from = items[i].previous;

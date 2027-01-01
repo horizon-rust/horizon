@@ -28,6 +28,7 @@ fn spawn_payloads(out: &[crate::lan::Body]) -> Vec<general_entity::Spawn> {
             C::CustomPayload(c) if c.channel == general_entity::CHANNEL => {
                 match general_entity::decode(&c.data).expect("valid general_entity payload") {
                     general_entity::Message::Spawn(s) => Some(s),
+                    general_entity::Message::Collider { .. } => None,
                 }
             }
             _ => None,
@@ -435,5 +436,94 @@ fn general_rows_take_no_start_under_a_viewed_levels_cap() {
         assert!(!t.is_tracking(30));
         assert!(t.is_tracking(31));
         assert_eq!(t.len(), 1);
+    });
+}
+
+#[test]
+fn a_general_collider_pairs_once_then_sends_only_replacements_and_resets() {
+    use mod_api::ColliderBox;
+    with_declared(&[("beam", 4, 1)], || {
+        let chunks = [(0, 0)].into_iter().collect();
+        let mut level = Entities::default();
+        let mut tracker = Tracker::default();
+        let mut tick = |row: &EntityState| {
+            let mut out = Vec::new();
+            let nearby = viewer(1, [4.0, 64.0, 4.0], true, &chunks, &mut tracker, &mut out);
+            level.tick(&[row], &Riding::default(), &mut [nearby], |_| None);
+            decode_packets(&out)
+                .into_iter()
+                .filter_map(|p| {
+                    let C::CustomPayload(packet) = p else {
+                        return None;
+                    };
+                    if packet.channel != general_entity::CHANNEL {
+                        return None;
+                    }
+                    let general_entity::Message::Collider { id, data } =
+                        general_entity::decode(&packet.data).unwrap()
+                    else {
+                        return None;
+                    };
+                    assert_eq!(id, 10);
+                    Some(mod_api::wire::Reader::decode::<Vec<ColliderBox>>(&data).unwrap())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut row = general_state(10, "testmod:beam", [8.0, 64.0, 8.0]);
+        let rail =
+            ColliderBox::new([1.0, 0.5, -2.0], [0.5, 1.0, 4.0]).rotated([1.0, 0.0, 0.0, 1.0]);
+        let full = [rail; 256];
+        let riding = Riding::default();
+        let before = ServerEntity::new(&row, None, &riding);
+        row.collider = CompoundCollider::new(&full);
+        let mut paired = Vec::new();
+        before
+            .pairing_bodies(&row, before.last_sent(), &riding, &mut paired)
+            .unwrap();
+        assert!(paired.iter().any(|p| matches!(p, C::CustomPayload(packet)
+            if matches!(general_entity::decode(&packet.data), Ok(general_entity::Message::Collider { id: 10, .. })))));
+        assert_eq!(tick(&row), vec![full.to_vec()]);
+        row.position[0] += 1.0;
+        row.yaw = 75.0;
+        assert!(tick(&row).is_empty());
+        row.collider = CompoundCollider::new(&[rail]);
+        assert_eq!(tick(&row), vec![vec![rail]]);
+        row.collider = None;
+        assert_eq!(tick(&row), vec![Vec::<ColliderBox>::new()]);
+        assert!(tick(&row).is_empty());
+    });
+}
+
+#[test]
+fn a_small_turn_of_a_long_arm_reaches_clients_without_angle_rounding() {
+    with_declared(&[("arm", 4, 1)], || {
+        for mounted in [false, true] {
+            let mut riding = Riding::default();
+            if mounted {
+                riding.add(9, 11);
+            }
+            let mut row = general_state(11, "testmod:arm", [8.0, 64.0, 8.0]);
+            row.collider = CompoundCollider::new(&[mod_api::ColliderBox::new(
+                [64.0, 0.5, 0.0],
+                [128.0, 1.0, 1.0],
+            )]);
+            let mut tracker = ServerEntity::new(&row, None, &riding);
+            let mut out = Vec::new();
+            tracker.send_changes(&row, &riding, &mut out);
+            out.clear();
+            // Both angles still pack as zero, but the end of the arm moved.
+            row.yaw = 0.125;
+            row.pitch = 0.25;
+            tracker.send_changes(&row, &riding, &mut out);
+            assert!(out.iter().any(|packet| matches!(packet,
+                C::EntityPositionSync(sync) if sync.yaw == 0.125 && sync.pitch == 0.25
+            )));
+            out.clear();
+            tracker.send_changes(&row, &riding, &mut out);
+            assert!(
+                !out.iter()
+                    .any(|packet| matches!(packet, C::EntityPositionSync(_)))
+            );
+        }
     });
 }

@@ -8,16 +8,29 @@ impl crate::auto_jump::AutoJumpWorld for MotionWorld<'_, '_, '_> {
         let binding = self.collision_binding;
         Ok(binding.collision_shape_with_context(&mut self.collisions(), state, p, &context)?)
     }
-    fn collision_boxes(&mut self, bounds: Aabb) -> Result<Vec<Aabb>> {
+    fn collision_boxes(&mut self, bounds: Aabb, rays: [(Vec3, Vec3); 2]) -> Result<Vec<Aabb>> {
         // EntityGetter.getEntityCollisions queries with a small inflation, and
         // CollisionGetter.getCollisions returns these before block shapes.
         let query = bounds.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
-        let mut boxes: Vec<_> = self
-            .entities
-            .iter()
-            .copied()
-            .filter(|b| b.intersects(query))
-            .collect();
+        let mut boxes = Vec::new();
+        for obstacle in self.entities {
+            match obstacle {
+                EntityObstacle::Aligned(b) if b.intersects(query) => boxes.push(*b),
+                EntityObstacle::Compound(shape) if obstacle.bounds().intersects(query) => {
+                    boxes.extend(
+                        shape
+                            .parts()
+                            .iter()
+                            .filter(|b| {
+                                b.intersects(query)
+                                    && rays.iter().any(|&(from, to)| b.crosses_segment(from, to))
+                            })
+                            .map(|b| b.bounds()),
+                    );
+                }
+                _ => {}
+            }
+        }
         let context = self.context();
         let mut scene = self.collisions();
         for hit in horizon_world::block_collision_scan::BlockCollisionScan::new(

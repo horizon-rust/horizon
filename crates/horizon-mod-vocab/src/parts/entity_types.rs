@@ -206,7 +206,8 @@ pub trait GeneralTypesRegistrar {
     /// collision (`Entity.canBeCollidedWith`, off by default). Refuses with
     /// `Frozen` outside registration or `InvalidId` if `path` does not name a
     /// type declared by this mod. A collidable type keeps its declared size:
-    /// `entity_set_dimensions` refuses its instances.
+    /// `entity_set_dimensions` refuses its instances. Use `EntityRef::set_collider`
+    /// on the server to give an instance a compound movement shape.
     fn set_general_entity_collidable(
         &mut self,
         path: &str,

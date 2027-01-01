@@ -2,14 +2,10 @@
 //! power 4, `TntRenderer` swell and white flash, and `TntBlock.useItemOn`
 //! (flint and steel / fire charge).
 use super::{Game, ray_box};
+use horizon_client::collisions::EntityObstacle;
 use horizon_client::lan::playerdata::{ints_uuid, uuid_ints};
 use horizon_client::{Result, items::ItemStack, mobs::Who, text::Text};
-use horizon_core::{
-    geometry::{Aabb, Vec3},
-    jmath,
-    position::BlockPos,
-    random::RandomSource,
-};
+use horizon_core::{geometry::Vec3, jmath, position::BlockPos, random::RandomSource};
 use horizon_world::level::flags as level_flags;
 
 pub(super) use horizon_gameplay::tnt::PrimedTnt;
@@ -214,7 +210,7 @@ impl Game<'_> {
     /// One primed TNT's `tick`: it moves, and explodes when its fuse is out.
     /// `i` is its place in the list; the caller has checked it is ticking.
     /// `entities` are the boxes that stop its move (`Game::item_entity_collisions`).
-    pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[Aabb]) -> Result<()> {
+    pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[EntityObstacle]) -> Result<()> {
         let blocks = world_movement!(self);
         let t = &mut self.tnts[i];
         let (tops, landed) = t.tick_among(

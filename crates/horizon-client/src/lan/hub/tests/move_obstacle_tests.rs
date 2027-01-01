@@ -27,7 +27,7 @@ fn collide(
 ) -> (bool, Option<Cause>) {
     let mut world = floor(fixture);
     let (mut hub, _rx) = hub_with_a_guest();
-    hub.entity_colliders = colliders.to_vec();
+    hub.entity_colliders = colliders.iter().copied().map(Into::into).collect();
     hub.guests.update(0, |g| {
         (g.position, g.on_ground) = ([20.5, 5.0, 20.5], true);
     });
@@ -209,4 +209,28 @@ fn a_guest_in_a_late_lid_never_enters_the_box() {
     }
     assert!(inside > 100, "the lid's late part was entered: {inside}");
     assert!(sunk > 100, "the box's face was passed by a hair: {sunk}");
+}
+
+#[test]
+fn a_guest_can_stand_on_either_offset_arm_but_not_in_the_gap() {
+    use crate::collisions::CompoundCollider;
+    use mod_api::ColliderBox;
+    let (mut hub, _rx) = hub_with_a_guest();
+    let arms = CompoundCollider::new(&[
+        ColliderBox::new([2.0, 0.5, 0.0], [1.0, 1.0, 4.0]),
+        ColliderBox::new([-2.0, 0.5, 0.0], [1.0, 1.0, 4.0]),
+    ])
+    .unwrap();
+    let origin = Vec3::new(7.0, 9.0, 6.0);
+    hub.solids.ids = vec![42];
+    hub.solids.mod_roots = vec![42];
+    hub.entity_colliders = vec![arms.at(origin, [90.0, 0.0])];
+    assert!(hub.mod_box_supports(&hub.guests[0], [7.0, 10.0, 4.0]));
+    assert!(hub.mod_box_supports(&hub.guests[0], [7.0, 10.0, 8.0]));
+    assert!(!hub.mod_box_supports(&hub.guests[0], [7.0, 10.0, 6.0]));
+    hub.entity_colliders = vec![arms.at(origin, [0.0, 0.0])];
+    assert!(!hub.mod_box_supports(&hub.guests[0], [7.0, 10.0, 4.0]));
+    assert!(hub.mod_box_supports(&hub.guests[0], [5.0, 10.0, 6.0]));
+    hub.solids.mod_roots[0] = hub.guests[0].entity_id as u32;
+    assert!(!hub.mod_box_supports(&hub.guests[0], [5.0, 10.0, 6.0]));
 }

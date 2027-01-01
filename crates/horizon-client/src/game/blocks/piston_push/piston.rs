@@ -204,7 +204,7 @@ impl Game<'_> {
         self.push_targets()
             .filter(|&target| {
                 self.push_body(target, Some(at), steps, true)
-                    .is_some_and(|body| body.bounds.intersects(reach))
+                    .is_some_and(|body| self.moving_shape(target, body.bounds).intersects(reach))
             })
             .collect()
     }
@@ -327,6 +327,14 @@ impl Game<'_> {
         }
     }
 
+    /// Use the same solid parts when this entity itself is the mover.
+    fn moving_shape(&self, target: MoveWho, bounds: Aabb) -> EntityObstacle {
+        if let MoveWho::Entity(EntityHandle::General(i)) = target {
+            return self.resident_entities.general.rows[i].obstacle();
+        }
+        bounds.into()
+    }
+
     /// `Entity.collide`'s `getEntityCollisions` for a body a piston or a
     /// shulker lid pushes: the entities it can collide with
     /// (`canCollideWith`, which for every mover but a vehicle is
@@ -334,14 +342,12 @@ impl Game<'_> {
     /// still. A pushed boat or minecart collides by `canVehicleCollide`
     /// instead, which this doesn't cover. Players take only the mod solids
     /// here; the ordinary player tick handles vanilla entity collisions.
-    fn pushed_entity_colliders(&self, target: MoveWho) -> Vec<Aabb> {
+    fn pushed_entity_colliders(&self, target: MoveWho) -> Vec<EntityObstacle> {
         match target {
             MoveWho::Entity(EntityHandle::Boat(_) | EntityHandle::Cart(_)) => Vec::new(),
             MoveWho::Entity(handle) => {
-                let own = with_entity!(self, handle, entity => Entity::bounds(entity));
-                let mut boxes = self.item_entity_collisions();
-                boxes.retain(|b| *b != own);
-                boxes
+                let id = with_entity!(self, handle, entity => entity.id());
+                self.item_entity_collisions_except(Some(id))
             }
             MoveWho::Player => {
                 let mut boxes = Vec::new();
@@ -482,18 +488,29 @@ impl Game<'_> {
             // `level.getEntities(null, area)`: a body outside the search area
             // meets none of the boxes (each sweeps a slab inside it) and is
             // not on a slime block, so it is skipped before the box math.
-            if search.is_some_and(|area| !area.intersects(body.bounds)) {
+            let obstacle = self.moving_shape(target, body.bounds);
+            if search.is_some_and(|area| !obstacle.intersects(area)) {
                 continue;
             }
-            let amount = piston_push::collided_amount(
-                boxes,
-                pos,
-                piston.shape_state(),
-                new_progress,
-                movement,
-                body.bounds,
-            );
-            if slime && search.is_some_and(|area| area.intersects(body.bounds)) {
+            let amount = match obstacle {
+                EntityObstacle::Aligned(b) => piston_push::collided_amount(
+                    boxes,
+                    pos,
+                    piston.shape_state(),
+                    new_progress,
+                    movement,
+                    b,
+                ),
+                EntityObstacle::Compound(shape) => piston_push::collided_amount_for_parts(
+                    boxes,
+                    pos,
+                    piston.shape_state(),
+                    new_progress,
+                    movement,
+                    shape.parts(),
+                ),
+            };
+            if slime && search.is_some() {
                 self.bounce(target, movement);
             }
             if amount > 0.0 {
@@ -504,12 +521,19 @@ impl Game<'_> {
                 if !piston.extending
                     && piston.source
                     && let Some(after) = self.push_body(target, Some(pos), steps, true)
-                    && let Some(fix) = piston_push::fix_within_piston_base(
-                        pos,
-                        after.bounds,
-                        movement,
-                        delta_progress,
-                    )
+                    && let Some(fix) = match self.moving_shape(target, after.bounds) {
+                        EntityObstacle::Aligned(b) => {
+                            piston_push::fix_within_piston_base(pos, b, movement, delta_progress)
+                        }
+                        EntityObstacle::Compound(shape) => {
+                            piston_push::fix_parts_within_piston_base(
+                                pos,
+                                shape.parts(),
+                                movement,
+                                delta_progress,
+                            )
+                        }
+                    }
                 {
                     let back = piston_push::step_vector(movement.opposite());
                     move_by(self, target, after, back.scale(fix), movement)?;
@@ -523,14 +547,15 @@ impl Game<'_> {
                 let Some(body) = self.push_body(target, Some(pos), steps, true) else {
                     continue;
                 };
-                if piston_push::sticky_entity_selected(
-                    area,
-                    body.bounds,
-                    horizon_world::level::data::PushReaction::PushPull,
-                    body.on_ground,
-                    body.supported,
-                    body.position,
-                ) {
+                if self.moving_shape(target, body.bounds).intersects(area)
+                    && piston_push::matches_sticky_criteria(
+                        area,
+                        horizon_world::level::data::PushReaction::PushPull,
+                        body.on_ground,
+                        body.supported,
+                        body.position,
+                    )
+                {
                     move_by(
                         self,
                         target,
@@ -585,10 +610,24 @@ impl Game<'_> {
             let Some(body) = self.push_body(target, Some(pos), &steps, true) else {
                 continue;
             };
-            if !body.bounds.intersects(bounds) {
+            let obstacle = self.moving_shape(target, body.bounds);
+            if !obstacle.intersects(bounds) {
                 continue;
             }
-            let dy = added.collide(Axis::Y, body.bounds.move_by(Vec3::new(0.0, 1.0, 0.0)), -1.0);
+            let up = Vec3::new(0.0, 1.0, 0.0);
+            let dy = match obstacle {
+                EntityObstacle::Aligned(b) => added.collide(Axis::Y, b.move_by(up), -1.0),
+                EntityObstacle::Compound(shape) => {
+                    let mut fall = -1.0;
+                    for part in shape.parts() {
+                        let raised = part.moved(up);
+                        for &block in added.boxes() {
+                            fall = OrientedBox::from(block).collide(Axis::Y, &raised, fall);
+                        }
+                    }
+                    fall
+                }
+            };
             // `teleportRelative`, a position assignment the design excludes
             // from `entity_move` (arismoko/horizon#2414): a pending gate, never armed.
             self.apply_push(
@@ -620,20 +659,31 @@ fn pushed_movement<W>(
     blocks: W,
     border: &BorderGeometry,
     at: [f64; 2],
-    before: Aabb,
+    before: EntityObstacle,
     movement: Vec3,
     step_height: f32,
     on_ground: bool,
     context: Option<CollisionContext<'_>>,
-    entities: &[Aabb],
+    entities: &[EntityObstacle],
 ) -> horizon_client::Result<Vec3>
 where
     W: BlockCollisionWorld<Error = std::io::Error> + EntityMovementWorld<Error = std::io::Error>,
 {
-    // Without the entity's own context, the one `resolve` reads at its feet.
-    let context = context.unwrap_or_else(|| CollisionContext::position(before.min_position().y));
     let mut collisions = EntityCollisions::with_border(blocks, border, at);
     collisions.entities = entities;
+    let before = match before {
+        EntityObstacle::Aligned(b) => b,
+        EntityObstacle::Compound(shape) => {
+            return horizon_client::move_gate::resolve_compound(
+                gate,
+                &mut collisions,
+                shape.parts(),
+                movement,
+            );
+        }
+    };
+    // Without the entity's own context, the one `resolve` reads at its feet.
+    let context = context.unwrap_or_else(|| CollisionContext::position(before.min_position().y));
     horizon_client::move_gate::entities_resolve_with_context(
         gate,
         &mut collisions,

@@ -426,7 +426,7 @@ fn auto_jump_detects_collidable_entities() {
         Vec3::new(10.5, 100.8, 11.5),
     )];
     MotionWorld {
-        entities: &entities,
+        entities: &entities.map(EntityObstacle::from),
         ..motion_world(v, &mut player, &mut scene)
     }
     .update_auto_jump(0.0, 0.1)
@@ -453,7 +453,7 @@ fn piston_push_does_not_arm_auto_jump_for_passenger() {
         player.move_vector = [0.0, 1.0];
         player.is_passenger = is_passenger;
         MotionWorld {
-            entities: &entities,
+            entities: &entities.map(EntityObstacle::from),
             ..motion_world(v, &mut player, &mut scene)
         }
         .piston_push(Vec3::new(0.0, -0.1, 0.0))
@@ -477,7 +477,7 @@ fn player_stands_walks_sneaks_and_jumps_on_ghast() {
     let mut player = PlayerMotion::new(&v.motion, Vec3::new(12.0, 84.0, 12.0)).unwrap();
     let mut tick = |player: &mut PlayerMotion, keys| {
         MotionWorld {
-            entities: &entities,
+            entities: &entities.map(EntityObstacle::from),
             ..motion_world(v, player, &mut scene)
         }
         .controlled_simulation_tick(keys)

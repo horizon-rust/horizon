@@ -54,7 +54,7 @@ impl Mob {
     /// the boxes of the mobs whose `canBeCollidedWith(this)` holds (a living
     /// shulker, a happy ghast held still), but not this mob's vehicle or a
     /// fellow passenger (`Entity.canCollideWith`).
-    fn entity_collisions(&self, w: &MobWorld, movement: Vec3) -> Vec<Aabb> {
+    fn entity_collisions(&self, w: &MobWorld, movement: Vec3) -> Vec<EntityObstacle> {
         let area = self.bounds().expand_towards(movement);
         if area.average_size() < 1.0e-7 {
             return Vec::new();
@@ -67,21 +67,26 @@ impl Mob {
                 && s.bounds.intersects(area)
                 && !self.passenger_of_same_vehicle(s.id, s.vehicle)
         };
-        let mut boxes: Vec<Aabb> = match w.others_solid {
+        let mut boxes: Vec<EntityObstacle> = match w.others_solid {
             Some(slots) => slots
                 .iter()
                 .map(|&i| &w.others[i as usize])
                 .filter(blocks)
-                .map(|s| s.bounds)
+                .map(|s| s.bounds.into())
                 .collect(),
-            None => w.others.iter().filter(blocks).map(|s| s.bounds).collect(),
+            None => w
+                .others
+                .iter()
+                .filter(blocks)
+                .map(|s| s.bounds.into())
+                .collect(),
         };
-        for &(id, vehicle, bounds) in w.solid_entities {
+        for &(id, vehicle, ref bounds) in w.solid_entities {
             if id != self.id
                 && bounds.intersects(area)
                 && !self.passenger_of_same_vehicle(id, vehicle)
             {
-                boxes.push(bounds);
+                boxes.push(bounds.clone());
             }
         }
         boxes

@@ -1724,6 +1724,86 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn general_collider_clips_its_own_move_and_supports_other_entities() {
+        use crate::game::general::{general_type_catalog, with_test_general_catalog};
+        use horizon_client::entities::ArmorStand;
+        use mod_api::{ColliderBox, MoveCause::SelfMovement};
+
+        let solid = mod_api::__private::GeneralEntityTypeDeclaration {
+            mod_id: "mymod".into(),
+            id: "mymod:frame".into(),
+            width: 0.25,
+            height: 0.25,
+            collidable: true,
+            ..Default::default()
+        };
+        let ghost = mod_api::__private::GeneralEntityTypeDeclaration {
+            id: "mymod:ghost".into(),
+            collidable: false,
+            ..solid.clone()
+        };
+        with_test_general_catalog(&[solid, ghost], || {
+            with_game(|game| {
+                let stone = place_wall(game);
+                let mut spawn = |kind, pos| {
+                    let slot = general_type_catalog().slot(kind).unwrap();
+                    let id = game
+                        .spawn_fresh_general_row(slot, pos, [0.0; 3], [0.0; 2])
+                        .unwrap();
+                    game.entity(id).unwrap()
+                };
+                let body = spawn("mymod:frame", [0.5, 64.0, 2.5]);
+                let ghost = spawn("mymod:ghost", [0.5, 64.0, 8.5]);
+                let arms = [
+                    ColliderBox::new([0.0, 0.5, -2.0], [0.5, 1.0, 2.0])
+                        .rotated([0.0, 1.0, 0.0, 1.0]),
+                    ColliderBox::new([0.0, 0.5, 2.0], [1.0; 3]),
+                ];
+                assert!(!ghost.set_collider(game, &arms));
+                assert_eq!(ghost.collider(game), None);
+                assert!(body.set_collider(game, &arms));
+                for bad in [
+                    ColliderBox::new([f64::NAN, 1.0, 0.0], [1.0; 3]),
+                    ColliderBox::new([0.0; 3], [1.0, 0.0, 1.0]),
+                    arms[0].rotated([0.0; 4]),
+                    arms[0].rotated([0.0, 1.0, 1.0, f32::INFINITY]),
+                ] {
+                    assert!(!body.set_collider(game, &[arms[0], bad]));
+                }
+                assert!(!body.set_collider(game, &[arms[0]; 257]));
+                assert_eq!(body.collider(game).unwrap(), arms);
+                // Only the locally rotated arm at z = 0.5 touches the wall at x = 2.
+                let dx = body.displace(game, [5.0, 0.0, 0.0], SelfMovement).unwrap()[0];
+                assert!((dx - 0.5).abs() < 1e-8, "moved {dx}");
+                for (id, z, drop) in [(31, 4.5, -3.0), (32, 2.5, -6.0)] {
+                    game.armor_stands
+                        .push(ArmorStand::new(id, Vec3::new(1.0, 68.0, z), 0.0));
+                    let stand = game.entity(id).unwrap();
+                    assert_eq!(
+                        stand.displace(game, [0.0, -6.0, 0.0], SelfMovement),
+                        Some([0.0, drop, 0.0])
+                    );
+                    assert_eq!(stand.on_ground(game), Some(drop == -3.0));
+                }
+                // A quarter turn places the first arm over (3, 62, 2).
+                game.world.set(3, 62, 2, stone).unwrap();
+                assert!(body.set_rotation(game, 90.0, 0.0));
+                assert!(body.move_self(game, [0.0, -5.0, 0.0]));
+                assert_eq!(body.position(game).unwrap()[1], 63.0);
+                assert_eq!(body.on_ground(game), Some(true));
+                assert!(body.set_collider(game, &[]));
+                assert_eq!(body.collider(game), Some(Vec::new()));
+                // Restored upright dimensions miss the block under the old arm.
+                assert_eq!(
+                    body.displace(game, [0.0, -2.0, 0.0], SelfMovement),
+                    Some([0.0, -2.0, 0.0])
+                );
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn entity_displace_moves_entities_with_collision_no_physics_and_piston_limit() {
         use horizon_client::entities::{ArmorStand, Painting};
         use mod_api::MoveCause;

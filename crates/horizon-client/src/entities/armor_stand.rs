@@ -915,7 +915,7 @@ impl ArmorStand {
         climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
         border: Option<&BorderGeometry>,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
         context: &horizon_world::native_load_context::LoopContext,
     ) -> Option<StandStep> {
         self.tick_move_looking(
@@ -942,7 +942,7 @@ impl ArmorStand {
         climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
         border: Option<&BorderGeometry>,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
         context: &horizon_world::native_load_context::LoopContext,
         after_move: &mut dyn FnMut(&mut Self),
     ) -> Option<StandStep> {
@@ -1111,7 +1111,7 @@ impl ArmorStand {
         scene: SceneCollisions,
         delta: Vec3,
         border: Option<&BorderGeometry>,
-        entities: &[Aabb],
+        entities: &[EntityObstacle],
         mover: horizon_world::entity_move::MoverType,
         context: &horizon_world::native_load_context::LoopContext,
     ) {

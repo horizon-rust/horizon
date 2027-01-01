@@ -80,7 +80,7 @@ impl Game<'_> {
     /// `AbstractBoat.canVehicleCollide` takes any other cart, boat, shulker or pushable mob and
     /// player, except one riding this cart. A cart that runs into one has a horizontal
     /// collision, which sets a TNT minecart off.
-    pub(super) fn cart_entity_collisions(&self, c: &Minecart) -> Vec<Aabb> {
+    pub(super) fn cart_entity_collisions(&self, c: &Minecart) -> Vec<EntityObstacle> {
         let near = c.bounds().inflate(Vec3::new(2.0, 2.0, 2.0));
         // Every moving cart asks each tick, and the box turns nearly every entity of
         // the level away: it is tested first, and only the mobs near it are read.
@@ -101,7 +101,7 @@ impl Game<'_> {
                 .filter(close)
                 .collect(),
         };
-        let mut boxes: Vec<Aabb> = carts
+        let mut boxes: Vec<EntityObstacle> = carts
             .into_iter()
             .chain(
                 self.boats
@@ -109,11 +109,12 @@ impl Game<'_> {
                     .map(super::boats::Boat::bounds)
                     .filter(close),
             )
+            .map(EntityObstacle::from)
             .collect();
         self.mobs_meeting(near, |_, m, b| {
             let counts = m.pushable() || m.species() == Species::Shulker && m.alive();
             if !m.removed && m.extra.mount != Some(c.id) && counts {
-                boxes.push(b);
+                boxes.push(b.into());
             }
         });
         if self.riding != Some(c.id)
@@ -121,7 +122,7 @@ impl Game<'_> {
             && !self.spectator()
             && close(&p.bounds())
         {
-            boxes.push(p.bounds());
+            boxes.push(p.bounds().into());
         }
         if let Some(host) = self.lan.as_ref() {
             boxes.extend(
@@ -136,33 +137,18 @@ impl Game<'_> {
                             && g.vehicle != Some(c.id)
                     })
                     .map(|g| g.bounds())
-                    .filter(close),
+                    .filter(close)
+                    .map(EntityObstacle::from),
             );
         }
-        if !self.resident_entities.general.rows.is_empty() {
-            use super::entity::Entity as _;
-            let mut cart_root = None;
-            for row in self.resident_entities.general.rows.iter() {
-                if row.id == 0
-                    || !row.is_collidable()
-                    || self
-                        .persist
-                        .removals
-                        .contains(&super::commands::Target::General(row.id))
-                {
-                    continue;
-                }
-                let b = row.bounds();
-                if !close(&b) {
-                    continue;
-                }
-                if row.mount.is_some() {
-                    let root = *cart_root.get_or_insert_with(|| self.pick_root_vehicle(c.id));
-                    if self.pick_root_vehicle(row.id) == root {
-                        continue;
-                    }
-                }
-                boxes.push(b);
+        let mut cart_root = None;
+        for (_, root, obstacle) in self.collidable_general_entities() {
+            if obstacle.intersects(near)
+                && root.is_none_or(|id| {
+                    id != *cart_root.get_or_insert_with(|| self.pick_root_vehicle(c.id))
+                })
+            {
+                boxes.push(obstacle);
             }
         }
         boxes

@@ -9,6 +9,7 @@
 //! (its hooks see every item) or a mod listening to the round, every item moves at its turn.
 use super::*;
 use super::{entity::Entity as _, native_ticks};
+use horizon_client::collisions::EntityObstacle;
 use horizon_client::{
     blocks::BlockFacts,
     entities::{ItemEntity, ItemSplash, ItemStep, ObstacleGrid},
@@ -56,7 +57,7 @@ impl ItemTables<'_> {
         &self,
         item: &mut ItemEntity,
         escape_speed: Option<f32>,
-        entity_boxes: &[Aabb],
+        entity_boxes: &[EntityObstacle],
         splash: &mut impl FnMut(ItemSplash),
     ) -> (ItemStep, Landed) {
         // Entity.baseTick splashes before moving, except on the first tick, at
@@ -191,7 +192,7 @@ fn move_alone(
     obstacles: &ObstacleGrid,
     item: &mut ItemEntity,
     found: &mut Vec<u32>,
-    near: &mut Vec<Aabb>,
+    near: &mut Vec<EntityObstacle>,
 ) -> Moved {
     obstacles.near_shared(reach(item), found, near);
     let no_physics = item.inside_block(tables.world, tables.collision, near, Some(tables.border));

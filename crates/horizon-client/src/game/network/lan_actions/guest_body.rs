@@ -136,7 +136,10 @@ impl Game<'_> {
     /// `LivingEntity.aiStep` checks freezing after travel, when `tickEffects`
     /// has already removed an expiring effect. Spectators skip travel here,
     /// but `LivingEntity.canFreeze` makes them thaw even with the effect.
-    fn guest_travel_and_freezing(&mut self, mod_boxes: &[horizon_core::geometry::Aabb]) {
+    fn guest_travel_and_freezing(
+        &mut self,
+        mod_boxes: &[horizon_client::collisions::EntityObstacle],
+    ) {
         let Some(player) = self.player.as_mut() else {
             return;
         };

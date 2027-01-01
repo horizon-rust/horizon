@@ -18,6 +18,7 @@ use super::excuse;
 use super::record::{Change, Record, Worn};
 use super::turn::{Turn, Turned, turn};
 use super::{Over, Played, Replay};
+use crate::collisions::{CompoundCollider, EntityObstacle};
 use crate::motion::PlayerMotion;
 use crate::sprint::Keys;
 use codec::{R, Result, W};
@@ -25,7 +26,7 @@ use horizon_core::geometry::{Aabb, Vec3};
 use std::io::{Read, Write};
 
 /// The layout of the file. A build writes `FORMAT` and reads `LEGACY_FORMAT..=FORMAT`.
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 13;
 const LEGACY_FORMAT: u32 = 7;
 /// Added the fight and its participants; the last format without effects in a status.
 const FIGHT_FORMAT: u32 = 8;
@@ -484,7 +485,7 @@ pub struct Step {
     pub turn: Turn,
     pub sync: Sync,
     /// Solid boxes the mod types supplied for this player in this turn, after stack filtering.
-    pub mod_boxes: Vec<Aabb>,
+    pub mod_boxes: Vec<EntityObstacle>,
     /// The server's copy of the player whole ([`codec::put_body`]), where the turn made a replay
     /// anew from it.
     pub server: Option<Vec<u8>>,
@@ -521,12 +522,38 @@ pub fn put_step(w: &mut W, step: &Step) {
     w.u64(step.turned.plays);
     w.len(step.played.len());
     step.played.iter().for_each(|p| codec::put_played(w, p));
-    if !step.mod_boxes.is_empty() {
-        w.u8(5);
-        w.len(step.mod_boxes.len());
-        for b in &step.mod_boxes {
-            w.three(b.min_position().components());
-            w.three(b.max_position().components());
+    // Keep v11's aligned entries byte-for-byte. Group only adjacent boxes
+    // of the same kind to preserve the order seen by live movement.
+    for group in step
+        .mod_boxes
+        .chunk_by(|a, b| std::mem::discriminant(a) == std::mem::discriminant(b))
+    {
+        w.u8(match group[0] {
+            EntityObstacle::Aligned(_) => 5,
+            EntityObstacle::Compound(_) => 6,
+        });
+        w.len(group.len());
+        for obstacle in group {
+            match obstacle {
+                EntityObstacle::Aligned(b) => {
+                    w.three(b.min_position().components());
+                    w.three(b.max_position().components());
+                }
+                EntityObstacle::Compound(shape) => {
+                    let (position, [yaw, pitch], parts) = shape.source();
+                    w.vec3(position);
+                    w.f32(yaw);
+                    w.f32(pitch);
+                    w.len(parts.len());
+                    for b in parts {
+                        w.three(b.center);
+                        w.three(b.size);
+                        for v in b.rotation {
+                            w.f32(v);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1000,10 +1027,41 @@ fn get_timeline(r: &mut R, template: &codec::Attributes) -> Result<Timeline> {
                     if !(0..3).all(|i| lo[i].is_finite() && hi[i].is_finite() && lo[i] < hi[i]) {
                         return Err("invalid mod box".into());
                     }
-                    step.mod_boxes.push(Aabb::new(
-                        Vec3::new(lo[0], lo[1], lo[2]),
-                        Vec3::new(hi[0], hi[1], hi[2]),
-                    ));
+                    step.mod_boxes.push(
+                        Aabb::new(
+                            Vec3::new(lo[0], lo[1], lo[2]),
+                            Vec3::new(hi[0], hi[1], hi[2]),
+                        )
+                        .into(),
+                    );
+                }
+            }
+            6 => {
+                let step = timeline
+                    .steps
+                    .last_mut()
+                    .ok_or("compound boxes without a step")?;
+                for _ in 0..r.count()? {
+                    let position = r.vec3()?;
+                    let rotation = [r.f32()?, r.f32()?];
+                    let count = r.count()?;
+                    if !position.components().into_iter().all(f64::is_finite)
+                        || !rotation.into_iter().all(f32::is_finite)
+                        || !(1..=CompoundCollider::MAX_BOXES).contains(&count)
+                    {
+                        return Err("invalid compound pose or size".into());
+                    }
+                    let mut parts = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        parts.push(mod_api::ColliderBox::new(r.three()?, r.three()?).rotated([
+                            r.f32()?,
+                            r.f32()?,
+                            r.f32()?,
+                            r.f32()?,
+                        ]));
+                    }
+                    let shape = CompoundCollider::new(&parts).ok_or("invalid compound box")?;
+                    step.mod_boxes.push(shape.at(position, rotation));
                 }
             }
             k => return Err(format!("no step entry {k}")),
@@ -1187,7 +1245,8 @@ impl Window {
     }
 
     /// Reads formats v7 and v8 (legacy), v9 (launch levels), v10 (launch strengths),
-    /// v11 (per-turn mod collision boxes) and v12 (the item use the client was told of).
+    /// v11 (per-turn aligned boxes), v12 (the item use the client was told of),
+    /// and v13 (compound colliders).
     pub fn from_bytes(file: &[u8]) -> Result<Self> {
         let mut bytes = Vec::new();
         flate2::read::GzDecoder::new(file)
@@ -1320,7 +1379,7 @@ pub trait Scene {
         body: &mut PlayerMotion,
         keys: Keys,
         sprinting: bool,
-        mod_boxes: &[Aabb],
+        mod_boxes: &[EntityObstacle],
     ) -> crate::Result<()>;
 }
 
@@ -1496,7 +1555,7 @@ pub fn play(
 /// A [`Scene`] of the test data's blocks and movement code, with no block but the window's.
 #[cfg(test)]
 pub(crate) mod test_scene {
-    use super::{Aabb, BlockName, Scene};
+    use super::{BlockName, EntityObstacle, Scene};
     use crate::motion::{MotionWorld, PlayerMotion};
     use crate::sprint::Keys;
     use crate::test_fixtures::Vanilla;
@@ -1556,7 +1615,7 @@ pub(crate) mod test_scene {
             body: &mut PlayerMotion,
             keys: Keys,
             sprinting: bool,
-            mod_boxes: &[Aabb],
+            mod_boxes: &[EntityObstacle],
         ) -> crate::Result<()> {
             let f = self.f;
             body.nudge = crate::motion::closest_space::closest_space_nudge(

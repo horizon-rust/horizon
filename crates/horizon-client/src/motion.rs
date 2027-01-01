@@ -4,6 +4,7 @@
 //! block-inside effects and audiovisual event consumers remain separate work.
 mod player_init;
 mod position_observer;
+use crate::collisions::EntityObstacle;
 use crate::{
     Result, assets::Assets, collisions::SceneCollisions, living_attributes::attribute_error,
     world::World,
@@ -686,7 +687,7 @@ enum BlockPass {
 
 pub struct MotionWorld<'p, 'w, 'r> {
     /// Entity boxes selected by the host for this player's collision queries.
-    pub entities: &'w [Aabb],
+    pub entities: &'w [EntityObstacle],
     pub player: &'p mut PlayerMotion,
     pub scene: &'w mut World,
     pub assets: &'r Assets,

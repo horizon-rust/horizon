@@ -51,7 +51,7 @@ fn armor_stand_cart_shove(
 /// `deathTime` ran out this pass, discarded once the pass ends.
 struct StandTickPass {
     obstacles: Option<horizon_client::entities::ObstacleGrid>,
-    nearby: Vec<Aabb>,
+    nearby: Vec<EntityObstacle>,
     obstacle_free: Option<bool>,
     dead: Vec<(u32, &'static str)>,
     expired: Vec<u32>,

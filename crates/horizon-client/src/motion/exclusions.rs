@@ -109,7 +109,7 @@ mod tests {
         let mut player = PlayerMotion::new(resources, at).unwrap();
         let bounds = player.bounds();
 
-        let full_check = |p: &mut PlayerMotion, s: &mut World, ents: &[Aabb], b: Aabb| -> bool {
+        let full_check = |p: &mut PlayerMotion, s: &mut World, ents: &[_], b: Aabb| -> bool {
             let w = MotionWorld {
                 tag_items: None,
                 block_registries: None,
@@ -136,7 +136,7 @@ mod tests {
             )
             .unwrap()
         };
-        let fast_check = |p: &mut PlayerMotion, s: &mut World, ents: &[Aabb], b: Aabb| -> bool {
+        let fast_check = |p: &mut PlayerMotion, s: &mut World, ents: &[_], b: Aabb| -> bool {
             MotionWorld {
                 tag_items: None,
                 block_registries: None,
@@ -159,7 +159,7 @@ mod tests {
         assert!(full_check(&mut player, &mut scene, &[], bounds));
 
         // 2. Entity box forces fallback and reports collision.
-        let blocking_entity = [bounds];
+        let blocking_entity = [bounds.into()];
         assert!(!fast_check(
             &mut player,
             &mut scene,

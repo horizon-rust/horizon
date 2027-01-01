@@ -1055,6 +1055,37 @@ impl NoBackend for PierceLevelError {
     }
 }
 
+/// A solid cuboid relative to a general entity's position. The entity's pitch
+/// and yaw turn the center and the box together. `rotation` turns just the
+/// box, around its center, before that transform.
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub struct ColliderBox {
+    /// Center in blocks from the entity's feet, in local X, Y, Z order.
+    pub center: [f64; 3],
+    /// Full edge lengths in blocks, before rotation.
+    pub size: [f64; 3],
+    /// Local quaternion in (x, y, z, w) order. The host normalizes it for collision.
+    pub rotation: [f32; 4],
+}
+
+impl ColliderBox {
+    /// A box aligned with the entity's local axes.
+    pub const fn new(center: [f64; 3], size: [f64; 3]) -> Self {
+        Self {
+            center,
+            size,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    /// Turn the box around its center by a local quaternion (x, y, z, w).
+    pub const fn rotated(mut self, rotation: [f32; 4]) -> Self {
+        self.rotation = rotation;
+        self
+    }
+}
+
 /// Why a player's collision exclusions were not set (`EntityRef::set_collision_exclusions`,
 /// `ClientHost::set_collision_exclusions`). The boxes the player had stay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

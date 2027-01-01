@@ -4,6 +4,7 @@
 //! piston that is carrying slime), water buoyancy, pickup delay, 6000-tick despawn,
 //! `HoneyBlock.entityInside` when falling against a honey block's side, and
 //! `BubbleColumnBlock.entityInside` (lift / drag, including the surface jump).
+use crate::collisions::EntityObstacle;
 use crate::entity_rules::EntityRules;
 use crate::{
     blocks::{BlockFacts, Fluid},
@@ -956,7 +957,7 @@ mod entity_collision_tests {
         let mut world = World::test_scene(assets, render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         world.set(20, 3, 20, stone).unwrap();
-        let rest = |boxes: &[Aabb]| {
+        let rest = |boxes: &[EntityObstacle]| {
             let mut item = falling_item(20.5, 12.0, 20.5, 0.0, 0.0, 0.0);
             item.id = 1;
             for _ in 0..80 {
@@ -978,7 +979,7 @@ mod entity_collision_tests {
         let platform = Aabb::new(Vec3::new(19.0, 5.0, 19.0), Vec3::new(22.0, 9.0, 22.0));
         assert!((rest(&[]) - 4.0).abs() < 1.0e-6, "on the stone with no box");
         assert!(
-            (rest(&[platform]) - 9.0).abs() < 1.0e-6,
+            (rest(&[platform.into()]) - 9.0).abs() < 1.0e-6,
             "on top of the box, at its top"
         );
     }
@@ -1084,10 +1085,10 @@ mod entity_collision_tests {
     fn obstacle_grid_returns_only_the_boxes_near_an_item() {
         // A boat every 100 blocks along a line, 1000 of them.
         let boat = |x: f64| {
-            Aabb::new(
+            EntityObstacle::from(Aabb::new(
                 Vec3::new(x, 64.0, 0.0),
                 Vec3::new(x + 1.375, 64.5625, 1.375),
-            )
+            ))
         };
         let mut grid = ObstacleGrid::new((0..1000).map(|i| boat(f64::from(i) * 100.0)).collect());
         let mut out = Vec::new();
@@ -1101,15 +1102,20 @@ mod entity_collision_tests {
         assert!(out.is_empty());
         // A box spanning cells is found from any of them, once.
         let wide = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 1.0, 1.0));
-        let mut grid = ObstacleGrid::new(vec![wide]);
+        let mut grid = ObstacleGrid::new(vec![EntityObstacle::from(wide)]);
         let area = Aabb::new(Vec3::new(17.0, 0.0, 0.0), Vec3::new(18.0, 1.0, 1.0));
         grid.near(area, &mut out);
-        assert_eq!(out, vec![wide]);
+        assert_eq!(out, vec![EntityObstacle::from(wide)]);
     }
 
     #[test]
     fn obstacle_grid_leaves_out_a_movers_riders_and_answers_a_huge_area_at_once() {
-        let unit = |x: f64| Aabb::new(Vec3::new(x, 64.0, 0.0), Vec3::new(x + 1.0, 65.0, 1.0));
+        let unit = |x: f64| {
+            EntityObstacle::from(Aabb::new(
+                Vec3::new(x, 64.0, 0.0),
+                Vec3::new(x + 1.0, 65.0, 1.0),
+            ))
+        };
         // The shulker at x = 2 rides stand 7; the one at x = 0 and the boat
         // at x = 4 ride nothing.
         let mut grid = ObstacleGrid::with_roots(
@@ -1152,7 +1158,7 @@ mod entity_collision_tests {
                 Vec3::new(x + 1.375, 64.5625, z + 1.375),
             )
         };
-        let boxes: Vec<Aabb> = (0..1000).map(boat).collect();
+        let boxes: Vec<EntityObstacle> = (0..1000).map(boat).map(EntityObstacle::from).collect();
         let items: Vec<Aabb> = (0..5000)
             .map(|i| {
                 let (x, z) = (f64::from(i % 70) * 3.4, f64::from(i / 70) * 3.4);

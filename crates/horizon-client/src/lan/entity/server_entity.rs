@@ -227,6 +227,12 @@ impl ServerEntity {
             watching: e.watching,
             hidden: e.hidden,
             general: e.general,
+            collider: e.collider.as_ref().map(|shape| {
+                Box::new(SentCollider {
+                    shape: shape.clone(),
+                    rotation: Some([e.yaw, e.pitch]),
+                })
+            }),
         }
     }
 
@@ -281,6 +287,9 @@ impl ServerEntity {
                     data,
                 },
             ));
+            if let Some(shape) = e.collider.as_deref() {
+                packets.push(collider_packet(e.id, Some(shape))?);
+            }
             if !self.meta.is_empty() {
                 packets.push(play::Clientbound::SetEntityData(SetEntityData {
                     id: e.id,
@@ -406,6 +415,18 @@ impl ServerEntity {
                 .extend_from_slice(passengers);
         }
         self.send_leash(e, out);
+        if self.general
+            && self.collider.as_ref().map(|sent| &sent.shape) != e.collider.as_ref()
+            && let Some(packet) = collider_packet(e.id, e.collider.as_deref())
+        {
+            out.push(packet);
+            self.collider = e.collider.as_ref().map(|shape| {
+                Box::new(SentCollider {
+                    shape: shape.clone(),
+                    rotation: None,
+                })
+            });
+        }
         // SteppedInterpolationTracker.updateTracking: a tick more since the
         // last step, and a step where the entity bounced (Entity.syncPosition,
         // which only living entities' movement sets).
@@ -434,7 +455,22 @@ impl ServerEntity {
                 || turned(rotation.0, self.rotation.0);
             if riding.vehicle.contains_key(&e.id) {
                 // A passenger: its rotation alone (its vehicle places it).
-                if rotate {
+                if let Some(sent) = &mut self.collider
+                    && sent.rotation != Some([e.yaw, e.pitch])
+                {
+                    // A byte angle can move the end of a long arm by a block.
+                    // Send the current seat, never an independent movement delta.
+                    out.push(play::Clientbound::EntityPositionSync(EntityPositionSync {
+                        id: e.id,
+                        path: PositionPath::Linear(e.position),
+                        yaw: e.yaw,
+                        pitch: e.pitch,
+                        head_yaw: e.head_yaw,
+                        on_ground: e.on_ground,
+                    }));
+                    sent.rotation = Some([e.yaw, e.pitch]);
+                    self.rotation = rotation;
+                } else if rotate {
                     out.push(play::Clientbound::MoveEntityRot(MoveEntityRot(
                         MoveEntity {
                             id: e.id,
@@ -502,6 +538,9 @@ impl ServerEntity {
             };
             // ServerEntity.createMovePacket.
             let packet = if e.precise
+                || self.collider.as_ref().is_some_and(|sent| {
+                    self.base != e.position || sent.rotation != Some([e.yaw, e.pitch])
+                })
                 || self.teleport_delay > 400
                 || self.was_riding
                 || self.was_on_ground != e.on_ground
@@ -509,6 +548,9 @@ impl ServerEntity {
                 self.was_on_ground = e.on_ground;
                 self.teleport_delay = 0;
                 self.was_riding = false;
+                if let Some(sent) = &mut self.collider {
+                    sent.rotation = Some([e.yaw, e.pitch]);
+                }
                 Some(play::Clientbound::EntityPositionSync(sync))
             } else if send_position {
                 let delta = try_encode(self.base, &path)

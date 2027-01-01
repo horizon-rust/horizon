@@ -1,7 +1,7 @@
 //! `ItemEntity.tick`'s noPhysics check: `level.noCollision(this, box.deflate(1.0E-7))`.
-use super::ItemEntity;
+use super::{EntityObstacle, ItemEntity};
 use crate::{collisions::SceneCollisions, world::World};
-use horizon_core::geometry::{Aabb, Vec3, border::BorderGeometry};
+use horizon_core::geometry::{Vec3, border::BorderGeometry};
 use horizon_world::block_collision::BlockCollisionRegistry;
 
 impl ItemEntity {
@@ -14,7 +14,7 @@ impl ItemEntity {
         &self,
         world: &World,
         collision: &BlockCollisionRegistry,
-        entity_boxes: &[Aabb],
+        entity_boxes: &[EntityObstacle],
         border: Option<&BorderGeometry>,
     ) -> bool {
         let scene = SceneCollisions {
@@ -36,6 +36,7 @@ impl ItemEntity {
 mod tests {
     use super::*;
     use crate::entities::honey_slide_tests::falling_item;
+    use horizon_core::geometry::Aabb;
 
     /// `ItemEntity.tick` on a server: `level.noCollision(this, box.deflate(1.0E-7))` also
     /// asks the entities that `canBeCollidedWith` the item. A happy ghast that goes still
@@ -62,12 +63,10 @@ mod tests {
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         world.set(20, 3, 20, stone).unwrap();
         // A happy ghast's 4 x 4 x 4 box, from 5.0 to 9.0.
-        let ghast = [Aabb::new(
-            Vec3::new(18.5, 5.0, 18.5),
-            Vec3::new(22.5, 9.0, 22.5),
-        )];
-        let inside =
-            |item: &ItemEntity, boxes: &[Aabb]| item.inside_block(&world, &collision, boxes, None);
+        let ghast = [Aabb::new(Vec3::new(18.5, 5.0, 18.5), Vec3::new(22.5, 9.0, 22.5)).into()];
+        let inside = |item: &ItemEntity, boxes: &[EntityObstacle]| {
+            item.inside_block(&world, &collision, boxes, None)
+        };
         // Level with the middle of the box.
         let held = falling_item(20.5, 6.5, 20.5, 0.0, 0.0, 0.0);
         assert!(inside(&held, &ghast), "inside the box");

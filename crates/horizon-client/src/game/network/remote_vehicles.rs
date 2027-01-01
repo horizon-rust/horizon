@@ -15,6 +15,7 @@
 //! moves on the server with the rider's input, and the rider sits in it.
 use super::{Game, Keys, ray_box};
 use crate::Result;
+use horizon_client::collisions::EntityObstacle;
 use horizon_client::mobs::{Mob, MobEvent, equine, happy_ghast, riders::RidingQuery};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_protocol::packets::play::{self, Serverbound as S};
@@ -770,7 +771,7 @@ impl Game<'_> {
 
     fn rider_motion<'a>(
         &'a mut self,
-        entities: &'a [Aabb],
+        entities: &'a [EntityObstacle],
     ) -> horizon_client::motion::MotionWorld<'a, 'a, 'a> {
         horizon_client::motion::MotionWorld {
             entities,

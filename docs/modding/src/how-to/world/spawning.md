@@ -212,7 +212,7 @@ Inside a transaction the join waits for the root commit, so a spawn a mod then k
 
 It returns the entity's handle, or `None` with nothing spawned: a kind not of the body's family (vanilla kinds and mobs are not `General`), an `owner` (no family spawned this way keeps one yet), a velocity or rotation that isn't finite, a position that isn't finite, outside `Level.isInSpawnableBounds` or in an unloaded chunk, a level not in place, a client, a `finalize_spawn` that cancelled a mob, or a mod that kept the entity out.
 
-In a native or Wasm mod installed on both sides, call `r.set_general_entity_collidable("hull", true).unwrap()` after declaring `hull` during registration. Each instance gets one axis-aligned box centered horizontally at its feet. Give it a positive width and height. Both sides use the declared size and `entity_set_dimensions` refuses changes. The client starts using the box once it has both the spawn and the first attachment snapshot.
+In a native or Wasm mod installed on both sides, call `r.set_general_entity_collidable("hull", true).unwrap()` after declaring `hull` during registration. Each instance starts with one axis-aligned box centered horizontally at its feet. Give it a positive width and height. Both sides use the declared size and `entity_set_dimensions` refuses changes. The client starts using the box once it has both the spawn and the first attachment snapshot.
 
 Players can stand on the box. If it appears around them, the game checks the box alongside suffocating blocks when choosing a free side to move toward. Players ignore their own box and the entire stack of entities riding the same vehicle. Other vehicles' passengers still collide. Block collision exclusions leave solid entity boxes intact.
 
@@ -243,3 +243,55 @@ fn level_load(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::Le
 ```
 
 Only natural spawning reads the policy: spawners, trial spawners, patrols, sieges, phantoms, a new chunk's creatures and custom spawners keep their own rules. A change counts from the level's next spawn pass, and mobs already there stay. The policy is not saved. It survives parking and reopening a level within the same world session, but closing the world resets it. Set it in `level_load`. Reads work on any host and answer `None` on a client or for a stale handle; the writes need a `ServerHost` and return `false` there.
+
+## Giving a general entity several solid parts
+
+A both-side mod can give each instance of a declared type its own collision
+shape. For example, these two rails support a player on either side while
+leaving the middle open. Opt in once during registration.
+
+```rust,ignore
+fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+    r.declare_general_entity(
+        "frame", mod_api::GeneralEntityCategory::Misc, 0.5, 0.5,
+        mod_api::GeneralSavePolicy::Save, true, 8, 1, 1, &[],
+    ).unwrap();
+    r.set_general_entity_collidable("frame", true).unwrap();
+}
+```
+
+Install the parts on the server after spawning the entity. A box takes its
+center relative to the entity's feet and its full edge lengths, both in blocks.
+The second rail turns a quarter turn around its own Y axis. Quaternions use
+`[x, y, z, w]` order and the host normalizes them for collision.
+
+```rust,ignore
+fn install_rails(host: &mut dyn mod_api::ServerHost, frame: mod_api::EntityRef) -> bool {
+    use mod_api::ColliderBox;
+    let rails = [
+        ColliderBox::new([-2.0, 0.5, 0.0], [1.0, 1.0, 3.0]),
+        ColliderBox::new([2.0, 0.5, 0.0], [3.0, 1.0, 1.0])
+            .rotated([0.0, 1.0, 0.0, 1.0]),
+    ];
+    frame.set_collider(host, &rails)
+}
+```
+
+`frame.set_rotation(host, 90.0, 0.0)` turns the centers and boxes together.
+The whole frame stops as soon as one part hits a block or solid entity during
+`move_self` or `displace`. For example, `frame.displace(host, [1.0, 0.0, 0.0],
+mod_api::MoveCause::SelfMovement)` returns how far the frame actually moved.
+A turn changes the pose immediately. It does not sweep through intermediate
+angles or carry entities standing on top. A compound move that needs to scan
+more than a million block cells fails without moving the frame. Use a single
+long box for a straight rail to avoid checking the same cells repeatedly.
+
+`frame.collider(host)` reads back the local boxes. `frame.set_collider(host,
+&[])` restores the declared upright box. A replacement can have up to 256
+boxes. All components must be finite, each center coordinate within ±128,
+each edge length between 0.0001 and 128 inclusive, and each quaternion
+nonzero. A failed replacement leaves every old part in place.
+
+Tracking clients receive the parts automatically. They last until the entity
+unloads, so install them again when a saved entity rejoins the level. Picking,
+render bounds and the entity's saved dimensions are independent of this shape.

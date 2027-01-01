@@ -4,6 +4,7 @@
 //! the recorder's.
 
 use super::*;
+use crate::collisions::{CompoundCollider, EntityObstacle};
 use crate::lan::prediction::excuse::{self, Live};
 use crate::lan::prediction::launch::{self, Launch};
 use crate::lan::prediction::turn::Turn;
@@ -12,7 +13,6 @@ use crate::lan::prediction::window::{self, Again, Verdict, Window, codec};
 use crate::lan::recorder::{Level, Recorder, play_turn};
 use crate::motion::closest_space::closest_space_nudge;
 use horizon_anticheat::RecorderConfig;
-use horizon_core::geometry::Aabb;
 
 const DIM: &str = "minecraft:overworld";
 /// The level a player changes to ([`Event::ChangeLevelAfterTurn`]): the same blocks, by another name.
@@ -44,7 +44,7 @@ fn recorder_config() -> RecorderConfig {
 /// `Game::lan_recorder_tick` do it: the turn through the recorder, the excuse by the game's rules
 /// (the scene has no entities, and no firework), the flags, the ping, and the windows due. Returns
 /// the turn's ticks that counted.
-fn turn(bench: &mut Bench, mod_boxes: &[Aabb]) -> Option<Over> {
+fn turn(bench: &mut Bench, mod_boxes: &[EntityObstacle]) -> Option<Over> {
     let fixture = bench.f;
     let tick = bench.hub.ticks;
     let mut recorder = bench
@@ -213,6 +213,7 @@ enum Event {
     Bury,
     /// A mod puts a solid box through the player for this turn only.
     ModBox,
+    Compound,
     /// It goes this far faster (a speed cheat) or up (a fly) than its keys take it.
     Speed(f64),
     Fly(f64),
@@ -492,9 +493,19 @@ fn record(f: &'static Vanilla, run: &Run, kept: Kept) -> Recorded {
         }
         turns += 1;
         let began = std::time::Instant::now();
-        let solid = events
-            .contains(&Event::ModBox)
-            .then(|| bench.client.bounds());
+        let solid = if events.contains(&Event::Compound) {
+            use mod_api::ColliderBox;
+            let arms = CompoundCollider::new(&[
+                ColliderBox::new([0.0, 0.9, 0.0], [0.4, 1.8, 0.4]),
+                ColliderBox::new([3.0, 0.9, 0.0], [0.5, 1.8, 2.0]).rotated([0.0, 1.0, 0.0, 1.0]),
+            ])
+            .unwrap();
+            Some(arms.at(bench.client.position, [90.0, 0.0]))
+        } else {
+            events
+                .contains(&Event::ModBox)
+                .then(|| bench.client.bounds().into())
+        };
         let over = turn(&mut bench, solid.as_slice());
         spent += began.elapsed();
         worst = worst.max(began.elapsed());
@@ -975,6 +986,20 @@ fn a_buried_player_is_pushed_out_alike() {
     assert_same_turns(&differ);
 }
 
+/// For windows whose fields have the same encoding in the requested older format.
+fn read_older_format(w: &Window, format: u32) -> Window {
+    use std::io::{Read, Write};
+    let file = w.to_bytes().unwrap();
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(file.as_slice())
+        .read_to_end(&mut plain)
+        .unwrap();
+    plain[8..12].copy_from_slice(&format.to_le_bytes());
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&plain).unwrap();
+    Window::from_bytes(&gz.finish().unwrap()).unwrap()
+}
+
 #[test]
 fn a_transient_mod_box_pushes_the_same_in_a_saved_window() {
     let Some(f) = fixture() else {
@@ -995,6 +1020,50 @@ fn a_transient_mod_box_pushes_the_same_in_a_saved_window() {
     assert!(NUDGED.get() > before);
     assert!(!written.windows.is_empty());
     assert_replays(f, &written.windows);
+    assert_complete_replay(f, &read_older_format(&written.windows[0], 11));
+}
+
+#[test]
+fn replay_keeps_the_pose_and_gap_of_a_transient_compound() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let run = Run {
+        yard: Yard::Bare,
+        seed: 53,
+        ticks: 64,
+        events: vec![
+            (0..64, Event::Keys(0)),
+            (20..21, Event::Compound),
+            (25..26, Event::Mark),
+        ],
+    };
+    let before = NUDGED.get();
+    let written = record(f, &run, Kept::Channel);
+    assert!(NUDGED.get() > before);
+    assert_replays(f, &written.windows);
+    let template = PlayerMotion::new(&f.motion, Vec3::ZERO).unwrap();
+    let step = written
+        .windows
+        .iter()
+        .flat_map(|w| w.steps(&template.attributes).unwrap())
+        .find(|step| !step.mod_boxes.is_empty())
+        .unwrap();
+    let obstacle = &step.mod_boxes[0];
+    let EntityObstacle::Compound(shape) = obstacle else {
+        panic!("lost compound pose");
+    };
+    let (at, _, _) = shape.source();
+    let occupied = |dx, dz| {
+        let center = at.add_vector(Vec3::new(dx, 0.9, dz));
+        obstacle.intersects(
+            horizon_core::geometry::Aabb::new(center, center).inflate(Vec3::new(0.01, 0.01, 0.01)),
+        )
+    };
+    assert!(occupied(0.0, 0.0));
+    assert!(!occupied(0.0, 1.5));
+    assert!(occupied(0.0, 3.8));
+    assert!(!occupied(0.8, 3.0));
 }
 
 /// A client takes a teleport sent after its turn (as a setback is) and says it went elsewhere, in a
@@ -1304,16 +1373,7 @@ fn a_window_from_a_keyframe_in_a_spin_plays_again_alike() {
         // A format 10 turn without mod boxes has the same bytes as this one,
         // including the launch strength. Reading it as a level shifts the whole stream.
         if at == keyframe + 1 {
-            use std::io::{Read, Write};
-            let file = w.to_bytes().unwrap();
-            let mut plain = Vec::new();
-            flate2::read::GzDecoder::new(file.as_slice())
-                .read_to_end(&mut plain)
-                .unwrap();
-            plain[8..12].copy_from_slice(&10_u32.to_le_bytes());
-            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            gz.write_all(&plain).unwrap();
-            assert_complete_replay(f, &Window::from_bytes(&gz.finish().unwrap()).unwrap());
+            assert_complete_replay(f, &read_older_format(w, 10));
         }
         for a in again(f, w) {
             turns += 1;

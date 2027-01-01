@@ -329,7 +329,7 @@ impl PrimedTnt {
         context: &horizon_world::native_load_context::LoopContext,
         border: Option<&horizon_core::geometry::border::BorderGeometry>,
         blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
-        entities: &[Aabb],
+        entities: &[horizon_client::collisions::EntityObstacle],
     ) -> Result<(Vec<BlockPos>, Option<f64>)> {
         self.ticks += 1;
         self.previous = self.position;

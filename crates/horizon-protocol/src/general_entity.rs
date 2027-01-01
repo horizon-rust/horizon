@@ -18,14 +18,18 @@ pub const VERSION: &str = "1";
 pub const PICKABLE_DATA: u8 = 8;
 /// Maximum UTF-8 byte length of a general entity type key (`namespace:path`).
 pub const MAX_KEY_BYTES: usize = horizon_mod_runtime::GENERAL_ENTITY_MAX_KEY_BYTES;
-/// Maximum encoded message size in bytes (1 KiB).
-pub const MAX_MESSAGE_BYTES: usize = 1024;
+/// A collider snapshot is a bounded Wire list of up to 256 cuboids of 64 bytes.
+const MAX_COLLIDER_BYTES: usize = 256 * 64 + 4;
+/// Maximum encoded message size including tag, entity id and byte count.
+pub const MAX_MESSAGE_BYTES: usize = MAX_COLLIDER_BYTES + 15;
 
 /// A general entity protocol message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     /// Pair a general entity with the client.
     Spawn(Spawn),
+    /// Replace the entity's local collision boxes. An empty list resets it.
+    Collider { id: i32, data: Vec<u8> },
 }
 
 /// Initial state of a tracked general entity sent on pairing.
@@ -86,6 +90,14 @@ fn check_spawn(spawn: &Spawn) -> Result<()> {
 pub fn encode(message: &Message) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     match message {
+        Message::Collider { id, data } => {
+            if data.len() > MAX_COLLIDER_BYTES {
+                return Err(Error::new("general entity: collider too large"));
+            }
+            w.varint(1);
+            w.varint(*id);
+            w.byte_array(data);
+        }
         Message::Spawn(spawn) => {
             check_spawn(spawn)?;
             w.varint(0);
@@ -139,6 +151,10 @@ pub fn decode(data: &[u8]) -> Result<Message> {
             check_spawn(&spawn)?;
             Message::Spawn(spawn)
         }
+        1 => Message::Collider {
+            id: r.varint()?,
+            data: r.byte_array(MAX_COLLIDER_BYTES)?,
+        },
         tag => return Err(Error::new(format!("general entity: unknown tag {tag}"))),
     };
     if r.remaining() > 0 {

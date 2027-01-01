@@ -1,7 +1,8 @@
 //! `LocalPlayer.moveTowardsClosestSpace`: the push out of a wall the player's body is in. The
 //! game's player, its replay of each guest, and a flag window played again all take it from here.
+use crate::collisions::EntityObstacle;
 use crate::{mobs::suffocation::suffocating_shape_intersects, motion::PlayerMotion, world::World};
-use horizon_core::{geometry::Aabb, jmath::Floor, position::BlockPos};
+use horizon_core::{jmath::Floor, position::BlockPos};
 use horizon_world::suffocation::SuffocationRegistry;
 
 mod columns;
@@ -14,7 +15,7 @@ pub fn closest_space_nudge(
     p: &PlayerMotion,
     world: &World,
     suffocation: &SuffocationRegistry,
-    mod_boxes: &[Aabb],
+    mod_boxes: &[EntityObstacle],
 ) -> [Option<f64>; 2] {
     columns::nudge(
         p.position,

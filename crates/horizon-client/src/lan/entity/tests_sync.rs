@@ -37,6 +37,7 @@ fn state(x: f64) -> EntityState {
         hidden: None,
         tracking_range: None,
         general: false,
+        collider: None,
     }
 }
 

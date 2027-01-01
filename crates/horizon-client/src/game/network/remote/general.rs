@@ -6,6 +6,7 @@
 //! both its spawn and its first `replace = true` attachment snapshot have
 //! arrived (in either order). The spawn, not the snapshot, sets its draw order.
 use super::*;
+use horizon_client::collisions::CompoundCollider;
 use horizon_client::fast_hash::{FxHashMap, FxHashSet};
 use horizon_client::join_seq::{JoinList, JoinSeq};
 use horizon_protocol::general_entity::{self, Message, Spawn};
@@ -28,6 +29,7 @@ pub(in crate::game) struct RemoteGeneralEntity {
     pub on_ground: bool,
     /// The server's per-instance crosshair-pickable override; `None` uses the type's value.
     pub pickable: Option<bool>,
+    pub collider: Option<Arc<CompoundCollider>>,
     /// True once the initial `replace = true` attachment snapshot has arrived.
     pub ready: bool,
 }
@@ -132,9 +134,29 @@ impl RemoteGeneralEntities {
             velocity: spawn.velocity,
             on_ground: false,
             pickable: None,
+            collider: None,
             ready,
         });
         true
+    }
+
+    /// Only a live, collidable general row may receive a shape. Decode and
+    /// validate the entire replacement before dropping the previous one.
+    fn set_collider(&mut self, id: i32, data: &[u8]) {
+        let Some(row) = self.get_mut(id) else {
+            return;
+        };
+        if !crate::game::general::general_type_catalog().collidable(row.type_slot) {
+            return;
+        }
+        let Ok(boxes) = mod_api::wire::Reader::decode::<Vec<mod_api::ColliderBox>>(data) else {
+            return;
+        };
+        if boxes.is_empty() {
+            row.collider = None;
+        } else if let Some(shape) = CompoundCollider::new(&boxes) {
+            row.collider = Some(shape);
+        }
     }
 
     /// Update the row's velocity from `SetEntityMotion`.
@@ -346,6 +368,7 @@ impl Game<'_> {
             return;
         };
         match message {
+            Message::Collider { id, data } => r.general_entities.set_collider(id, &data),
             Message::Spawn(spawn) => {
                 let id = spawn.id;
                 let uuid = spawn.uuid;
@@ -449,6 +472,43 @@ mod tests {
             pitch: 5.0,
             velocity: [0.0; 3],
         }
+    }
+
+    #[test]
+    fn a_bad_or_out_of_order_collider_cannot_replace_the_client_shape() {
+        use crate::game::general::with_test_general_catalog;
+        use mod_api::ColliderBox;
+        let declaration = mod_api::__private::GeneralEntityTypeDeclaration {
+            mod_id: "testmod".into(),
+            id: "testmod:beam".into(),
+            width: 0.5,
+            height: 0.5,
+            collidable: true,
+            ..Default::default()
+        };
+        with_test_general_catalog(&[declaration], || {
+            let mut table = RemoteGeneralEntities::default();
+            let beam = ColliderBox::new([1.0, 0.5, 0.0], [1.0; 3]);
+            let encode = |parts: &[ColliderBox]| {
+                let mut writer = mod_api::wire::Writer::new();
+                writer.put(parts);
+                writer.into_bytes()
+            };
+            let valid = encode(&[beam]);
+            table.set_collider(7, &valid);
+            assert!(table.spawn(spawn_msg(7, "testmod:beam", [0.0; 3]), false));
+            table.note_attachment_snapshot(7);
+            assert!(table.shown(7).unwrap().collider.is_none());
+            table.set_collider(7, &valid);
+            table.set_collider(7, &valid[..valid.len() - 1]);
+            table.set_collider(7, &encode(&[beam.rotated([0.0; 4])]));
+            assert_eq!(
+                table.shown(7).unwrap().collider.as_ref().unwrap().boxes(),
+                &[beam]
+            );
+            table.set_collider(7, &encode(&[]));
+            assert!(table.shown(7).unwrap().collider.is_none());
+        });
     }
 
     #[test]
@@ -866,6 +926,101 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn remote_items_land_on_a_shown_compound_and_fall_through_its_gap() {
+        use horizon_protocol::entity_data::serializer;
+        use mod_api::ColliderBox;
+
+        with_declared_type("wall", || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let (client, _server) = horizon_protocol::connection::Pipe::pair();
+                game.connect_local(client, "ItemTest").unwrap();
+                game.remote.as_mut().unwrap().level_load.finish();
+                game.streaming
+                    .insert_remote(&mut game.world, Chunk::empty(0, 0));
+                let at = [3.5, 64.0, 5.5];
+                let send = |game: &mut Game<'_>, msg| {
+                    game.remote_general_entity(&general_entity::encode(&msg).unwrap());
+                };
+                let mut spawn = spawn_msg(100, "testmod:wall", at);
+                spawn.yaw = 90.0;
+                spawn.pitch = 0.0;
+                send(game, Message::Spawn(spawn));
+                let collider = |parts: &[ColliderBox]| {
+                    let mut writer = mod_api::wire::Writer::new();
+                    writer.put(parts);
+                    Message::Collider {
+                        id: 100,
+                        data: writer.into_bytes(),
+                    }
+                };
+                send(
+                    game,
+                    collider(&[
+                        ColliderBox::new([-2.0, 0.5, 0.0], [1.0, 1.0, 3.0]),
+                        ColliderBox::new([2.0, 0.5, 0.0], [1.0, 1.0, 3.0]),
+                    ]),
+                );
+                game.remote
+                    .as_mut()
+                    .unwrap()
+                    .general_entities
+                    .note_attachment_snapshot(100);
+                // Another entity at the gap is still waiting for its attachments.
+                send(game, Message::Spawn(spawn_msg(103, "testmod:wall", at)));
+                let registry = &game.remote.as_ref().unwrap().builtin.registries;
+                let kind = registry
+                    .get("minecraft:entity_type")
+                    .unwrap()
+                    .id("minecraft:item")
+                    .unwrap();
+                let stone = registry
+                    .get("minecraft:item")
+                    .unwrap()
+                    .id("minecraft:stone")
+                    .unwrap();
+                for (id, z) in [(101, 7.5), (102, 5.5)] {
+                    game.handle_packet(C::AddEntity(play::AddEntity {
+                        id,
+                        uuid: id as u128,
+                        kind,
+                        position: [3.5, 66.0, z],
+                        velocity: [0.0; 3],
+                        pitch: 0,
+                        yaw: 0,
+                        head_yaw: 0,
+                        data: 0,
+                    }))
+                    .unwrap();
+                    game.handle_packet(C::SetEntityData(play::SetEntityData {
+                        id,
+                        values: vec![(
+                            ITEM_ENTITY_ITEM,
+                            serializer::ITEM_STACK,
+                            Value::Item(Some(Stack::new(stone, 1))),
+                        )],
+                    }))
+                    .unwrap();
+                }
+                // No further position packets. The client predicts the entire fall.
+                let height = |game: &Game<'_>, id| {
+                    game.dropped.iter().find(|d| d.id == id).unwrap().position.y
+                };
+                for _ in 0..24 {
+                    game.tick_remote_entities(true);
+                }
+                assert!((height(game, 101) - 65.0).abs() < 1e-6);
+                assert!(height(game, 102) < 64.0);
+                send(game, collider(&[]));
+                for _ in 0..16 {
+                    game.tick_remote_entities(true);
+                }
+                assert!(height(game, 101) < 64.0);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn mod_boxes_push_and_clip_bots_and_the_same_guest_replay() {
         use horizon_client::lan::prediction::record::Record;
         use mod_api::{EntitySpawn, PlayerInput, SpawnBody};
@@ -924,6 +1079,16 @@ mod tests {
                 let clipped = game.player_simulate_move(player, moving).unwrap();
                 assert!(clipped.horizontal_collision);
                 assert!((clipped.position[2] - 5.8).abs() < 1.0e-6);
+                // Replace that south wall with two upright parts. Yaw turns
+                // the nearer part's local X offset into a further 1/8 block of travel.
+                let wall = game.entity(ids[3]).unwrap();
+                let arms = [0.125, 2.125]
+                    .map(|x| mod_api::ColliderBox::new([x, 0.6, 0.0], [0.8, 1.2, 0.8]));
+                assert!(game.entity_set_collider(wall, &arms));
+                assert!(game.entity_set_rotation(wall, 90.0, 0.0));
+                let shifted = game.player_simulate_move(player, moving).unwrap();
+                assert!(shifted.horizontal_collision);
+                assert!((shifted.position[2] - 5.925).abs() < 1.0e-6);
                 let hub = &mut game.lan.as_mut().unwrap().hub;
                 hub.update_guest(12, |g| {
                     let record = g.record.as_deref_mut().unwrap();

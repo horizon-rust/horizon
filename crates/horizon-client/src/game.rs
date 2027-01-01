@@ -2114,7 +2114,7 @@ struct Game<'a> {
     stand_targets: Vec<(u32, horizon_client::mobs::TargetInfo)>,
     /// Collidable mod-declared general entities for this tick's mob movement
     /// ([`horizon_client::mobs::MobWorld::solid_entities`]), rebuilt with `leash_boats`.
-    solid_general_entities: Vec<(u32, Option<u32>, horizon_core::geometry::Aabb)>,
+    solid_general_entities: Vec<(u32, Option<u32>, horizon_client::collisions::EntityObstacle)>,
     /// The boats and minecarts for this tick's mob cramming
     /// ([`horizon_client::mobs::MobWorld::vehicles`]), brought up to date with `leash_boats`.
     vehicle_boxes: horizon_client::mobs::vehicle_boxes::VehicleBoxes,

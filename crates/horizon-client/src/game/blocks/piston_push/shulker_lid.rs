@@ -33,7 +33,7 @@ impl Game<'_> {
             let Some(body) = self.push_body(target, None, &steps, lid.shulker().is_none()) else {
                 return;
             };
-            if !body.bounds.intersects(area) {
+            if !self.moving_shape(target, body.bounds).intersects(area) {
                 return;
             }
             let no_physics = match target {
@@ -241,7 +241,7 @@ impl Game<'_> {
             scene(),
             self.border.geometry(),
             [from.x, from.z],
-            bounds,
+            self.moving_shape(target, bounds),
             movement,
             step,
             on_ground,
@@ -261,17 +261,19 @@ impl Game<'_> {
             return false;
         }
         let mut ground = horizon_world::ground_support::GroundState::default();
-        if ground
-            .check_support(true, bounds.move_by(moved), None, |area| {
-                horizon_world::ground_support::find_supporting_block(
-                    &mut scene(),
-                    CollisionContext::position(position.y),
-                    position,
-                    area,
-                    1_000_000,
-                )
-            })
-            .is_err()
+        let compound = matches!(handle, EntityHandle::General(i) if self.resident_entities.general.rows[i].collider.is_some());
+        if !compound
+            && ground
+                .check_support(true, bounds.move_by(moved), None, |area| {
+                    horizon_world::ground_support::find_supporting_block(
+                        &mut scene(),
+                        CollisionContext::position(position.y),
+                        position,
+                        area,
+                        1_000_000,
+                    )
+                })
+                .is_err()
         {
             return false;
         }
@@ -393,7 +395,7 @@ impl Game<'_> {
             },
             self.border.geometry(),
             [body.position.x, body.position.z],
-            body.bounds,
+            self.moving_shape(target, body.bounds),
             movement,
             // A lid's `Entity.move` steps and reads the ground flag.
             body.step_height,

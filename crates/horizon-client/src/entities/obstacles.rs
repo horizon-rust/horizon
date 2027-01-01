@@ -1,4 +1,5 @@
 //! The boxes that stop a dropped item, by cell (`ObstacleGrid`).
+use crate::collisions::EntityObstacle;
 use crate::fast_hash::FxHashMap;
 use horizon_core::geometry::{Aabb, Vec3};
 
@@ -11,7 +12,7 @@ pub struct ObstacleGrid {
     /// Indices of boxes spanning more than [`Self::MAX_CELLS_PER_BOX`] cells,
     /// checked directly instead of expanding into every covered cell.
     oversized: Vec<u32>,
-    boxes: Vec<Aabb>,
+    boxes: Vec<EntityObstacle>,
     /// Each box's entity's `getRootVehicle` when it rides something; empty
     /// when none was given.
     roots: Vec<Option<u32>>,
@@ -20,17 +21,17 @@ pub struct ObstacleGrid {
 impl ObstacleGrid {
     const CELL: f64 = 8.0;
     const MAX_CELLS_PER_BOX: i64 = 64;
-    pub fn new(boxes: Vec<Aabb>) -> Self {
+    pub fn new(boxes: Vec<EntityObstacle>) -> Self {
         Self::with_roots(boxes, Vec::new())
     }
     /// [`Self::new`] with the vehicle at the bottom of what each box's entity
     /// rides (`roots[i]` for `boxes[i]`), so [`Self::near_except`] can leave a
     /// mover's own riders out.
-    pub fn with_roots(boxes: Vec<Aabb>, roots: Vec<Option<u32>>) -> Self {
+    pub fn with_roots(boxes: Vec<EntityObstacle>, roots: Vec<Option<u32>>) -> Self {
         let mut cells: FxHashMap<(i32, i32, i32), Vec<u32>> = Default::default();
         let mut oversized = Vec::new();
         for (i, b) in boxes.iter().enumerate() {
-            let (lo, hi) = Self::span(*b);
+            let (lo, hi) = Self::span(b.bounds());
             if Self::cell_count(lo, hi) > Self::MAX_CELLS_PER_BOX {
                 oversized.push(i as u32);
                 continue;
@@ -71,19 +72,19 @@ impl ObstacleGrid {
         self.boxes.is_empty()
     }
     /// The boxes meeting `area` (`getEntityCollisions`'s query box), in the order they were given.
-    pub fn near(&mut self, area: Aabb, out: &mut Vec<Aabb>) {
+    pub fn near(&mut self, area: Aabb, out: &mut Vec<EntityObstacle>) {
         self.near_except(area, None, out);
     }
     /// [`Self::near`] without the boxes of what rides `vehicle` (given with
     /// [`Self::with_roots`]): `Entity.canCollideWith` leaves out
     /// `isPassengerOfSameVehicle`, so a stand's riders do not stop it.
-    pub fn near_except(&mut self, area: Aabb, vehicle: Option<u32>, out: &mut Vec<Aabb>) {
+    pub fn near_except(&mut self, area: Aabb, vehicle: Option<u32>, out: &mut Vec<EntityObstacle>) {
         let mut found = std::mem::take(&mut self.found);
         self.near_with(area, vehicle, &mut found, out);
         self.found = found;
     }
     /// [`Self::near`] with the caller's scratch, so several threads can ask one grid.
-    pub fn near_shared(&self, area: Aabb, found: &mut Vec<u32>, out: &mut Vec<Aabb>) {
+    pub fn near_shared(&self, area: Aabb, found: &mut Vec<u32>, out: &mut Vec<EntityObstacle>) {
         self.near_with(area, None, found, out);
     }
     fn near_with(
@@ -91,7 +92,7 @@ impl ObstacleGrid {
         area: Aabb,
         vehicle: Option<u32>,
         found: &mut Vec<u32>,
-        out: &mut Vec<Aabb>,
+        out: &mut Vec<EntityObstacle>,
     ) {
         out.clear();
         if self.boxes.is_empty() {
@@ -109,7 +110,7 @@ impl ObstacleGrid {
                     .iter()
                     .enumerate()
                     .filter(|&(i, b)| kept(i) && b.intersects(area))
-                    .map(|(_, b)| *b),
+                    .map(|(_, b)| b.clone()),
             );
             return;
         }
@@ -127,9 +128,9 @@ impl ObstacleGrid {
         found.sort_unstable();
         found.dedup();
         for &i in found.iter() {
-            let b = self.boxes[i as usize];
+            let b = &self.boxes[i as usize];
             if kept(i as usize) && b.intersects(area) {
-                out.push(b);
+                out.push(b.clone());
             }
         }
     }
@@ -145,7 +146,7 @@ mod tests {
             Vec3::new(-2048.0, 64.0, -2048.0),
             Vec3::new(2048.0, 4160.0, 2048.0),
         );
-        let mut grid = ObstacleGrid::new(vec![huge]);
+        let mut grid = ObstacleGrid::new(vec![EntityObstacle::from(huge)]);
         assert!(grid.cells.is_empty());
         assert_eq!(grid.oversized, vec![0]);
 
@@ -154,7 +155,7 @@ mod tests {
             Aabb::new(Vec3::new(0.0, 65.0, 0.0), Vec3::new(1.0, 66.0, 1.0)),
             &mut out,
         );
-        assert_eq!(out, vec![huge]);
+        assert_eq!(out, vec![EntityObstacle::from(huge)]);
 
         grid.near(
             Aabb::new(

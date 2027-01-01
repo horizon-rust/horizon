@@ -142,16 +142,14 @@ impl Game<'_> {
         if level.dimension() != self.native_level_key() {
             return self.viewed_entity_collision(level, area);
         }
-        // The remote client's mod-declared entities live in a separate packet
-        // table and have no entry in the resident entity lists.
-        if self.remote.is_some()
-            && self
-                .collidable_general_entities()
-                .into_iter()
-                .any(|(id, root, body)| {
-                    area.intersects(body)
-                        && source.is_none_or(|s| s.root.id() != root.unwrap_or(id))
-                })
+        // Remote rows live outside the resident lists. Local compound parts
+        // can also extend beyond the row's ordinary spatial query bounds.
+        if self
+            .collidable_general_entities()
+            .into_iter()
+            .any(|(id, root, body)| {
+                body.intersects(area) && source.is_none_or(|s| s.root.id() != root.unwrap_or(id))
+            })
         {
             return Some(true);
         }
@@ -207,7 +205,7 @@ impl Game<'_> {
                         false
                     }
                 }
-                Target::General(id) => self.general_row(id)?.is_collidable(),
+                Target::General(_) => false, // Already checked against its actual shape.
                 _ => false,
             };
             if collides {

@@ -838,6 +838,12 @@ pub trait EntitiesBackend {
     /// by the server. None for another entity kind or a stale handle.
     #[access(WorldOnly)]
     fn entity_armor_stand_flags(&self, entity: EntityRef) -> Option<ArmorStandFlags>;
+    /// Side: server.
+    /// Reads the local collision boxes set on an instance of a collidable
+    /// general type. An empty list means the type's declared upright box.
+    /// Returns `None` for another kind or a stale handle.
+    #[access(WorldOnly)]
+    fn entity_collider(&self, entity: EntityRef) -> Option<Vec<ColliderBox>>;
 }
 /// The handles' writes of the `entities` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -1590,6 +1596,19 @@ pub trait EntitiesBackendMut {
     /// the frame take its new signal. False for another kind or a stale handle.
     #[access(WorldOnly)]
     fn entity_set_item_frame_rotation(&mut self, entity: EntityRef, rotation: u8) -> bool;
+    /// Side: server.
+    /// Replaces this instance's solid shape for movement with up to 256
+    /// local cuboids. The type must opt in with `set_general_entity_collidable`.
+    /// An empty slice restores its declared upright box. Changes sync to
+    /// tracking clients and last until unload. Picking and rendering keep
+    /// their own bounds. A compound move that exceeds the block scan
+    /// budget of one million cells fails without moving any part.
+    ///
+    /// Returns false without changing anything for another kind, a stale
+    /// handle, too many boxes, non-finite values, a zero quaternion, a center
+    /// outside ±128 blocks on any axis, or sizes outside 0.0001..=128 blocks.
+    #[access(WorldOnly)]
+    fn entity_set_collider(&mut self, entity: EntityRef, boxes: &[ColliderBox]) -> bool;
     /// Side: server.
     /// Sets a declared general entity's bounding box dimensions (`width` and `height`, in blocks)
     /// centered horizontally on its feet, overriding its declared type dimensions. Non-finite or

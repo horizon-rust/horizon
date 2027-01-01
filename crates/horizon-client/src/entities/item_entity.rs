@@ -93,7 +93,7 @@ impl ItemEntity {
         collision: &BlockCollisionRegistry,
         no_physics: bool,
         fluids: &crate::motion::FluidResources,
-        entity_boxes: &[Aabb],
+        entity_boxes: &[EntityObstacle],
         border: Option<&BorderGeometry>,
         blocks: Option<&BoundMovementProperties>,
     ) -> bool {

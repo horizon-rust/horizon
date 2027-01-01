@@ -8,7 +8,7 @@
 //! applies it through its own collision resolution and per-tick piston limit.
 use crate::{level::data::PushReaction, piston_shape::MovingPistonState};
 use horizon_core::{
-    geometry::{Aabb, Direction, Vec3},
+    geometry::{Aabb, Direction, OrientedBox, Vec3},
     position::BlockPos,
 };
 
@@ -112,6 +112,40 @@ pub fn collided_amount(
     movement: Direction,
     entity: Aabb,
 ) -> f64 {
+    collided_amount_with(boxes, pos, piston, new_progress, movement, |slab| {
+        if slab.intersects(entity) {
+            get_movement(slab, movement, entity)
+        } else {
+            0.0
+        }
+    })
+}
+
+/// The same swept piston slabs against the actual parts of a compound.
+pub fn collided_amount_for_parts(
+    boxes: &[Aabb],
+    pos: BlockPos,
+    piston: MovingPistonState,
+    new_progress: f32,
+    movement: Direction,
+    parts: &[OrientedBox],
+) -> f64 {
+    collided_amount_with(boxes, pos, piston, new_progress, movement, |slab| {
+        parts
+            .iter()
+            .filter_map(|part| part.push_out(slab, movement))
+            .fold(0.0, f64::max)
+    })
+}
+
+fn collided_amount_with(
+    boxes: &[Aabb],
+    pos: BlockPos,
+    piston: MovingPistonState,
+    new_progress: f32,
+    movement: Direction,
+    penetration: impl Fn(Aabb) -> f64,
+) -> f64 {
     let delta_progress = f64::from(new_progress - piston.progress);
     let mut delta: f64 = 0.0;
     for block in boxes {
@@ -120,11 +154,9 @@ pub fn collided_amount(
             movement,
             delta_progress,
         );
-        if moving.intersects(entity) {
-            delta = delta.max(get_movement(moving, movement, entity));
-            if delta >= delta_progress {
-                break;
-            }
+        delta = delta.max(penetration(moving));
+        if delta >= delta_progress {
+            break;
         }
     }
     if delta <= 0.0 {
@@ -207,6 +239,23 @@ pub fn fix_within_piston_base(
     } else {
         None
     }
+}
+
+/// As in `fix_within_piston_base`, pull only parts no deeper than the
+/// block itself. The base is exactly one block thick along every axis.
+pub fn fix_parts_within_piston_base(
+    pos: BlockPos,
+    parts: &[OrientedBox],
+    movement: Direction,
+    delta_progress: f64,
+) -> Option<f64> {
+    let base = Aabb::block(pos);
+    parts
+        .iter()
+        .filter_map(|part| part.push_out(base, movement.opposite()))
+        .filter(|&distance| distance < 1.0 + PUSH_OFFSET)
+        .reduce(f64::max)
+        .map(|distance| (distance + PUSH_OFFSET).min(delta_progress) + PUSH_OFFSET)
 }
 
 /// `PistonMovingBlockEntity.getCollisionRelatedBlockState` uses the moved state
@@ -296,6 +345,34 @@ mod tests {
     /// The arm of a piston at the origin: the block entity sits in the block it
     /// pushes into, and at progress 0 its shape is still a block back.
     const ARM: BlockPos = BlockPos::new(1, 0, 0);
+
+    #[test]
+    fn a_piston_passes_through_a_gap_and_pushes_only_as_far_as_the_slanted_face() {
+        use std::f64::consts::FRAC_1_SQRT_2 as C;
+        let axes = [
+            Vec3::new(C, 0.0, C),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-C, 0.0, C),
+        ];
+        // The west face is at x = z + 0.25. The deepest contact of the
+        // eastward sweep [0, 0.5] is at z = 0, with 0.25 blocks to clear.
+        let beam = OrientedBox::new(
+            Vec3::new(1.0, 0.5, 0.5),
+            Vec3::new(2.0, 0.5, 0.25 * C),
+            axes,
+        );
+        let east = Direction::East;
+        let piston = moving(east, true, 0.0);
+        let pressed = |parts: &[OrientedBox]| {
+            collided_amount_for_parts(&[unit()], BlockPos::new(0, 0, 0), piston, 0.5, east, parts)
+        };
+        assert!((pressed(&[beam]) - 0.26).abs() < 1e-10);
+        let gap = [
+            beam.moved(Vec3::new(-2.0, 0.0, 0.0)),
+            beam.moved(Vec3::new(2.0, 0.0, 0.0)),
+        ];
+        assert_eq!(pressed(&gap), 0.0);
+    }
 
     /// An entity in the way is pushed the progress delta, plus the push offset;
     /// here it hangs 0.6 into the slab and the delta caps it at 0.5.

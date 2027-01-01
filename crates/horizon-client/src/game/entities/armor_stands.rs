@@ -5,6 +5,7 @@
 use super::entity::Entity;
 use super::{Game, InteractTarget};
 use horizon_assets::resource_source::ResourceSource;
+use horizon_client::collisions::EntityObstacle;
 use horizon_client::{
     Result,
     cit::{Hand, Kind, Rule},

@@ -45,6 +45,7 @@ impl EntityState {
         self.hidden = None;
         self.tracking_range = None;
         self.general = false;
+        self.collider = None;
     }
 
     /// The entity `id` of type `kind` as a fresh state has it: at the origin,

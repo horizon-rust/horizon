@@ -6,7 +6,10 @@ use super::{Mob, MobEvent, MobWorld, Species};
 use crate::block_contact::{FallBreak, FallCell};
 use crate::entity_rules::EntityRules;
 use crate::health::DamageLevel;
-use crate::{blocks::Fluid, collisions::SceneCollisions};
+use crate::{
+    blocks::Fluid,
+    collisions::{EntityObstacle, SceneCollisions},
+};
 use horizon_core::jmath::Floor;
 use horizon_core::{
     geometry::{Aabb, Vec3},
@@ -629,7 +632,7 @@ mod solid_entity_tests {
                 let kind = Arc::new(types.types["minecraft:pig"].clone());
                 let box_ahead =
                     Aabb::new(Vec3::new(1.375, 2.0, 0.375), Vec3::new(1.625, 2.375, 0.625));
-                let solid = [(42u32, None, box_ahead)];
+                let solid = [(42u32, None, box_ahead.into())];
                 let mut blocked_world = w.clone();
                 blocked_world.solid_entities = &solid;
 
@@ -651,7 +654,7 @@ mod solid_entity_tests {
                 // A collidable general entity riding this mob (directly or via an
                 // intermediate passenger, so its root vehicle is this mob's id)
                 // must not stop its own vehicle.
-                let nested_passenger = [(43u32, Some(3u32), box_ahead)];
+                let nested_passenger = [(43u32, Some(3u32), box_ahead.into())];
                 let mut carrier_world = w.clone();
                 carrier_world.solid_entities = &nested_passenger;
                 let mut carrier = Mob::new(3, kind, Vec3::new(0.5, 2.0, 0.5), 0.0);

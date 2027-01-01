@@ -236,6 +236,12 @@ impl Hub {
                 g.entity_id as u32,
                 at,
                 g.dimensions().width,
+                &g.dimension,
+                solids::heard_since(
+                    self.ticks,
+                    g.record.as_deref().and_then(|record| record.seen()),
+                    g.latency.load(std::sync::atomic::Ordering::Relaxed),
+                ),
             )
     }
 
@@ -687,6 +693,11 @@ where
     let Ok(entities) = world.entity_collisions(EntityIdentity(0), new.deflate(shrink)) else {
         return result(None);
     };
+    for part in world.oriented_collisions(new.deflate(shrink)) {
+        if !part.intersects(old_box) {
+            return result(Some(Cause::Entity));
+        }
+    }
     for shape in entities {
         let Some(old_shape) = old_shape_cached(&mut old_shape, old_box) else {
             return result(None);

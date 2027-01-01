@@ -306,7 +306,7 @@ pub fn main() -> Result<()> {
         let mut travel: Option<horizon_core::position::BlockPos> = None;
         // The fixture's other entities, as the boxes `Level.getEntityCollisions`
         // selects from: the resident scene holds only the player.
-        let entities: Vec<Aabb> = f["entities"]
+        let entities: Vec<horizon_client::collisions::EntityObstacle> = f["entities"]
             .as_array()
             .map(|boxes| {
                 boxes
@@ -316,6 +316,7 @@ pub fn main() -> Result<()> {
                             Vec3::new(number(&b[0]), number(&b[1]), number(&b[2])),
                             Vec3::new(number(&b[3]), number(&b[4]), number(&b[5])),
                         )
+                        .into()
                     })
                     .collect()
             })

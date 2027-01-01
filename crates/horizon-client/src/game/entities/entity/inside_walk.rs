@@ -446,7 +446,7 @@ impl Game<'_> {
         &mut self,
         item: &mut ItemEntity,
         escape_speed: Option<f32>,
-        entity_boxes: &[Aabb],
+        entity_boxes: &[EntityObstacle],
         client: bool,
         splash: &mut impl FnMut(horizon_client::entities::ItemSplash),
     ) -> (

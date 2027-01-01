@@ -242,6 +242,7 @@ impl Game<'_> {
             e.velocity = [row.velocity.x, row.velocity.y, row.velocity.z];
             e.on_ground = row.on_ground;
             e.general = true;
+            e.collider.clone_from(&row.collider);
             general_row_meta(row, &mut e.meta, &mut e.defaults);
         }
     }
@@ -1475,6 +1476,7 @@ mod interaction_meta_tests {
             dimensions_override: None,
             render_bounds_override: None,
             pickable_override: None,
+            collider: None,
             fall_distance: 0.0,
             payload_version: 1,
             payload_bytes: Vec::new(),

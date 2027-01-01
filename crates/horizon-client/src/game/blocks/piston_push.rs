@@ -19,11 +19,14 @@ use super::{
 };
 use horizon_client::block_entity_anim::Shulker;
 use horizon_client::collisions::{
-    EntityCollisions, PowderSnowSubject, SceneCollisions, no_collision_empty, with_piston_noclip,
+    EntityCollisions, EntityObstacle, PowderSnowSubject, SceneCollisions, no_collision_empty,
+    with_piston_noclip,
 };
 use horizon_client::mobs::Species;
 use horizon_client::motion::MotionWorld;
-use horizon_core::geometry::{Aabb, Axis, Direction, ShapeOp, Vec3, border::BorderGeometry};
+use horizon_core::geometry::{
+    Aabb, Axis, Direction, OrientedBox, ShapeOp, Vec3, border::BorderGeometry,
+};
 use horizon_core::position::BlockPos;
 use horizon_world::{
     block_collision_scan::BlockCollisionWorld, collision_context::CollisionContext,
