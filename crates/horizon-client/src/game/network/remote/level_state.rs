@@ -513,6 +513,9 @@ impl Game<'_> {
             for &pos in &retained {
                 self.world.end_column_ghosts(pos);
             }
+            // Far terrain keeps the last live snapshot, including the
+            // server's light. A later slot eviction must not replace it.
+            self.observe_forgotten_columns(&retained);
             self.clear_remote_column_rendering(&retained);
             // The light engine's layers live in the sections themselves. Even
             // without a mesh, entities and particles sample them via World::light.
@@ -532,6 +535,21 @@ impl Game<'_> {
             }
         }
         self.forget_remote_columns(gone, true);
+    }
+
+    fn observe_forgotten_columns(
+        &mut self,
+        gone: &horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    ) {
+        let Some(lod) = &mut self.lod else { return };
+        for &(x, z) in gone {
+            self.lod_observe.remove(&(x, z));
+            if self.streaming.is_lit(x, z)
+                && let Some(chunk) = self.world.chunks.get(&(x, z))
+            {
+                lod.observe(chunk, self.res.facts());
+            }
+        }
     }
 
     fn clear_remote_column_rendering(
@@ -574,14 +592,12 @@ impl Game<'_> {
         self.record_column_unload(!freed_at.is_empty());
         self.streaming
             .light_backlog_first(&mut self.world, gone.iter().copied());
+        if keep_terrain {
+            self.observe_forgotten_columns(gone);
+        }
         let freed =
             horizon_client::streaming::Streaming::take_remote_columns(&mut self.world, gone);
         self.clear_remote_column_rendering(gone);
-        if keep_terrain && let Some(lod) = &mut self.lod {
-            for chunk in &freed {
-                lod.observe(chunk, self.res.facts());
-            }
-        }
         horizon_client::chunk::free_columns(freed, gone.len());
         let gone_chunks: Vec<(i32, i32)> = gone.iter().copied().collect();
         self.world.block_entities.unload_chunks(&gone_chunks);
