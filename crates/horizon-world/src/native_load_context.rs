@@ -434,10 +434,12 @@ fn capture_settings_with_report<'a>(
                 continue;
             }
             use std::io::Read;
+            // Read no further than the snapshot can still hold.
+            let remaining = MAX_SNAPSHOT_BYTES - total;
             let mut bytes = Vec::new();
             if let Err(error) = file
                 .by_ref()
-                .take((MAX_SETTING_BYTES + 1) as u64)
+                .take((MAX_SETTING_BYTES.min(remaining) + 1) as u64)
                 .read_to_end(&mut bytes)
             {
                 report(
@@ -455,7 +457,7 @@ fn capture_settings_with_report<'a>(
                 );
                 continue;
             }
-            if bytes.len() > MAX_SNAPSHOT_BYTES - total {
+            if bytes.len() > remaining {
                 report(
                     mod_id,
                     Some(key.as_ref()),
