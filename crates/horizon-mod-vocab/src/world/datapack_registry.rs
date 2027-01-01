@@ -236,8 +236,7 @@ pub enum DatapackDecodeError {
 }
 
 /// A decoded entry: one value per schema field, in the schema's order.
-#[derive(Clone, Debug, PartialEq)]
-// no wire: the game's decoded candidate; a mod reads it through registry handles
+#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 // exhaustive: the game builds it with a literal; mods only read it
 pub struct DatapackEntry {
     /// `(field name, value)` in schema order.

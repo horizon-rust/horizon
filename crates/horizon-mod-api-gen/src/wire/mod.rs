@@ -62,6 +62,8 @@ pub(super) const IMPORTS: &[&str] = &[
     "GenerationContext",
     "PieceContext",
     "StructureRandom",
+    // Path-qualified: the root RandomSource is the generic engine trait.
+    "feature::RandomSource",
     "AttachmentStore",
     "ServerReloadListeners",
     "GameTests",
@@ -216,6 +218,7 @@ const LOAD_CONTEXTS: &[&str] = &[
 /// no `Host`.
 const WORKERS: &[&str] = &[
     "BlockEntityTransform",
+    "FeatureType",
     "PoolElementType",
     "StructureType",
     "StructurePiece",

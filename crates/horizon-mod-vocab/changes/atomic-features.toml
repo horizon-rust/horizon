@@ -1,0 +1,10 @@
+ids = [
+    "trait:FeatureType",
+    "trait:FeatureContext",
+    "method:FeatureType::place",
+    "method:FeatureContext::block_entity",
+    "method:FeaturesRegistrar::add_feature_type",
+]
+why = "A feature could leave partial terrain behind after declining or failing placement, and could not load a block entity into a live chunk. Native and WebAssembly mods can now register a feature with the same placement rules."
+migrate = "Return Ok(true) to commit blocks, block entities and updates. Ok(false) discards them without disabling the feature. An explicit error, panic or trap disables the type for the session; a trap can also stop its shared Wasm memory group. Use context.block_entity after setting the block, omit id or supply the matching entity type, and check its result."
+breaks_published = "Native FeatureType and FeatureContext keep their exact shape and implementation. FeatureType gains a wasm implement role so a wasm mod can register a placer, and FeatureContext gains a wasm call role: the game lends it and mods never implement it, so its methods are no longer listed as required of implementors."

@@ -88,18 +88,19 @@ schema order, defaults filled in. Block keys you need are best resolved once wit
 
 World generation has no `Host`. Features place while chunks decorate, on worker threads, many at
 once: your `FeatureType` must be `Send + Sync`, keep no mutable state, and give the same blocks for
-the same seed, origin, config and draws. Only native mods can register feature types. A
-WebAssembly mod's data pack can use a type registered by a native mod.
+the same seed, origin, config and draws. Native and WebAssembly mods register the same way.
 
 `FeatureType::place(&self, context, origin)` answers `Ok(true)` when it placed and `Ok(false)` when
 it chose not to. Only `Ok(true)` commits. During the call you can read back your own writes,
 but the world sees no blocks, block entities or update effects until you succeed. Returning
 `Ok(false)` discards the placement and leaves the type available. It does not rewind the random.
 
-Return `Err(FeatureError::new(cause))` for a fault in your code. An error or panic discards the
-placement, logs your mod and feature type, and disables that type for the session across all
-configurations and workers. Later calls to that type fail without running your code. A failed
-world read ends just that placement.
+Return `Err(FeatureError::new(cause))` for a fault in your code. An error, a native panic or a
+WebAssembly trap discards the placement, logs your mod and feature type and disables that type
+for the session, across all of its configurations and workers. Later calls to that type fail
+without running your code. A failed world read instead fails just that placement. As with
+other WebAssembly calls, a trap also stops the faulted shared-memory group; the game cannot
+safely run more code in its damaged memory.
 
 | `FeatureContext` method | Purpose |
 |---|---|
@@ -184,4 +185,4 @@ positions the next modifier takes, in order: an empty `Vec` drops the position, 
 that a rule needs (`config`, `random`, `seed`, `dimension`, `min_y`, `max_y`, `block`, `is_air`,
 `block_in_tag`, `biome`, `height`, `metadata`) and no writes. `random` is the placed feature's own
 stream, so a draw you add moves the draws of the modifiers after it. The config, the ID rules, the
-worker threads and the WebAssembly limit are the ones feature types have.
+worker threads are the ones feature types have. Placement modifier types are native only.

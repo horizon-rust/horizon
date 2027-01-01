@@ -1,4 +1,4 @@
-//! Feature types a native mod registers: a worldgen feature kind of its own, named by data pack
+//! Feature types a mod registers: a worldgen feature kind of its own, named by data pack
 //! feature JSON (`data/<ns>/worldgen/feature/`) as `"type": "modid:boulder"`. The mod hands the
 //! game a config schema and a placer once at startup
 //! ([`register_feature_type`](crate::Registrar::register_feature_type)); every placed feature,
@@ -10,6 +10,7 @@
 //! once, so a type keeps no mutable state and sees only the [`FeatureContext`] it is lent.
 //! Everything around the feature stays the game's own: the placed feature's modifiers, the
 //! biome's decoration steps and the feature seed.
+use crate::wire::{Reader, Wire, WireError, Writer};
 use crate::{
     BiomeKey, BlockKey, BlockMetadata, BlockState, BlockUpdateFlags, Compound, DatapackEntry,
     DatapackField, HeightmapType, TagKey, world::random::RandomSource,
@@ -20,8 +21,9 @@ use std::sync::Arc;
 /// the game, and called from many worker threads at once.
 ///
 /// It must place deterministically (the same world seed, origin, config and draws give the same
-/// blocks on every thread and every run). A callback error or panic discards the
+/// blocks on every thread and every run). A callback error, panic or Wasm trap discards the
 /// placement, reports the mod and type, and disables that registration for this session.
+/// A trap can also render a shared Wasm memory group unsafe to enter.
 pub trait FeatureType: Send + Sync + 'static {
     /// Place at `origin`, reading the feature's config with [`FeatureContext::config`].
     /// `Ok(true)` when it placed, `Ok(false)` when it chose not to (as vanilla's `place`
@@ -35,9 +37,10 @@ pub trait FeatureType: Send + Sync + 'static {
     ) -> Result<bool, FeatureError>;
 }
 
+crate::wire::wire_handlers::handler!(dyn FeatureType, "FeatureType");
+
 /// Why a mod feature's placement failed: wraps whatever error the mod's own code produced.
-// no wire: feature types are native-only (a wasm mod's registration is refused), so the error never
-// crosses the wasm boundary
+// no wire: manual codec in wire/wire_types.rs (only its diagnostic crosses the guest boundary).
 // exhaustive: its one field is private, so it is only ever built through [`FeatureError::new`]
 pub struct FeatureError(Box<dyn std::error::Error + Send + Sync + 'static>);
 
@@ -186,8 +189,7 @@ pub(crate) struct FeatureTypeInfo {
 
 /// One registered feature type, as the game's startup adapter reads it.
 // hidden: the game's startup adapter reads the registered types; mods declare them through the registrar.
-// no wire: native-only, read by the game's startup adapter in-process; a wasm mod can't register a
-// feature type
+// no wire: the in-process registration table; guest placers arrive as handler resources
 // exhaustive: built only here, by [`feature_type_declarations`]
 #[doc(hidden)]
 pub struct FeatureTypeDeclaration {

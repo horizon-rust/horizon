@@ -139,6 +139,11 @@ NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
 # The guest implementation of an area trait begins on its own line and each forwarder occupies one line.
 GUEST_HOST_IMPL = re.compile(r"^impl (?:\w+\s*::\s*)*\w+ for Guest \{\n", re.MULTILINE)
 GUEST_VIEW = re.compile(r"fn (\w+)\(&self\) -> crate::(\w+)<'_> \{ crate::\2::of\(self\) \}\n")
+# A method returning a borrowed or leaked trait object (`&dyn BlockMetadata`, `&mut dyn RandomSource`)
+# crosses no call: the generator lends the guest's own stand-in.
+GUEST_LOCAL_VIEW = re.compile(
+    r"^fn \w+\(&(?:mut )?self\) -> [^{]+\{ (?:&Guest|::std::boxed::Box::leak\(::std::boxed::Box::new\(Guest\)\)) \}\r?\n\Z"
+)
 # A handler trait's generated places: the line that turns the guest's `Arc<dyn Trait>` into a handler,
 # its held-object forwarding impl and one dispatch arm per method, beside the hooks' arms.
 GUEST_HANDLER_VIEW = re.compile(r"^if value\.is::<std::sync::Arc<dyn crate :: (\w+)>>\(\) \{.*\n", re.MULTILINE)
@@ -552,7 +557,10 @@ def guest_wire_without_calls(guest, base):
     call loses its base name, and the base's forwarder for it is then missing from the head.
 
     A guest view constructor has no import. Accept only the generator's exact `View::of(self)`
-    form in a guest impl, and never strip a view the base already exposed."""
+    form in a guest impl, and never strip a view the base already exposed. A new imported context
+    may also lend its own stand-in for a trait-object return, which crosses no call either. A
+    published call that was a native-only unsupported stub may gain its guest forwarder, keeping
+    its signature."""
     known = set(HOST_IMPORT.findall(base))
     known_views = set()
     impl = None
@@ -568,6 +576,13 @@ def guest_wire_without_calls(guest, base):
         for line in base.splitlines(keepends=True)
         if (match := GUEST_UNSUPPORTED.match(line))
     }
+    # A stub's call by the signature text before its body, to recognize its forwarder in the head.
+    stub_signatures = {
+        match.group(1): line.partition(" { ")[0]
+        for line in base.splitlines(keepends=True)
+        if (match := GUEST_UNSUPPORTED.match(line))
+    }
+    wired = set()
     known_impls = set(GUEST_HOST_IMPL.findall(base))
     kept, added = [], set()
     new_impl, removed_forwarder = None, False
@@ -587,6 +602,10 @@ def guest_wire_without_calls(guest, base):
             if len(names) != 1:
                 return None, None, set()
             added.add(names[0])
+            key = names[0].partition("#")[0]
+            if key in stub_signatures and line.partition(" { ")[0] == stub_signatures[key]:
+                # A published native-only stub now has its guest forwarder.
+                wired.add(key)
             if new_impl is not None:
                 removed_forwarder = True
             continue
@@ -603,6 +622,10 @@ def guest_wire_without_calls(guest, base):
             if new_impl is not None:
                 removed_forwarder = True
             continue
+        if current_impl and new_impl is not None and GUEST_LOCAL_VIEW.fullmatch(line):
+            # A new imported context's local trait-object stand-in has no call to name.
+            removed_forwarder = True
+            continue
         if line == "}\n":
             current_impl = None
         if line == "}\n" and new_impl is not None:
@@ -617,7 +640,19 @@ def guest_wire_without_calls(guest, base):
     def blank(text):
         return HOST_IMPORT.sub(lambda match: f'host_import!("{match[1]}", 0u32', text)
 
-    return blank("".join(kept)), blank(base), added
+    def without_wired_stubs(text):
+        if not wired:
+            return text
+        kept_lines = []
+        for line in text.splitlines(keepends=True):
+            if (match := GUEST_UNSUPPORTED.match(line)) and match.group(1) in wired:
+                if kept_lines and kept_lines[-1].rstrip("\r\n") == NATIVE_ONLY_CFG:
+                    kept_lines.pop()
+                continue
+            kept_lines.append(line)
+        return "".join(kept_lines)
+
+    return blank("".join(kept)), blank(without_wired_stubs(base)), added
 
 
 def handlers_taken_by_calls(guest, calls):

@@ -847,15 +847,14 @@ fn a_schema_field_named_type_is_refused_at_registration() {
     );
 }
 
-/// A wasm mod's registrar has only the operations that cross to wasm; its registration of a
-/// feature type stops loading, naming the type.
+/// A registrar that does not forward feature types stops loading, naming the type.
 #[test]
-#[should_panic(expected = "feature type \"boulder\": a wasm mod cannot register a feature type")]
-fn a_wasm_mods_feature_type_is_refused_by_name() {
-    struct Guest;
-    impl mod_api::FeaturesRegistrar for Guest {}
+#[should_panic(expected = "this registrar cannot register feature type \"boulder\"")]
+fn a_registrar_without_feature_types_refuses_by_name() {
+    struct Plain;
+    impl mod_api::FeaturesRegistrar for Plain {}
     mod_api::FeaturesRegistrar::add_feature_type(
-        &mut Guest,
+        &mut Plain,
         "boulder",
         Vec::new(),
         Arc::new(Breaks),

@@ -1,4 +1,4 @@
-//! The random a native mod draws from while the game runs its code on a worker thread, such as a
+//! The random a mod draws from while the game runs its code on a worker thread, such as a
 //! feature type's placement. The game lends one for the call; it is already seeded the way the
 //! game seeds its own draws there, so the same world and position give the same numbers.
 

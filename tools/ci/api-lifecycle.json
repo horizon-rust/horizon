@@ -78,6 +78,39 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "WebAssembly feature types",
+      "owner": "Mod API",
+      "design": 32813,
+      "level": "preview",
+      "calls": [
+        "FeatureContext::biome",
+        "FeatureContext::block",
+        "FeatureContext::block_entity",
+        "FeatureContext::block_in_tag",
+        "FeatureContext::can_attach_to",
+        "FeatureContext::can_occlude",
+        "FeatureContext::config",
+        "FeatureContext::dimension",
+        "FeatureContext::ensure_can_write",
+        "FeatureContext::height",
+        "FeatureContext::is_air",
+        "FeatureContext::is_face_sturdy",
+        "FeatureContext::max_y",
+        "FeatureContext::metadata",
+        "FeatureContext::min_y",
+        "FeatureContext::noise_biome_is",
+        "FeatureContext::random",
+        "FeatureContext::sea_level",
+        "FeatureContext::seed",
+        "FeatureContext::set_block",
+        "FeatureContext::state",
+        "FeatureContext::state_with",
+        "FeatureType::place",
+        "Registrar::add_feature_type",
+        "held-FeatureType::place"
+      ]
     }
   ]
 }

@@ -669,6 +669,19 @@ impl Wire for crate::FileToIdConverter {
             .map_err(|_| WireError::Invalid("invalid file converter"))
     }
 }
+// The native error retains its source. Only its diagnostic crosses the guest boundary.
+impl Wire for crate::FeatureError {
+    layout_fields!("message" => String);
+    const LAYOUT_SEED: u64 = crate::wire::layout_seed(stringify!(crate::FeatureError));
+    const MIN: usize = String::MIN;
+    fn put(&self, out: &mut Writer) {
+        out.put(&self.to_string());
+    }
+    fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self::new(std::io::Error::other(input.take::<String>()?)))
+    }
+}
+
 impl Wire for crate::ReloadResourceError {
     layout_fields!("id" => crate::Identifier, "message" => String);
     const LAYOUT_SEED: u64 = crate::wire::layout_seed(stringify!(crate::ReloadResourceError));

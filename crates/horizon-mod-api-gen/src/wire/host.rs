@@ -775,6 +775,10 @@ impl Cx {
             "unsafe { (&mut *cx).put_static(out,answer,static_ack)?; }".into()
         } else if resource(&m.ret) {
             "out.put_owned(answer);".into()
+        } else if matches!(&m.ret, Ty::Ref(_, false)) {
+            // Borrowed value (e.g. FeatureContext::config). The guest retains the decoded
+            // value for this call and lends it back; the host need not clone it.
+            "out.put(answer);".into()
         } else if matches!(&m.ret, Ty::Named(d) if types.defs[*d].rust == "mod_api::TicketController")
         {
             "mod_api::wire::published::put_ticket_controller(out, answer);".into()
@@ -1215,7 +1219,11 @@ impl Cx {
                     fallback(types, m, Some("crate::wasm_call_refusal()"), isolate)
                 };
                 let mut method = String::new();
-                if payload_handler {
+                if m.owner == "FeatureType" && m.name == "place" {
+                    // A worker that never entered the guest is not a fault of the feature.
+                    // Preserve the typed runtime outcome rather than guessing from log text.
+                    writeln!(method, "{sig} {{ let mut frame = Frame::default(); {setup} self.module.call_feature(frame, {id}, self.index, |w| {{ {put} }}) }}").unwrap();
+                } else if payload_handler {
                     writeln!(method,"{sig} {{ let mut frame = Frame::default(); {setup} match self.module.call_payload(frame, {id}, Some(self.index), |w| {{ {put} }}, |r| {{ let answer: {} = r.take()?; {take} if !r.rest().is_empty() {{ return Err(WireError::Tag(u32::MAX)); }} Ok({tuple}) }}) {{ Ok(Some({tuple})) => {{ {apply} match answer {{ Err(mod_api::PayloadHandleError::Busy {{ holder, .. }}) => Err(mod_api::PayloadHandleError::Busy {{ payload: p0, holder }}), answer => answer }} }}, Ok(None) => {refusal}, Err(holder) => Err(mod_api::PayloadHandleError::Busy {{ payload: p0, holder }}) }} }}",rust_ty(types,&m.ret,true)).unwrap();
                 } else {
                     writeln!(method,"{sig} {{ let mut frame = Frame::default(); {setup} match self{module}.call({class}, frame, {id}, {}, |w| {{ {put} }}, |r| {{ let answer: {} = r.take()?; {take} if !r.rest().is_empty() {{ return Err(WireError::Tag(u32::MAX)); }} Ok({tuple}) }}) {{ Some({tuple}) => {{ {apply} answer }}, None => {} }} }}",if receiver=="WasmMod" {"None"} else {"Some(self.index)"},rust_ty(types,&m.ret,true),refusal,module=if receiver=="WasmMod" {""} else {".module"}).unwrap();

@@ -116,6 +116,22 @@ impl Drop for TransportScope {
     }
 }
 impl WasmMod {
+    fn call_feature(
+        &self,
+        frame: boundary::Frame,
+        id: u32,
+        handler: Id,
+        encode: impl FnOnce(&mut Writer),
+    ) -> Result<bool, mod_api::FeatureError> {
+        self.call(CallClass::Worker, frame, id, Some(handler), encode, |r| {
+            r.take()
+        })
+        .unwrap_or_else(|| {
+            Err(mod_api::FeatureError::new(std::io::Error::other(
+                wasm_call_refusal(),
+            )))
+        })
+    }
     fn selected_client_packets(&self) -> Option<&[String]> {
         mod_api::Hooks::client_packet_body_packets(&Mod)
     }
