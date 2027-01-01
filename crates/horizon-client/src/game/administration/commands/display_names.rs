@@ -60,12 +60,13 @@ impl Game<'_> {
     pub(super) fn target_type_name(&self, t: Target) -> Text {
         match t {
             Target::Item(id) => {
-                let stack = self.dropped.iter().find(|i| i.id == id).map(|i| &i.stack);
-                stack.and_then(|s| s.item_name_text()).unwrap_or_else(|| {
-                    // A missing stack is vanilla's `ItemStack.EMPTY`: the air item's name.
-                    let item = stack.map_or("minecraft:air", |s| &*s.item);
-                    Text::translate(&self.item_description_key(item), &[])
-                })
+                match self.dropped.iter().find(|i| i.id == id).map(|i| &i.stack) {
+                    Some(stack) => self.part_item_name(stack).unwrap_or_else(|| {
+                        horizon_client::stations::item_name_text(&self.pack.names, stack)
+                    }),
+                    // `ItemStack.EMPTY`: the air item's name.
+                    None => self.pack.names.default_item_text("minecraft:air"),
+                }
             }
             Target::Falling(id) => {
                 let block = self

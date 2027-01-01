@@ -783,6 +783,9 @@ pub enum What {
     /// A button whose `createNarrationMessage` is its own (TITLE as is), with
     /// a button's usage.
     Named { title: String, active: bool },
+    /// A button that opens and closes a panel (`RecipeBookToggleButton`): its state after
+    /// its message, and what a press does to the panel.
+    Toggle { message: String, open: bool },
     /// `AbstractSliderButton`: "<message> slider".
     Slider { message: String, active: bool },
     /// `CycleButton`: "<message> button" and the value a click moves to.
@@ -824,10 +827,12 @@ pub enum What {
     },
     /// A `ContainerObjectSelectionList` of `rows` rows (options, key binds):
     /// its rows' widgets are the narratables recorded with it as their
-    /// parent. `hovered_row` is the row under the mouse.
+    /// parent. `hovered_row` is the row under the mouse. With `columns`, a
+    /// `GroupNarration.grid`: each row is a cell, said by its column and row.
     ContainerList {
         rows: usize,
         hovered_row: Option<usize>,
+        columns: Option<usize>,
     },
     /// `RecipeButton`: "Recipe for <item>".
     Recipe {
@@ -919,6 +924,16 @@ impl Narratable {
             rect,
         )
     }
+    /// A button that opens the panel it closes when `open`.
+    pub fn toggle(message: impl Into<String>, rect: [f32; 4], open: bool) -> Self {
+        Self::new(
+            What::Toggle {
+                message: message.into(),
+                open,
+            },
+            rect,
+        )
+    }
     /// A `CycleButton` showing `message`; a click moves it to `next`.
     pub fn cycle(
         message: impl Into<String>,
@@ -978,7 +993,26 @@ impl Narratable {
     }
     /// A `ContainerObjectSelectionList` of `rows` rows over `rect`.
     pub fn container_list(rows: usize, hovered_row: Option<usize>, rect: [f32; 4]) -> Self {
-        Self::new(What::ContainerList { rows, hovered_row }, rect)
+        Self::new(
+            What::ContainerList {
+                rows,
+                hovered_row,
+                columns: None,
+            },
+            rect,
+        )
+    }
+    /// A `ScrollableLayout` with `GroupNarration.grid(columns, ..)`: `count`
+    /// widgets over `rect`, each recorded with [`Self::child_of`] its index.
+    pub fn grid(columns: usize, count: usize, hovered: Option<usize>, rect: [f32; 4]) -> Self {
+        Self::new(
+            What::ContainerList {
+                rows: count,
+                hovered_row: hovered,
+                columns: Some(columns),
+            },
+            rect,
+        )
     }
     /// A `RecipeBookComponent`-like group over `rect`, narrated while
     /// `visible`; its widgets are recorded with [`Self::in_group`].
@@ -1053,6 +1087,7 @@ impl Narratable {
             | What::List { .. }
             | What::ContainerList { .. }
             | What::Recipe { .. }
+            | What::Toggle { .. }
             | What::Group { .. } => true,
         }
     }

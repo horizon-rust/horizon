@@ -300,6 +300,21 @@ fn narrate(
             out.add(ElementType::Title, title.clone());
             button_usage(out, *active);
         }
+        What::Toggle { message, open } => {
+            let (state, usage) = match (open, focused) {
+                (true, true) => ("open", "focused.close"),
+                (true, false) => ("open", "hovered.close"),
+                (false, true) => ("closed", "focused.open"),
+                (false, false) => ("closed", "hovered.open"),
+            };
+            let title = crate::widgets::join_for_narration(&[
+                &ctx.tr("gui.narrate.button", &[message]),
+                &ctx.tr(&format!("narration.button.state.{state}"), &[]),
+            ]);
+            out.add(ElementType::Title, title);
+            let usage = format!("narration.button.usage.{usage}");
+            out.add(ElementType::Usage, ctx.tr(&usage, &[]));
+        }
         What::Slider { message, active } => {
             out.add(ElementType::Title, ctx.tr("gui.narrate.slider", &[message]));
             if *active {
@@ -429,7 +444,11 @@ fn narrate(
             }
             return;
         }
-        What::ContainerList { rows, hovered_row } => {
+        What::ContainerList {
+            rows,
+            hovered_row,
+            columns,
+        } => {
             // ContainerObjectSelectionList.updateWidgetNarration: the row
             // under the mouse for the mouse and the system, else the focused
             // one; its widget one level deeper, the row's position here.
@@ -449,10 +468,19 @@ fn narrate(
                     .collect();
                 narrate_row(&mut out.nest(), (list, row), &children, ctx, row_last);
                 if *rows > 1 {
-                    out.add(
-                        ElementType::Position,
-                        ctx.tr("narrator.position.list", &[&num(row + 1), &num(*rows)]),
-                    );
+                    let position = match *columns {
+                        None => ctx.tr("narrator.position.list", &[&num(row + 1), &num(*rows)]),
+                        Some(columns) => ctx.tr(
+                            "narrator.position.grid",
+                            &[
+                                &num(row % columns + 1),
+                                &num(columns.min(*rows)),
+                                &num(row / columns + 1),
+                                &num(rows.div_ceil(columns)),
+                            ],
+                        ),
+                    };
+                    out.add(ElementType::Position, position);
                 }
             }
             return;

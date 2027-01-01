@@ -594,11 +594,11 @@ impl Game<'_> {
                 Some(g) => self.player_text(&g.name, g.uuid),
                 None => Text::empty(),
             },
-            // ItemEntity.getName: its CustomName, else the stack's item name
-            // (`getItemName`: `minecraft:item_name`, else the item's own
-            // description). An authored `item_name` keeps its component; a
-            // default carries its translation key, with no baked-in literal
-            // in one language, so each reader's language resolves it.
+            // ItemEntity.getName: its CustomName, else the stack's
+            // `getItemName`: a part's `item_name`, else the name its contents
+            // give it (a potion), else `minecraft:item_name`. The stack's own
+            // `custom_name` is not read. Names keep their component, so each
+            // reader's language resolves them.
             Target::Item(id) => {
                 if let Some(c) = self.persist_raw(id).and_then(|r| r.get("CustomName")) {
                     return horizon_client::scoreboard::comp_text(
