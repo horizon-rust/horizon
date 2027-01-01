@@ -1,13 +1,25 @@
 name: windows signing
-# Builds the Windows launchers (x64, ARM64) as launcher.yml does, has SignPath sign them, and checks and packages what
-# comes back (packaging/windows/README.md). By hand only, with SignPath's self-signed test certificate: it publishes
-# nothing.
+# Builds the Windows launchers (x64, ARM64) as launcher.yml does and has SignPath sign them
+# (packaging/windows/README.md). Two ways:
+# - A test signing, by hand, with SignPath's self-signed test certificate. The signed files are checked and packaged,
+#   and nothing is published.
+# - A release: once a day while the repository variable SIGNPATH_RELEASES is 1, and by hand for an urgent fix. A person
+#   has to approve it in SignPath, which can take hours, so this run ends with the request. windows-release.yml
+#   publishes the files once they are signed.
 # SignPath signs a file only when every job of the run up to the request ran on a GitHub-hosted runner: no Blacksmith
 # and no runner of our own here (tests/test_windows_signing_workflow.py).
-#   gh workflow run windows-signing.yml --ref main
+#   gh workflow run windows-signing.yml --ref main                    # test signing
+#   gh workflow run windows-signing.yml --ref main -f release=true    # release, now
 
 on:
+  schedule:
+    - cron: '23 14 * * *'
   workflow_dispatch:
+    inputs:
+      release:
+        description: A release, to be approved in SignPath, instead of a test signing. Only with SIGNPATH_RELEASES=1
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,10 +30,13 @@ env:
 
 jobs:
   decide:
-    # The version and tag the next launcher release would take, as in a dry run of launcher.yml.
+    # A release builds main's commit as it is now, tested below: SignPath records the run's own commit as the source.
+    if: github.event_name != 'schedule' || vars.SIGNPATH_RELEASES == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      build: ${{ steps.decide.outputs.build }}
+      release: ${{ steps.mode.outputs.release }}
       tag: ${{ steps.decide.outputs.tag }}
       version: ${{ steps.decide.outputs.version }}
     steps:
@@ -30,21 +45,68 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - id: mode
+        env:
+          ASKED: ${{ github.event_name == 'schedule' || inputs.release }}
+          SIGNPATH_RELEASES: ${{ vars.SIGNPATH_RELEASES }}
+        run: |
+          release=false
+          if [[ "$ASKED" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$SIGNPATH_RELEASES" == 1 ]] ||
+              { echo "::error::a Windows release needs main and the repository variable SIGNPATH_RELEASES=1"; exit 1; }
+            release=true
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
       - id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASES_PAUSED: ${{ vars.RELEASES_PAUSED }}
+          RELEASE: ${{ steps.mode.outputs.release }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'yes' || '' }}
         run: |
           set -euo pipefail
-          python3 tools/release_train.py decide --kind launcher --head "$GITHUB_SHA" > decision.json
+          python3 tools/release_train.py decide --kind windows-launcher --head "$GITHUB_SHA" ${FORCE:+--force} > decision.json
+          jq -r '.reason' decision.json >> "$GITHUB_STEP_SUMMARY"
           tag=$(jq -er '.tag' decision.json)
           version=${tag#launcher-v}
-          echo "version=${version#launcher@}" >> "$GITHUB_OUTPUT"
+          version=${version#launcher@}
           [[ -n "$version" ]]
+          { echo "version=$version"; echo "build=$(jq -r '.release' decision.json)"; } >> "$GITHUB_OUTPUT"
+
+  tag:
+    # The version is built in long before the release comes out, and Linux and macOS releases go on meanwhile: the tag
+    # keeps the number. Until the release is published it is only a tag. No code from the repository: only gh.
+    # An annotated tag, unlike launcher.yml's: tools/ci/windows_requests.py finds this run by its message, and a
+    # launcher.yml run that chose the same number at the same time stops instead of sharing it. When that run was
+    # first, this one stops: start another.
+    needs: decide
+    if: needs.decide.outputs.build == 'true' && needs.decide.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+      - name: Tag ${{ needs.decide.outputs.tag }}
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          ref=$(gh api "repos/$GH_REPO/git/tags" -f tag="$TAG" -f message="windows-signing run $GITHUB_RUN_ID" \
+            -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$ref" > /dev/null
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
   build:
-    # launcher.yml's Windows legs: the same flags and checks. No release key and no CurseForge key, as in its dry runs.
+    # launcher.yml's Windows legs: the same flags and checks.
     needs: decide
+    if: needs.decide.outputs.build == 'true'
     name: build ${{ matrix.name }}
+    # A release may go out without ARM64, as in launcher.yml.
+    continue-on-error: ${{ matrix.name == 'windows-arm64' && needs.decide.outputs.release == 'true' }}
     strategy:
       matrix:
         include:
@@ -103,10 +165,152 @@ jobs:
           overwrite: true
           retention-days: 3
 
+  test:
+    # launcher.yml's tests of a release, on GitHub's runners.
+    needs: decide
+    if: needs.decide.outputs.build == 'true' && needs.decide.outputs.release == 'true'
+    name: test ${{ matrix.name }}
+    continue-on-error: ${{ matrix.name == 'windows-arm64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            pe_arch: x64
+            rustflags: -C target-feature=+crt-static
+          - name: windows-arm64
+            os: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            pe_arch: arm64
+            rustflags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+      HORIZON_LAUNCHER_VERSION: ${{ needs.decide.outputs.version }}
+      HORIZON_LAUNCHER_TAG: ${{ needs.decide.outputs.tag }}
+    defaults:
+      run:
+        working-directory: launcher
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target || '' }}
+      - name: Test every launcher target in a scratch home
+        run: |
+          set -euo pipefail
+          scratch=$(python3 - <<'PY'
+          import os
+          import tempfile
+          base = os.path.realpath(tempfile.gettempdir())
+          if os.name == "nt" and (not base.isascii() or " " in base):
+              public = os.environ.get("ProgramData", "")
+              base = public if os.path.isabs(public) and public.isascii() and " " not in public else r"C:\ProgramData"
+          print(tempfile.mkdtemp(prefix="horizon-launcher-tests-", dir=base).replace("\\", "/"))
+          PY
+          )
+          trap 'rm -rf "$scratch"' EXIT
+          export HORIZON_LAUNCHER_HOME="$scratch/launcher"
+          export HORIZON_HOME="$scratch/game"
+          export HORIZON_LAUNCHER_LOCATION_FILE="$scratch/location.json"
+          export XDG_DATA_HOME="$scratch/data"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export HORIZON_LAUNCHER_TRASH="$scratch/trash"
+          export HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
+          export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
+          export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
+          # Four at a time, as tools/pr_ready.py: the download tests time their retries, and a dozen at once made them late.
+          cargo test --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -- --test-threads=4
+      - name: Passed
+        run: echo passed > test-${{ matrix.pe_arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: passed-test-${{ matrix.pe_arch }}
+          path: launcher/test-${{ matrix.pe_arch }}
+          overwrite: true
+          retention-days: 3
+
+  smoke:
+    # As launcher.yml's smoke job: the launcher installs the newest game, on a machine thrown away afterwards.
+    needs: [decide, build]
+    if: needs.decide.outputs.build == 'true' && needs.decide.outputs.release == 'true'
+    name: smoke ${{ matrix.name }}
+    continue-on-error: ${{ matrix.name == 'windows-arm64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            pe_arch: x64
+          - name: windows-arm64
+            os: windows-11-vs2026-arm
+            pe_arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: launcher
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-${{ matrix.pe_arch }}
+          path: launcher/smoke-bin
+      - name: Smoke test
+        env:
+          HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
+          HORIZON_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export HORIZON_LAUNCHER_HOME="${RUNNER_TEMP//\\//}/horizon-launcher-smoke"
+          export HORIZON_HOME="$HORIZON_LAUNCHER_HOME/game"
+          launcher="$PWD/smoke-bin/${{ matrix.pe_arch }}/horizon-launcher.exe"
+          retry() { for i in 1 2 3 4; do "$@" && return 0; sleep $((i * 15)); done; return 1; }
+          retry "$launcher" versions
+          retry "$launcher" install latest
+          "$launcher" versions --installed
+          clients=("$HORIZON_LAUNCHER_HOME"/versions/*/horizon-client*)
+          client="${clients[0]}"
+          [[ -f "$client" ]] || { echo "::error::no game installed under versions/"; exit 1; }
+          python ../tools/check_imports.py "$client"
+          "$client" --help > "$RUNNER_TEMP/help.txt" 2>&1
+          grep -q -- '--resources' "$RUNNER_TEMP/help.txt"
+          # The setup installs into a scratch folder, and the copy it installs uninstalls itself.
+          setup="$RUNNER_TEMP/setup-smoke"
+          cp "$launcher" "$RUNNER_TEMP/horizon-launcher-setup.exe"
+          "$RUNNER_TEMP/horizon-launcher-setup.exe" setup --quiet --dir "$setup"
+          installed="$setup/Horizon Launcher/horizon-launcher.exe"
+          [[ -f "$installed" ]] || { echo "::error::the setup copied no launcher"; exit 1; }
+          "$installed" uninstall --quiet
+          [[ ! -f "$installed" ]] || { echo "::error::uninstall left the launcher"; exit 1; }
+      - name: Passed
+        run: echo passed > smoke-${{ matrix.pe_arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: passed-smoke-${{ matrix.pe_arch }}
+          path: launcher/smoke-${{ matrix.pe_arch }}
+          overwrite: true
+          retention-days: 3
+
   sign:
     # The only job with SignPath's token, a secret of the `windows-signing` environment (protected branches only). It
     # checks nothing out and runs no code from the repository.
-    needs: [decide, build]
+    # A release waits for its tests: `!cancelled()` because a test signing skips them.
+    needs: [decide, build, test, smoke, tag]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && (needs.decide.outputs.release != 'true'
+      || needs.tag.result == 'success' && needs.test.result == 'success' && needs.smoke.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: windows-signing
@@ -120,6 +324,15 @@ jobs:
           pattern: unsigned-*
           path: unsigned
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.decide.outputs.release == 'true'
+        with:
+          pattern: passed-*
+          path: passed
+          merge-multiple: true
+      - name: The ARM64 launcher, only if it passed its tests and smoke test
+        if: needs.decide.outputs.release == 'true'
+        run: '[[ -f passed/test-arm64 && -f passed/smoke-arm64 ]] || rm -rf unsigned/arm64'
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -128,25 +341,46 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 3
+      # "Re-run failed jobs" doesn't tag again after `untag` gave the number back.
+      - name: The number is still this run's
+        if: needs.decide.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.decide.outputs.tag }}
+          REF: ${{ needs.tag.outputs.ref }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" == "$REF" ]] ||
+            { echo "::error::$TAG is no longer this run's: start a new run"; exit 1; }
       - id: signpath
         uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: 60770840-124a-46af-812e-84a6c1cd2b88
           project-slug: horizon
-          signing-policy-slug: test-signing
+          signing-policy-slug: ${{ needs.decide.outputs.release == 'true' && 'release-signing' || 'test-signing' }}
           artifact-configuration-slug: windows-launcher
           github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
           parameters: |
             version: ${{ toJSON(needs.decide.outputs.version) }}
-          wait-for-completion: true
-          output-artifact-directory: signed
+          wait-for-completion: ${{ needs.decide.outputs.release != 'true' }}
+          output-artifact-directory: ${{ needs.decide.outputs.release != 'true' && 'signed' || '' }}
       - name: The signing request, in the summary
         env:
           REQUEST: ${{ steps.signpath.outputs.signing-request-id }}
           URL: ${{ steps.signpath.outputs.signing-request-web-url }}
-        run: echo "SignPath signing request [$REQUEST]($URL)" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "SignPath signing request [$REQUEST]($URL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "$URL" > request.txt
+      # Its name is what windows-release.yml finds the request by.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.decide.outputs.release == 'true'
+        with:
+          name: signing-request.${{ needs.decide.outputs.version }}.${{ steps.signpath.outputs.signing-request-id }}
+          path: request.txt
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.decide.outputs.release != 'true'
         with:
           name: windows-signed
           path: signed
@@ -154,66 +388,34 @@ jobs:
           overwrite: true
           retention-days: 3
 
+  untag:
+    # A run without a request gives its number back.
+    needs: [decide, tag, sign]
+    if: always() && needs.tag.result == 'success' && needs.sign.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete ${{ needs.decide.outputs.tag }}, unless it was published or moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
+          REF: ${{ needs.tag.outputs.ref }}
+        run: |
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" == "$REF" ]] || exit 0
+          # Only a published release answers by its tag. Any other error keeps the tag.
+          if answer=$(gh api "repos/$GH_REPO/releases/tags/$TAG" 2>&1); then exit 0; fi
+          [[ "$answer" == *"(HTTP 404)"* ]] || { echo "$answer"; exit 1; }
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG"
+
   package:
     needs: [decide, sign]
-    name: check and package ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows
-            os: windows-latest
-            pe_arch: x64
-            asset: horizon-launcher-windows-x64.zip
-            setup_asset: horizon-launcher-setup.exe
-          - name: windows-arm64
-            os: windows-11-vs2026-arm
-            pe_arch: arm64
-            asset: horizon-launcher-windows-arm64.zip
-            setup_asset: horizon-launcher-setup-arm64.exe
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    env:
-      EXE: signed/${{ matrix.pe_arch }}/horizon-launcher.exe
-      VERSION: ${{ needs.decide.outputs.version }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-signed
-          path: signed
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: unsigned-${{ matrix.pe_arch }}
-          path: unsigned
-      - name: Same architecture and bytes as the build, apart from signing
-        run: python tools/check_pe_arch.py "${{ matrix.pe_arch }}" "$EXE" --signed-from "unsigned/${{ matrix.pe_arch }}/horizon-launcher.exe"
-      - name: Signed by the test certificate, and still our launcher
-        shell: pwsh
-        env:
-          SIGNER: CN=Test certificate for 'Horizon (horizon-rust) [OSS]'
-          THUMBPRINT: AB1A7E2F9E9A7D9B6E627DB5B1D60E4DD28B4E84
-        run: >-
-          tools/ci/check_windows_launcher.ps1 -Exe $env:EXE -Version $env:VERSION
-          -Signer $env:SIGNER -TestThumbprint $env:THUMBPRINT
-      - name: ZIP and setup exe, the same signed file in both
-        # The setup is the launcher under another name (launcher/src/installer.rs), so it is signed once.
-        run: |
-          mkdir -p out
-          (cd "signed/${{ matrix.pe_arch }}" && 7z a "../../out/${{ matrix.asset }}" horizon-launcher.exe)
-          cp "$EXE" "out/${{ matrix.setup_asset }}"
-          7z x -ocheck "out/${{ matrix.asset }}"
-          cmp check/horizon-launcher.exe "out/${{ matrix.setup_asset }}"
-          sha256sum out/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.asset }}
-          path: out/*
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 3
+    if: "!cancelled() && needs.sign.result == 'success' && needs.decide.outputs.release != 'true'"
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      version: ${{ needs.decide.outputs.version }}
+      signer: CN=Test certificate for 'Horizon (horizon-rust) [OSS]'
+      test_thumbprint: AB1A7E2F9E9A7D9B6E627DB5B1D60E4DD28B4E84
+      compare_with_build: true

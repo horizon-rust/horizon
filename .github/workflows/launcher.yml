@@ -27,8 +27,8 @@ name: launcher
 # leaves the tap alone.
 # Windows ships each architecture's launcher in its ZIP (what a launcher updates itself from) and as
 # horizon-launcher-setup.exe or horizon-launcher-setup-arm64.exe, which opens the per-user installer instead of Home
-# (launcher/src/installer.rs). With SIGNPATH_ORGANIZATION_ID set on main real releases, Windows binaries are
-# Authenticode-signed via SignPath Foundation inside the protected `release` environment before SHA256SUMS is signed.
+# (launcher/src/installer.rs). With the repository variable SIGNPATH_RELEASES=1, main's real releases have no Windows
+# files: Windows follows as a release of its own, signed (windows-signing.yml, windows-release.yml).
 #   gh workflow run launcher --ref <branch>                    # dry run: builds everything, publishes nothing
 #   gh workflow run launcher --ref main -f dry_run=false -f force=true
 
@@ -132,6 +132,10 @@ jobs:
       macos_on_intel: >-
         ${{ steps.mode.outputs.main == 'true' && github.event_name == 'workflow_dispatch'
             && inputs.hosted_macos && inputs.macos_on_intel && 'true' || 'false' }}
+      windows: ${{ steps.legs.outputs.windows }}
+      build_legs: ${{ steps.legs.outputs.build }}
+      test_legs: ${{ steps.legs.outputs.test }}
+      smoke_legs: ${{ steps.legs.outputs.smoke }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,6 +152,46 @@ jobs:
           main=false; [[ "$GITHUB_REF" == refs/heads/main ]] && main=true
           dry_run=true; [[ $main == true && "$DISPATCH_DRY_RUN" != true ]] && dry_run=false
           { echo "main=$main"; echo "dry_run=$dry_run"; } >> "$GITHUB_OUTPUT"
+      - id: legs
+        # The platforms this run builds, tests and tries out, as the matrix entries of those jobs. With the repository
+        # variable SIGNPATH_RELEASES=1, main's real releases leave Windows out: windows-signing.yml and
+        # windows-release.yml release it, signed (packaging/windows/README.md). Every other run has all of them.
+        # The Windows rustflags link the C runtime in: without it the launcher asks for VCRUNTIME140.dll, which only
+        # the Visual C++ redistributable installs. The Intel Mac tests run under Rosetta 2.
+        shell: bash
+        env:
+          SEPARATE: >-
+            ${{ steps.mode.outputs.main == 'true' && steps.mode.outputs.dry_run == 'false'
+                && vars.SIGNPATH_RELEASES == '1' && 'yes' || '' }}
+          BUILD: >-
+            {"name": "linux", "os": "ubuntu-22.04", "asset": "horizon-launcher-linux-x86_64.tar.gz", "binary": "horizon-launcher"},
+            {"name": "macos", "mac": true, "asset": "horizon-launcher-macos-arm64.zip", "binary": "horizon-launcher", "mac_arch": "arm64"},
+            {"name": "macos-x64", "mac": true, "target": "x86_64-apple-darwin", "asset": "horizon-launcher-macos-x64.zip", "binary": "horizon-launcher", "mac_arch": "x64"}
+          BUILD_WINDOWS: >-
+            {"name": "windows", "os": "windows-latest", "asset": "horizon-launcher-windows-x64.zip", "binary": "horizon-launcher.exe", "pe_arch": "x64", "setup_asset": "horizon-launcher-setup.exe", "rustflags": "-C target-feature=+crt-static"},
+            {"name": "windows-arm64", "os": "windows-11-vs2026-arm", "target": "aarch64-pc-windows-msvc", "asset": "horizon-launcher-windows-arm64.zip", "binary": "horizon-launcher.exe", "pe_arch": "arm64", "setup_asset": "horizon-launcher-setup-arm64.exe", "rustflags": "-C target-feature=+crt-static"}
+          TEST: >-
+            {"name": "linux", "os": "blacksmith-16vcpu-ubuntu-2204"},
+            {"name": "macos", "mac": true, "os": "blacksmith-12vcpu-macos-15"},
+            {"name": "macos-x64", "mac": true, "os": "blacksmith-12vcpu-macos-15", "target": "x86_64-apple-darwin"}
+          TEST_WINDOWS: >-
+            {"name": "windows", "os": "blacksmith-32vcpu-windows-2025", "rustflags": "-C target-feature=+crt-static"},
+            {"name": "windows-arm64", "os": "windows-11-vs2026-arm", "target": "aarch64-pc-windows-msvc", "rustflags": "-C target-feature=+crt-static"}
+          SMOKE: >-
+            {"name": "linux", "os": "ubuntu-22.04", "binary": "horizon-launcher"},
+            {"name": "macos", "os": "macos-15", "binary": "horizon-launcher"},
+            {"name": "macos-x64", "os": "macos-15-intel", "binary": "horizon-launcher"}
+          SMOKE_WINDOWS: >-
+            {"name": "windows", "os": "windows-latest", "binary": "horizon-launcher.exe", "pe_arch": "x64"},
+            {"name": "windows-arm64", "os": "windows-11-vs2026-arm", "binary": "horizon-launcher.exe", "pe_arch": "arm64"}
+        run: |
+          if [[ -n "$SEPARATE" ]]; then
+            BUILD_WINDOWS='' TEST_WINDOWS='' SMOKE_WINDOWS=''
+          fi
+          { echo "windows=$([[ -n "$SEPARATE" ]] && echo false || echo true)"
+            echo "build=[$BUILD${BUILD_WINDOWS:+, $BUILD_WINDOWS}]"
+            echo "test=[$TEST${TEST_WINDOWS:+, $TEST_WINDOWS}]"
+            echo "smoke=[$SMOKE${SMOKE_WINDOWS:+, $SMOKE_WINDOWS}]"; } >> "$GITHUB_OUTPUT"
       - id: decide
         shell: bash
         env:
@@ -186,40 +230,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-22.04
-            asset: horizon-launcher-linux-x86_64.tar.gz
-            binary: horizon-launcher
-          - name: macos
-            mac: true
-            asset: horizon-launcher-macos-arm64.zip
-            binary: horizon-launcher
-            mac_arch: arm64
-          - name: macos-x64
-            mac: true
-            target: x86_64-apple-darwin
-            asset: horizon-launcher-macos-x64.zip
-            binary: horizon-launcher
-            mac_arch: x64
-          - name: windows
-            os: windows-latest
-            asset: horizon-launcher-windows-x64.zip
-            binary: horizon-launcher.exe
-            pe_arch: x64
-            setup_asset: horizon-launcher-setup.exe
-            # The C runtime linked in: without it the launcher asks for VCRUNTIME140.dll,
-            # which only the Visual C++ redistributable installs.
-            rustflags: -C target-feature=+crt-static
-          - name: windows-arm64
-            os: windows-11-vs2026-arm
-            target: aarch64-pc-windows-msvc
-            asset: horizon-launcher-windows-arm64.zip
-            binary: horizon-launcher.exe
-            pe_arch: arm64
-            setup_asset: horizon-launcher-setup-arm64.exe
-            # The C runtime linked in, so the standalone ARM64 launcher needs no redistributable.
-            rustflags: -C target-feature=+crt-static
+        include: ${{ fromJSON(needs.decide.outputs.build_legs) }}
     runs-on: >-
       ${{ matrix.mac && (needs.decide.outputs.main == 'true' && needs.decide.outputs.hosted_macos != 'true'
           && (vars.MAC_RUNNER || 'horizon-release')
@@ -391,24 +402,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: blacksmith-16vcpu-ubuntu-2204
-          - name: macos
-            mac: true
-            os: blacksmith-12vcpu-macos-15
-          # Under Rosetta 2.
-          - name: macos-x64
-            mac: true
-            os: blacksmith-12vcpu-macos-15
-            target: x86_64-apple-darwin
-          - name: windows
-            os: blacksmith-32vcpu-windows-2025
-            rustflags: -C target-feature=+crt-static
-          - name: windows-arm64
-            os: windows-11-vs2026-arm
-            target: aarch64-pc-windows-msvc
-            rustflags: -C target-feature=+crt-static
+        include: ${{ fromJSON(needs.decide.outputs.test_legs) }}
     # macos_on_intel is for when no Apple silicon runner answers: these legs ask for none then either, and the arm64
     # tests only compile, as in build.
     runs-on: ${{ matrix.mac && needs.decide.outputs.macos_on_intel == 'true' && 'macos-15-intel' || matrix.os }}
@@ -492,24 +486,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-22.04
-            binary: horizon-launcher
-          - name: macos
-            os: macos-15
-            binary: horizon-launcher
-          - name: macos-x64
-            os: macos-15-intel
-            binary: horizon-launcher
-          - name: windows
-            os: windows-latest
-            binary: horizon-launcher.exe
-            pe_arch: x64
-          - name: windows-arm64
-            os: windows-11-vs2026-arm
-            binary: horizon-launcher.exe
-            pe_arch: arm64
+        include: ${{ fromJSON(needs.decide.outputs.smoke_legs) }}
     # macos_on_intel is for when no Apple silicon runner answers: the arm64 launcher goes untested then, as in build.
     runs-on: >-
       ${{ matrix.name == 'macos' && needs.decide.outputs.macos_on_intel == 'true' && 'macos-15-intel' || matrix.os }}
@@ -617,14 +594,10 @@ jobs:
   sign:
     needs: [decide, build, test, smoke]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 10
     # The only job that holds the release signing key, a secret of the `release` environment, which only main's real
     # releases enter (dry runs sign with a throwaway key). It runs no code from the repository but
-    # tools/ci/sign_release.sh (plus the opt-in SHA-pinned SignPath action when SIGNPATH_ORGANIZATION_ID is set),
-    # which calls only the runner's sha256sum and OpenSSL (docs/release-flow.md).
+    # tools/ci/sign_release.sh, which calls only the runner's sha256sum and OpenSSL (docs/release-flow.md).
     # Every gate below asks for main == 'true' and dry_run == 'false': an empty or other answer is a dry run.
     environment: ${{ needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && 'release' || '' }}
     steps:
@@ -639,48 +612,16 @@ jobs:
           pattern: horizon-launcher-*
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.decide.outputs.windows == 'true'
         with:
           path: passed
           pattern: '*-passed-windows-arm64'
           merge-multiple: true
       - name: The Windows ARM64 launcher, only if it passed its tests and smoke test
+        if: needs.decide.outputs.windows == 'true'
         run: |
           [[ -f passed/tests-passed && -f passed/smoke-passed ]] ||
             rm -f dist/horizon-launcher-windows-arm64.zip dist/horizon-launcher-setup-arm64.exe
-      - id: upload-unsigned-windows
-        name: Upload unsigned Windows binaries for SignPath
-        if: needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: unsigned-windows
-          path: |
-            dist/horizon-launcher-windows-*.zip
-            dist/horizon-launcher-setup*.exe
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
-      - name: Sign Windows binaries (SignPath)
-        if: needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: SignPath/github-action-submit-signing-request@b9d91eadd323de506c0c81cf0c7fe7438f3360fd # v2.2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'horizon-launcher' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.upload-unsigned-windows.outputs.artifact-id }}
-          wait-for-completion: true
-          output-artifact-directory: dist
-      - name: Upload signed Windows binaries
-        if: needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: signed-windows
-          path: |
-            dist/horizon-launcher-windows-*.zip
-            dist/horizon-launcher-setup*.exe
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 3
       - name: Sign the checksums (SHA256SUMS, SHA256SUMS.sig)
         env:
           RELEASE_SIGNING_KEY: ${{ needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && secrets.RELEASE_SIGNING_KEY || '' }}
@@ -718,20 +659,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 tools/release_train.py notes --kind launcher --tag "${{ needs.decide.outputs.tag }}" \
-            --head "${{ needs.decide.outputs.head }}" --out notes > /dev/null
+            --head "${{ needs.decide.outputs.head }}" --out notes \
+            ${{ needs.decide.outputs.windows == 'false' && '--without-windows' || '' }} > /dev/null
           { echo "## $(cat notes/title.txt)"; echo; cat notes/body.md; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           pattern: '{horizon-launcher-*,signature,ephemeral.pub}'
           merge-multiple: true
-      - name: Overlay signed Windows binaries
-        if: needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: signed-windows
-          path: dist
       - name: The Windows ARM64 launcher, if it built and passed
+        if: needs.decide.outputs.windows == 'true'
         # Its build or smoke test may fail without holding the release (continue-on-error): the release then has
         # no ARM64 files, and ARM64 launchers stay on their version until one has (backend::launcher_update_from).
         run: |
@@ -795,12 +732,6 @@ jobs:
           path: dist
           pattern: horizon-launcher-*
           merge-multiple: true
-      - name: Overlay signed Windows binaries
-        if: needs.decide.outputs.main == 'true' && needs.decide.outputs.dry_run == 'false' && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: signed-windows
-          path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signature

@@ -3,6 +3,7 @@
 launcher.yml is evaluated, not grepped: every `${{ }}` expression and `if:` of every job, matrix entry and step is
 computed for a few events and refs, the way GitHub would, and what a run off main can reach is checked.
 """
+import json
 import os
 import re
 import subprocess
@@ -26,9 +27,8 @@ HOSTED = re.compile(r"^(ubuntu-(latest|\d+\.\d+)|windows-(latest|\d+|11-vs\d+-ar
 # Repository variables as a configured repository has them: with them empty, signing would never be reached anyway.
 VARS = {"MAC_RUNNER": "own-mac-runner", "MACOS_SIGN_IDENTITY": "Developer ID Application: Test (TEAM)",
         "RELEASES_PAUSED": "", "HORIZON_MSA_CLIENT_ID": "client",
-        "SIGNPATH_ORGANIZATION_ID": "test-org", "SIGNPATH_PROJECT_SLUG": "horizon-launcher",
-        "SIGNPATH_SIGNING_POLICY_SLUG": "release-signing"}
-SIGNING_SECRETS = {"RELEASE_SIGNING_KEY", "RELEASE_SIGNING_KEY_NEXT", "SIGNPATH_API_TOKEN"}
+        "SIGNPATH_RELEASES": ""}
+SIGNING_SECRETS = {"RELEASE_SIGNING_KEY", "RELEASE_SIGNING_KEY_NEXT"}
 TOKEN = re.compile(r"\s*('(?:[^']|'')*'|-?\d+(?:\.\d+)?|==|!=|&&|\|\||!|\(|\)|,|[A-Za-z_][A-Za-z0-9_-]*"
                    r"(?:\.[A-Za-z_][A-Za-z0-9_-]*)*)")
 TEMPLATE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
@@ -170,6 +170,8 @@ class Expressions:
             return True
         if name == "format":
             return re.sub(r"\{(\d+)\}", lambda m: self.text(args[1 + int(m.group(1))]), args[0])
+        if name == "fromJSON":
+            return json.loads(args[0])
         raise ValueError(f"no function {name} in this evaluator")
 
     def lookup(self, path):
@@ -210,21 +212,24 @@ def run(event, ref, inputs=None, variables=VARS, blank=(), edit=None):
     base = {"github": github, "inputs": inputs or {}, "vars": variables, "secrets": secrets}
     reached = []
 
-    # decide: the mode step itself runs in bash; the job's outputs are its own `outputs:` mapping over its steps.
+    # decide: the mode and legs steps themselves run in bash; the job's outputs are its own `outputs:` mapping over
+    # its steps.
     decide = workflow["jobs"]["decide"]
-    mode = next(step for step in decide["steps"] if step.get("id") == "mode")
-    found = Expressions({**base, "steps": {}})
-    env = {key: found.text(found.template(value)) for key, value in mode.get("env", {}).items()}
-    with tempfile.TemporaryDirectory() as folder:
-        output = Path(folder) / "output"
-        output.touch()
-        subprocess.run([BASH, "-e", "-c", found.template(mode["run"])], check=True,
-                       env={**os.environ, **env, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(output)})
-        answers = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    answers = {key: "" if key in blank else value for key, value in answers.items()}
+    steps_ctx = {}
+    for name in ("mode", "legs"):
+        step = next(step for step in decide["steps"] if step.get("id") == name)
+        found = Expressions({**base, "steps": steps_ctx})
+        env = {key: found.text(found.template(value)) for key, value in step.get("env", {}).items()}
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            output.touch()
+            subprocess.run([BASH, "-e", "-c", found.template(step["run"])], check=True,
+                           env={**os.environ, **env, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(output)})
+            answers = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        steps_ctx[name] = {"outputs": {key: "" if key in blank else value for key, value in answers.items()}}
     # A dry run always builds (the decide script's own rule); for main's real release, assume one is due.
     decided = {"release": "true", "tag": "launcher@0.2.99", "head": "c0ffee", "version": "0.2.99"}
-    steps_ctx = {"mode": {"outputs": answers}, "decide": {"outputs": decided}}
+    steps_ctx["decide"] = {"outputs": decided}
     found = Expressions({**base, "steps": steps_ctx})
     outputs = {key: found.text(found.template(value)) for key, value in (decide.get("outputs") or {}).items()}
     needs = {"decide": {"outputs": outputs, "result": "success"}}
@@ -232,6 +237,8 @@ def run(event, ref, inputs=None, variables=VARS, blank=(), edit=None):
 
     for name, job in workflow["jobs"].items():
         entries = (job.get("strategy") or {}).get("matrix", {}).get("include") or [{}]
+        if isinstance(entries, str):
+            entries = Expressions({**base, "needs": needs}).template(entries)
         for entry in entries:
             ex = Expressions({**base, "needs": needs, "matrix": entry, "steps": steps_ctx})
             if not ex.condition(job.get("if")):
@@ -388,9 +395,6 @@ class BranchBuilds(unittest.TestCase):
                 self.assertTrue(any(saves_cache(step) for step in by_name["build linux"]["steps"]))
                 self.assertEqual(by_name["sign"]["environment"], "release")
                 self.assertTrue(SIGNING_SECRETS <= by_name["sign"]["secrets"])
-                self.assertIn("Sign Windows binaries (SignPath)", [s["name"] for s in by_name["sign"]["steps"]])
-                self.assertIn("Overlay signed Windows binaries", [s["name"] for s in by_name["release"]["steps"]])
-                self.assertIn("Overlay signed Windows binaries", [s["name"] for s in by_name["publish"]["steps"]])
                 # Notes and the signature check read only; only the tag and publish jobs write.
                 self.assertEqual(by_name["release"]["writes"], set())
                 publish = by_name["publish"]
@@ -463,15 +467,39 @@ class BranchBuilds(unittest.TestCase):
             self.assertEqual(script("untag", folder), 0)
             self.assertEqual((folder / "tag").read_text(), "facade\n")
 
-    def test_main_skips_signpath_when_organization_id_is_unset(self):
-        variables = {**VARS, "SIGNPATH_ORGANIZATION_ID": ""}
-        outputs, jobs = run("push", "refs/heads/main", None, variables)
-        self.assertEqual((outputs["main"], outputs["dry_run"]), ("true", "false"))
-        by_name = {job["job"]: job for job in jobs}
-        self.assertNotIn("SIGNPATH_API_TOKEN", by_name["sign"]["secrets"])
-        self.assertNotIn("Sign Windows binaries (SignPath)", [s["name"] for s in by_name["sign"]["steps"]])
-        self.assertNotIn("Overlay signed Windows binaries", [s["name"] for s in by_name["release"]["steps"]])
-        self.assertNotIn("Overlay signed Windows binaries", [s["name"] for s in by_name["publish"]["steps"]])
+    def test_windows_stays_out_of_mains_releases_only_with_the_variable_on(self):
+        platforms = {"linux", "macos", "macos-x64"}
+        windows = {"windows", "windows-arm64"}
+
+        def legs(jobs, kind):
+            return {job["job"].removeprefix(kind + " ") for job in jobs if job["job"].startswith(kind + " ")}
+
+        on = {**VARS, "SIGNPATH_RELEASES": "1"}
+        for event, inputs in self.MAIN_RELEASES:
+            for variables, expected in ((VARS, platforms | windows), ({**VARS, "SIGNPATH_RELEASES": "0"}, platforms | windows),
+                                        (on, platforms)):
+                with self.subTest(event=event, variable=variables["SIGNPATH_RELEASES"]):
+                    _, jobs = run(event, "refs/heads/main", inputs, variables)
+                    for kind in ("build", "test", "smoke"):
+                        self.assertEqual(legs(jobs, kind), expected, kind)
+                    by_name = {job["job"]: job for job in jobs}
+                    # The rest of the release is the same but for the notes, which say Windows follows.
+                    for name in ("sign", "tag", "release", "publish", "homebrew"):
+                        self.assertIn(name, by_name)
+                    notes = next(step["run"] for step in by_name["release"]["steps"] if step["name"] == "Notes")
+                    self.assertEqual("--without-windows" in notes, expected == platforms)
+        # Whatever the variable: a branch build and a dry run build every platform.
+        for event, ref, inputs in [*self.OFF_MAIN, ("workflow_dispatch", "refs/heads/main", {"dry_run": True})]:
+            with self.subTest(event=event, ref=ref, inputs=inputs):
+                _, jobs = run(event, ref, inputs, on)
+                self.assertEqual(legs(jobs, "build"), platforms | windows)
+        # An answer decide didn't give is no reason to drop a platform.
+        _, jobs = run("push", "refs/heads/main", None, on, blank=("main",))
+        self.assertEqual(legs(jobs, "build"), platforms | windows)
+
+    def test_the_signpath_token_is_not_in_this_workflow(self):
+        # SignPath refuses a run with jobs on Blacksmith: windows-signing.yml holds it.
+        self.assertNotIn("SIGNPATH_API_TOKEN", WORKFLOW.read_text(encoding="utf-8"))
 
     def test_a_dry_run_cannot_replace_a_pending_release(self):
         group = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["concurrency"]["group"]

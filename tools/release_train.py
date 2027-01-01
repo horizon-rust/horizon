@@ -139,6 +139,9 @@ LAUNCHER_RELEASE_PATHS = [
     # launcher.yml's macOS build packages Horizon.app and the .dmg with packaging/macos/package.sh.
     "packaging/macos/",
 ]
+# What tells a launcher release for Windows alone from the others.
+WINDOWS_ASSET = "horizon-launcher-windows-x64.zip"
+LINUX_ASSET = "horizon-launcher-linux-x86_64.tar.gz"
 LAUNCHER_IGNORED = ["launcher/links.json", "launcher/docs/", "launcher/tests/"]
 
 # A game release is GitHub's latest (servers and install.sh follow it), so it is the first release people land on:
@@ -154,6 +157,8 @@ PLAYERS = (PLAYERS_FOOTER + '<p>The launcher installs this version and keeps it 
 LAUNCHER_FOOTER = ("Your launcher updates itself. New here? On Linux take the .AppImage below, make it executable "
                    "and run it; on Windows and macOS download the archive, extract it and run `horizon-launcher` "
                    "(Horizon.app on macOS). Website: https://playhorizon.dev")
+WITHOUT_WINDOWS = "For Linux and macOS. Windows gets these changes in its next signed release, usually within a day."
+WINDOWS_ONLY = "For Windows, signed by SignPath Foundation. Linux and macOS have releases of their own."
 DISCLAIMER = "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft."
 # An open issue with this label holds every game release (docs/release-flow.md). Only people who can triage the
 # repository can add it, and the issue's text is never read: its author could edit it afterwards.
@@ -186,7 +191,7 @@ def player_facing(path, kind, exporter_paths=frozenset()):
     """Whether a change to path ships to players in a release of this kind."""
     if path.endswith(".md") or re.match(r"(crates|launcher)/([\w-]+/)?(examples|tests|[\w-]+-tests|benches)/", path):
         return False
-    if kind == "launcher":
+    if kind != "game":
         return any(path.startswith(p) for p in LAUNCHER_RELEASE_PATHS) and not any(path.startswith(p) for p in LAUNCHER_IGNORED)
     return any(path == p or path.startswith(p) for p in GAME_PATHS) or path in exporter_paths
 
@@ -431,9 +436,23 @@ def gate(report, blockers):
     return "; ".join(problems) or None
 
 
+def has_asset(release, name):
+    return any(asset["name"] == name for asset in release.get("assets", []))
+
+
 def last_release(releases, kind):
-    keep = is_game_tag if kind == "game" else is_launcher_tag
-    ours = [release for release in releases if keep(release["tag_name"])]
+    """The newest published release of a kind. "launcher" leaves out the releases for Windows alone, and
+    "windows-launcher" takes every launcher release with a Windows build: each platform's launcher is released from the
+    changes its own last release lacks (packaging/windows/README.md)."""
+    if kind == "game":
+        ours = [release for release in releases if is_game_tag(release["tag_name"])]
+    else:
+        ours = [release for release in releases if is_launcher_tag(release["tag_name"])]
+        if kind == "windows-launcher":
+            ours = [release for release in ours if has_asset(release, WINDOWS_ASSET)]
+        else:
+            ours = [release for release in ours
+                    if has_asset(release, LINUX_ASSET) or not has_asset(release, WINDOWS_ASSET)]
     return max(ours, key=lambda release: tag_key(release["tag_name"]), default=None)
 
 
@@ -548,7 +567,7 @@ def line_intro(kind, version, previous):
     line = f"{found[0]}.{found[1]}"
     if previous and semver(previous, GAME_PREFIX if kind == "game" else LAUNCHER_PREFIX):
         return f"The first release of Horizon {line}."
-    if kind == "launcher":
+    if kind != "game":
         return (f"The launcher is numbered with the game from now on: this is launcher {line}.0, the release after "
                 f"launcher {(previous or '').removeprefix(OLD_LAUNCHER_PREFIX) or '0.16'}. Your launcher takes it by itself.")
     before = (previous or "").removeprefix(GAME_PREFIX)
@@ -559,7 +578,20 @@ def line_intro(kind, version, previous):
             f"`horizon-server update --version {version}`.")
 
 
-def notes(kind, version, prs, issues, previous=None):
+def windows_decision(prs, paused=False, force=False):
+    """Whether the day's signed Windows release goes out, and why: a person approves each one, so any change is worth
+    one and there is no batch to wait for."""
+    counted = [pr for pr in prs if counts_for_release(pr)]
+    if force:
+        return True, "started by hand"
+    if paused:
+        return False, "RELEASES_PAUSED is set"
+    if not counted:
+        return False, "no merged pull request changed what players run"
+    return True, f"{len(counted)} pull requests changed what Windows players run"
+
+
+def notes(kind, version, prs, issues, previous=None, without_windows=False):
     """(title, body) of a release. previous: the release before it, for a line's first release."""
     shown = [pr for pr in prs if counts_for_release(pr)]
     new = [pr for pr in shown if "feature" in pr["labels"]]
@@ -568,8 +600,14 @@ def notes(kind, version, prs, issues, previous=None):
         title = f"Horizon {version.removeprefix(GAME_PREFIX)}" + (f": {summary(new, fixed)}" if shown else "")
     else:
         title = f"Horizon launcher {version.removeprefix(OLD_LAUNCHER_PREFIX).removeprefix(LAUNCHER_PREFIX)}"
+        if kind == "windows-launcher":
+            title += " for Windows"
     intro = line_intro(kind, version, previous)
     parts = [PLAYERS] if kind == "game" else []
+    if kind == "windows-launcher":
+        parts.append(WINDOWS_ONLY)
+    elif without_windows:
+        parts.append(WITHOUT_WINDOWS)
     if intro:
         parts.append(intro)
     if not shown:
@@ -583,7 +621,7 @@ def notes(kind, version, prs, issues, previous=None):
     contributors = sorted({pr["author"] for pr in shown if pr["author"]})
     if contributors:
         parts.append("### Contributors\nThanks to " + ", ".join(f"@{name}" for name in contributors) + ".")
-    if kind == "launcher":
+    if kind != "game":
         parts.append(LAUNCHER_FOOTER)
     if kind == "game":
         parts.append(PLAYERS_FOOTER)
@@ -721,11 +759,13 @@ def write_outputs(values):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["decide", "notes", "gate"])
-    parser.add_argument("--kind", choices=["game", "launcher"], required=True)
+    parser.add_argument("--kind", choices=["game", "launcher", "windows-launcher"], required=True)
     parser.add_argument("--head", help="the commit to release (default: the newest commit on main whose checks passed)")
     parser.add_argument("--tag", help="notes: the release's tag")
     parser.add_argument("--force", action="store_true", help="release even without player-facing changes, before merges settle, while paused or before the vanilla harnesses passed")
     parser.add_argument("--out", type=Path, help="notes: write title.txt and body.md here")
+    parser.add_argument("--without-windows", action="store_true",
+                        help="notes: a launcher release whose Windows build follows on its own")
     parser.add_argument("--now", help="the time to decide at (ISO 8601; default now)")
     parser.add_argument("--smoke", type=Path, help="gate: the release smoke test's report (smoke-test.json)")
     parser.add_argument("--blockers", action="store_true", help="gate: also check that no release-blocker is open")
@@ -768,7 +808,8 @@ def main():
     if args.command == "notes":
         version = args.tag or "unreleased"
         previous = last["tag_name"] if last and last["tag_name"] != version else None
-        title, body = notes(args.kind, version, prs, known_issues(), previous=previous)
+        title, body = notes(args.kind, version, prs, known_issues(), previous=previous,
+                            without_windows=args.without_windows)
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True)
             (args.out / "title.txt").write_text(title + "\n")
@@ -783,6 +824,8 @@ def main():
     blockers = open_blockers() if args.kind == "game" else []
     release, reason = decision(args.kind, prs, now, os.environ.get("RELEASES_PAUSED") == "1", args.force, new_line,
                                blockers)
+    if args.kind == "windows-launcher":
+        release, reason = windows_decision(prs, os.environ.get("RELEASES_PAUSED") == "1", args.force)
     if release and args.head and parity and not (parity_gate().passed(head) and passed_on("checks", head)):
         release, reason = False, f"waiting for checks and the vanilla harnesses to pass on {head[:9]}"
     urgent = False

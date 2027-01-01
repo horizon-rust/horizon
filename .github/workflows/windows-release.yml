@@ -1,0 +1,263 @@
+name: windows release
+# Publishes the Windows launchers a person approved in SignPath (packaging/windows/README.md): looks every 20 minutes at
+# the newest request windows-signing.yml left, and once it is signed, checks the files, signs SHA256SUMS as launcher.yml
+# does and publishes the release. A request that was refused, failed, was replaced by a newer one or waited for three
+# days loses its tag, and nothing of it was ever published. A run that fails after the signing is repeated by the next
+# one, until those three days are over. Off unless the repository variable SIGNPATH_RELEASES is 1.
+#   gh workflow run windows-release.yml --ref main    # look now, right after approving
+
+on:
+  schedule:
+    - cron: '3-59/20 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  find:
+    # RELEASES_PAUSED=1 holds an approved release back too; a run by hand publishes it anyway.
+    if: >-
+      github.ref == 'refs/heads/main' && vars.SIGNPATH_RELEASES == '1'
+      && (vars.RELEASES_PAUSED != '1' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      request: ${{ steps.find.outputs.request }}
+      version: ${{ steps.find.outputs.version }}
+      tag: ${{ steps.find.outputs.tag }}
+      ref: ${{ steps.find.outputs.ref }}
+      head: ${{ steps.find.outputs.head }}
+      drop: ${{ steps.find.outputs.drop }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/windows_requests.py
+
+  withdrawn:
+    # A release that was taken back (docs/release-flow.md) is a draft with its tag, and must not come out again. Only a
+    # token that may write sees drafts. No code from the repository: only gh.
+    needs: find
+    if: needs.find.outputs.request != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      drafts: ${{ steps.drafts.outputs.drafts }}
+    steps:
+      - id: drafts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.find.outputs.tag }}
+        run: |
+          drafts=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id")
+          drafts=$(wc -w <<< "$drafts")
+          [[ "$drafts" == 0 ]] || echo "$TAG has a draft release: nothing is published" >> "$GITHUB_STEP_SUMMARY"
+          echo "drafts=$drafts" >> "$GITHUB_OUTPUT"
+
+  collect:
+    # Asks SignPath about the request and fetches the signed files. Holds SignPath's token: no code from the repository.
+    needs: [find, withdrawn]
+    if: needs.find.outputs.request != '' && needs.withdrawn.outputs.drafts == '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: windows-signing
+    outputs:
+      status: ${{ steps.collect.outputs.status }}
+    steps:
+      - id: collect
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REQUEST: ${{ needs.find.outputs.request }}
+          VERSION: ${{ needs.find.outputs.version }}
+          HEAD: ${{ needs.find.outputs.head }}
+        run: |
+          set -euo pipefail
+          url="https://app.signpath.io/Api/v1/60770840-124a-46af-812e-84a6c1cd2b88/SigningRequests/$REQUEST"
+          # The token comes from standard input, never as an argument.
+          get() { printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl --config - -fsSL --retry 3 "$@"; }
+          get "$url" > request.json
+          status=$(jq -er .status request.json)
+          echo "SignPath: $status ($REQUEST, $VERSION)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" == Completed ]]; then
+            # What was approved is what windows-signing.yml submitted for this tag.
+            jq -e --arg version "$VERSION" --arg head "$HEAD" '
+              .projectSlug == "horizon" and .signingPolicySlug == "release-signing" and .parameters.version == $version
+              and .origin.repositoryData.commitId == $head and .origin.repositoryData.branchName == "main"
+            ' request.json > /dev/null || { echo "::error::the request is not this release's"; exit 1; }
+            get "$url/SignedArtifact" -o signed.zip
+            unzip -q signed.zip -d signed
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.collect.outputs.status == 'Completed'
+        with:
+          name: windows-signed
+          path: signed
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  drop:
+    # Requests that won't become a release give their tags back. No code from the repository: only gh.
+    needs: [find, collect]
+    if: >-
+      !cancelled() && needs.find.result == 'success' && (needs.find.outputs.drop != ''
+      || needs.collect.outputs.status == 'Denied' || needs.collect.outputs.status == 'Failed'
+      || needs.collect.outputs.status == 'Canceled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete their tags, unless published or taken back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DROP: ${{ needs.find.outputs.drop }}
+          CURRENT: ${{ needs.find.outputs.tag }}:${{ needs.find.outputs.ref }}
+          STATUS: ${{ needs.collect.outputs.status }}
+        run: |
+          case "$STATUS" in Denied|Failed|Canceled) DROP="$DROP $CURRENT" ;; esac
+          for reservation in $DROP; do
+            tag=${reservation%:*}
+            # Another run may have taken the number since.
+            [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" == "${reservation##*:}" ]] || continue
+            # Only a published release answers by its tag. Any other error keeps the tag.
+            if answer=$(gh api "repos/$GH_REPO/releases/tags/$tag" 2>&1); then continue; fi
+            [[ "$answer" == *"(HTTP 404)"* ]] || { echo "$answer"; exit 1; }
+            # A draft is a release that was taken back: it stays, with its tag.
+            drafts=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id")
+            [[ -z "$drafts" ]] || continue
+            gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$tag"
+            echo "Dropped $tag" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  package:
+    needs: [find, collect]
+    if: needs.collect.outputs.status == 'Completed'
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      version: ${{ needs.find.outputs.version }}
+      signer: CN=SignPath Foundation, O=SignPath Foundation, *C=US
+
+  sign:
+    # As launcher.yml's `sign`: the release signing key, and no code from the repository but tools/ci/sign_release.sh.
+    needs: [find, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/ci/sign_release.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: horizon-launcher-*
+          merge-multiple: true
+      - name: Sign the checksums (SHA256SUMS, SHA256SUMS.sig)
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_NEXT: ${{ secrets.RELEASE_SIGNING_KEY_NEXT }}
+          TAG: ${{ needs.find.outputs.tag }}
+        run: bash tools/ci/sign_release.sh "$TAG" dist/horizon-launcher-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature
+          path: dist/SHA256SUMS*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  check:
+    # The notes, and everything checked once more as it will be published. Its token only reads.
+    needs: [find, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.find.outputs.tag }}
+          HEAD: ${{ needs.find.outputs.head }}
+        run: |
+          python3 tools/release_train.py notes --kind windows-launcher --tag "$TAG" --head "$HEAD" --out notes > /dev/null
+          { echo "## $(cat notes/title.txt)"; echo; cat notes/body.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: '{horizon-launcher-*,signature}'
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signed
+          path: signed
+      - name: Each file is the one SignPath signed, byte for byte
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            [[ "$arch" == x64 || -f "signed/$arch/horizon-launcher.exe" ]] || continue
+            suffix=; [[ "$arch" == x64 ]] || suffix=-arm64
+            unzip -p "dist/horizon-launcher-windows-$arch.zip" horizon-launcher.exe | cmp - "signed/$arch/horizon-launcher.exe"
+            cmp "dist/horizon-launcher-setup$suffix.exe" "signed/$arch/horizon-launcher.exe"
+          done
+      - name: The signature, checked as launchers check it
+        env:
+          TAG: ${{ needs.find.outputs.tag }}
+        run: cargo run --locked --quiet -p horizon-release-sign -- verify --repository "$GITHUB_REPOSITORY" --tag "$TAG" --publishing dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher-release-notes
+          path: notes/
+          overwrite: true
+          retention-days: 3
+
+  publish:
+    # The one job here that writes a release. It runs no code from the repository, only gh with the files checked above.
+    needs: [find, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: '{horizon-launcher-*,signature}'
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: launcher-release-notes
+          path: notes
+      # Never marked latest, as in launcher.yml. gh publishes the release only after every file is uploaded.
+      - name: Publish ${{ needs.find.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.find.outputs.tag }}
+          REF: ${{ needs.find.outputs.ref }}
+        run: |
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" == "$REF" ]]
+          gh release create "$TAG" --verify-tag --title "$(cat notes/title.txt)" \
+            --notes-file notes/body.md --latest=false dist/horizon-launcher-* dist/SHA256SUMS dist/SHA256SUMS.sig

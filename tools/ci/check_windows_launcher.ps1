@@ -1,7 +1,7 @@
 <#
 Checks a Windows launcher before and after SignPath signs it (.github/workflows/windows-signing.yml): its version
 resource is what SignPath's artifact configuration asks for, and it starts as this version. With -Signer, also that
-its Authenticode signature is valid and from a certificate with that subject. -TestThumbprint names the self-signed
+its Authenticode signature is valid and from a certificate with that subject (* for any part). -TestThumbprint names the self-signed
 test certificate, which Windows doesn't trust: this computer then trusts it from here on, so only for a runner that is
 thrown away.
 #>
@@ -31,7 +31,9 @@ if ($Signer) {
     $certificate = (Get-AuthenticodeSignature $Exe).SignerCertificate
     if (-not $certificate) { throw 'not signed' }
     Write-Host "signed by $($certificate.Subject), $($certificate.Thumbprint), until $($certificate.NotAfter)"
-    Assert-Equal 'signer' $certificate.Subject $Signer
+    if ($certificate.Subject -cnotlike [Management.Automation.WildcardPattern]::Escape($Signer).Replace('`*', '*')) {
+        throw "signer: expected '$Signer'"
+    }
     if ($TestThumbprint) {
         Assert-Equal 'thumbprint' $certificate.Thumbprint $TestThumbprint
         $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')

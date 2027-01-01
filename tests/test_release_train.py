@@ -587,6 +587,37 @@ class ReleaseTrainTests(unittest.TestCase):
         self.assertEqual(train.summary([], [pr(n, f"Change number {n} with a fairly long title") for n in range(4)]),
                          "Change number 3 with a fairly long title and 3 more fixes")
 
+    def test_each_platform_is_released_from_its_own_last_release(self):
+        def release(patch, *names):
+            return {"tag_name": f"launcher@0.2.{patch}", "assets": [{"name": name} for name in names]}
+
+        linux, windows = train.LINUX_ASSET, train.WINDOWS_ASSET
+        both, linux_only, windows_only = release(7, linux, windows), release(8, linux), release(9, windows)
+        for releases, launcher, for_windows in (
+                ([both], 7, 7), ([both, linux_only], 8, 7), ([both, linux_only, windows_only], 8, 9),
+                # Windows was numbered before a Linux release and came out after it.
+                ([both, release(8, windows), release(9, linux)], 9, 8),
+                # The next release of every platform again, with the variable off.
+                ([both, linux_only, windows_only, release(10, linux, windows)], 10, 10)):
+            self.assertEqual(train.last_release(releases, "launcher")["tag_name"], f"launcher@0.2.{launcher}")
+            self.assertEqual(train.last_release(releases, "windows-launcher")["tag_name"], f"launcher@0.2.{for_windows}")
+
+    def test_windows_releases_wait_for_a_change_and_not_for_a_batch(self):
+        change = {"number": 1, "title": "x", "labels": [], "paths": ["launcher/src/main.rs"]}
+        skipped = {**change, "labels": ["skip-release"]}
+        self.assertTrue(train.windows_decision([change])[0])
+        self.assertFalse(train.windows_decision([skipped])[0])
+        self.assertFalse(train.windows_decision([])[0])
+        self.assertFalse(train.windows_decision([change], paused=True)[0])
+        self.assertTrue(train.windows_decision([], paused=True, force=True)[0])
+
+    def test_split_launcher_notes_say_which_platforms_they_are_for(self):
+        title, body = train.notes("windows-launcher", "launcher@0.2.9", [], [])
+        self.assertEqual(title, "Horizon launcher 0.2.9 for Windows")
+        self.assertIn("For Windows", body)
+        self.assertIn("For Linux and macOS", train.notes("launcher", "launcher@0.2.8", [], [], without_windows=True)[1])
+        self.assertNotIn("For Linux and macOS", train.notes("launcher", "launcher@0.2.8", [], [])[1])
+
     def test_launcher_notes(self):
         title, body = train.notes("launcher", "launcher-v0.2.0", [pr(3, "Launcher: say the self-update succeeded")], [])
         self.assertEqual(title, "Horizon launcher 0.2.0")
