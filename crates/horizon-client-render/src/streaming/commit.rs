@@ -594,7 +594,13 @@ impl Streaming {
                 .map(|(x, z)| self.stored(x, z))
                 .collect()
         });
+        // None after `abort_generation`: no worker would run it, and its proto chunks
+        // would miss the save.
         if self.decorates
+            && !self
+                .shared
+                .aborted
+                .load(std::sync::atomic::Ordering::Relaxed)
             && self.decorating < workers * 2 * scale
             && !self.protos.is_empty()
             && (needed.is_some() || self.decoration_order.settled(&self.alias))

@@ -397,18 +397,22 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         self.shared.queue.lock().unwrap().pending.len()
     }
     fn run(&self, worker: usize) -> bool {
-        let Some((job, cancelled)) = self.shared.queue.lock().unwrap().pop() else {
-            return false;
+        // `aborted` is read under the queue's lock, so a job taken before
+        // `abort_generation` is run: the save waits for it.
+        let (job, cancelled, aborted) = {
+            let mut queue = self.shared.queue.lock().unwrap();
+            let Some((job, cancelled)) = queue.pop() else {
+                return false;
+            };
+            let aborted = self
+                .shared
+                .aborted
+                .load(std::sync::atomic::Ordering::Relaxed);
+            (job, cancelled, aborted)
         };
         // A cancelled job spends no mesh worker time. Return to the pool so
         // the next job is ranked against every other source as usual.
-        if cancelled
-            || (self
-                .shared
-                .aborted
-                .load(std::sync::atomic::Ordering::Relaxed)
-                && !matches!(job.job, Job::Save(..)))
-        {
+        if cancelled || (aborted && !matches!(job.job, Job::Save(..))) {
             return true;
         }
         let started = (job_stats::enabled() || matches!(job.job, Job::Mesh(..))).then(|| {

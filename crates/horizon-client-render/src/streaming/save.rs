@@ -15,23 +15,43 @@ impl Streaming {
         let _ = self.shared.emergency.set(stop);
     }
     /// Abort unvisited background chunk generation, decoration, and meshing on world exit.
+    /// A queued decoration's proto chunks come back as they are; `decorating` keeps counting
+    /// those a worker has started, whose results a save still takes (`save_waits`).
     pub fn abort_generation(&mut self) {
-        self.shared
-            .aborted
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            let saves: Vec<_> = std::mem::take(&mut queue.pending)
-                .into_vec()
-                .into_iter()
-                .filter(|item| matches!(item.job, Job::Save(..)))
-                .collect();
+        let mut dropped = Vec::new();
+        {
+            let mut queue = (self.shared.queue.lock()).unwrap_or_else(|e| e.into_inner());
+            // Under the lock: a job a worker took before this is run (`Jobs::run`).
+            self.shared
+                .aborted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut saves = Vec::new();
+            for item in std::mem::take(&mut queue.pending) {
+                if matches!(item.job, Job::Save(..)) {
+                    saves.push(item);
+                } else {
+                    dropped.push(item.job);
+                }
+            }
             queue.pending = BinaryHeap::from(saves);
             queue.cancelled_meshes.clear();
+        }
+        for job in dropped {
+            let Job::Decorate(x, z, region, finals) = job else {
+                continue;
+            };
+            self.decorating -= 1;
+            for (i, proto) in (*region).into_iter().enumerate() {
+                // A final chunk's slot holds no proto chunk.
+                if finals.iter().all(|(f, _)| *f != i) {
+                    let key = self.stored(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1);
+                    self.protos.insert(key, Some(proto));
+                }
+            }
         }
         self.generating.clear();
         self.failed.clear();
         self.generation_scan.invalidate();
-        self.decorating = 0;
         self.decorating_finals.clear();
         self.finishing.clear();
         self.decorated_scan.dirty = true;
@@ -48,6 +68,7 @@ impl Streaming {
     /// not wait for one either. Saves in flight are still waited for.
     pub fn abandon_generation(&mut self) {
         self.abort_generation();
+        self.decorating = 0;
         self.jobs.leave_running();
     }
     /// `abort_generation` for a crash stop: a worker that panicked cannot
@@ -118,9 +139,6 @@ impl Streaming {
         }
     }
 
-    /// Whether a save has to wait for more: the jobs out, unless a crash stop
-    /// gave up on them, and the decoration, finishing and light-view work in
-    /// flight, unless generation was aborted at all.
     /// Whether a crash stop (a dead worker, or the panic hook's emergency
     /// signal) gave up on the work still out.
     pub(super) fn crash_stopping(&self) -> bool {
@@ -133,6 +151,9 @@ impl Streaming {
                 .is_some_and(|e| e.load(Ordering::Relaxed))
     }
 
+    /// Whether a save has to wait for more: the jobs out and the decorations in flight,
+    /// unless a crash stop gave up on them, and the finishing and light-view work, unless
+    /// generation was aborted at all.
     pub(super) fn save_waits(&self) -> bool {
         use std::sync::atomic::Ordering;
         let aborted = self.shared.aborted.load(Ordering::Relaxed);
@@ -143,9 +164,9 @@ impl Streaming {
             .get()
             .is_some_and(|e| e.load(Ordering::Relaxed));
         (!crashed && !emergency && self.saving > 0)
-            || (!aborted
-                && !emergency
-                && (self.decorating > 0 || !self.finishing.is_empty() || !self.viewing.is_empty()))
+            // A worker that panicked never sends its result, and the process waits for this save.
+            || (self.decorating > 0 && !self.crash_stopping() && !crate::crash::worker_crashed())
+            || (!aborted && !emergency && (!self.finishing.is_empty() || !self.viewing.is_empty()))
     }
 
     /// The lit columns whose light is behind their blocks: a relight of theirs is queued or

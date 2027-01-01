@@ -964,3 +964,131 @@ fn decorated_mark_of_a_column_that_left_the_world_is_dropped_on_the_next_update(
     let _ = streaming.update(&mut world);
     assert!(!streaming.decorated.contains(&(40, 40)));
 }
+
+/// A world can close with one decoration's result not taken yet, another running and a third
+/// queued, and what earlier ones wrote sits in the proto chunks those hold. The save takes the
+/// results of the two that started, and the third's proto chunks as they are. A crash stop and an
+/// abandoned load wait for nothing.
+#[test]
+fn a_save_after_abort_has_the_proto_chunks_decorations_held() {
+    type Writes = ((i32, i32), Vec<(i32, i32)>);
+    struct Decorating {
+        entered: Arc<(Mutex<bool>, Condvar)>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+    impl ChunkGenerator for Decorating {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+            Box::new(((x, z), Vec::<(i32, i32)>::new()))
+        }
+        fn decorate(&self, _: &mut (), region: &mut [Proto; 9]) {
+            let at = region[4].downcast_ref::<Writes>().unwrap().0;
+            if at == (2, 0) {
+                block_column_job(&self.entered, &self.release);
+            }
+            for proto in region {
+                proto.downcast_mut::<Writes>().unwrap().1.push(at);
+            }
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            unreachable!()
+        }
+    }
+    /// A decoration of `centre` on its way, as `update` sends one out. `earlier` wrote into its
+    /// western column.
+    fn send_out(streaming: &mut Streaming, centre: (i32, i32), earlier: (i32, i32)) {
+        let region: [Proto; 9] = std::array::from_fn(|i| {
+            let key = (centre.0 + i as i32 % 3 - 1, i as i32 / 3 - 1);
+            let mut writes = Vec::new();
+            if i % 3 == 0 {
+                writes.push(earlier);
+                streaming.written.insert(key);
+            }
+            streaming.protos.insert(key, None);
+            Box::new((key, writes)) as Proto
+        });
+        streaming.decorating += 1;
+        let job = Job::Decorate(centre.0, centre.1, Box::new(region), Vec::new());
+        streaming.submit(Some(centre), 1, job);
+    }
+    horizon_threads::jobs::configure(3);
+    let (_scratch, context) = worker_fixture();
+    for stop in ["close", "crash", "abandon"] {
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let generator = Arc::new(Decorating {
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+        let mut streaming = Streaming::new(generator, context.clone(), 2);
+        let release_guard = ReleaseGuard {
+            release: release.clone(),
+        };
+        let mut world = World::new(BlockStateId(0), 0);
+
+        // One whose result waits to be taken, then one that a worker is still running.
+        send_out(&mut streaming, (8, 0), (6, 0));
+        let started = std::time::Instant::now();
+        while !streaming.shared.done.has_pending() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        send_out(&mut streaming, (2, 0), (0, 0));
+        let (lock, cvar) = &*entered;
+        let (running, _) = cvar
+            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(10), |on| !*on)
+            .unwrap();
+        assert!(*running);
+        drop(running);
+        // No worker takes a decoration from now on: the third stays queued.
+        streaming.shared.aborted.store(true, Ordering::SeqCst);
+        send_out(&mut streaming, (5, 0), (3, 0));
+
+        match stop {
+            "close" => streaming.abort_generation(),
+            "crash" => streaming.abort_generation_for_a_crash(),
+            _ => streaming.abandon_generation(),
+        }
+        // Dropping and closing both abort: a second time must change nothing.
+        streaming.abort_generation();
+        // After a crash or an abandoned load nothing releases the running one.
+        let releasing = (stop == "close").then(|| {
+            let release = release.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                ReleaseGuard { release }.release();
+            })
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let SaveStep::Protos(saved) = streaming.prepare_save(&mut world, true, deadline) else {
+            panic!("no proto chunks to save")
+        };
+        assert!(std::time::Instant::now() < deadline, "{stop}");
+        assert!(!streaming.decorated.contains(&(5, 0)));
+        let Some(releasing) = releasing else {
+            release_guard.release();
+            continue;
+        };
+        releasing.join().unwrap();
+
+        let saved: std::collections::BTreeMap<_, _> = saved
+            .into_iter()
+            .map(|save| (save.pos, save.proto.downcast::<Writes>().unwrap().1))
+            .collect();
+        let mut expected = std::collections::BTreeMap::new();
+        for z in -1..=1 {
+            // The running one and the finished one.
+            expected.insert((1, z), vec![(0, 0), (2, 0)]);
+            expected.extend([((2, z), vec![(2, 0)]), ((3, z), vec![(2, 0)])]);
+            expected.insert((7, z), vec![(6, 0), (8, 0)]);
+            expected.extend([((8, z), vec![(8, 0)]), ((9, z), vec![(8, 0)])]);
+            // The queued one never ran: what was written before it comes back as it was.
+            expected.insert((4, z), vec![(3, 0)]);
+        }
+        assert_eq!(saved, expected);
+        assert!(streaming.decorated.contains(&(2, 0)));
+        assert!(streaming.decorated.contains(&(8, 0)));
+        assert_eq!(streaming.decorating, 0);
+    }
+}
