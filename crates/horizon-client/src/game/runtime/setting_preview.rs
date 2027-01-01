@@ -3,6 +3,8 @@
 //! a picture is taken.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use horizon_client::benchmark_compare::{Compare, Picture};
@@ -41,6 +43,8 @@ struct Shot {
     loads: bool,
     done: Receiver<Result<(), String>>,
     path: PathBuf,
+    /// Gives this capture up, and no other.
+    stop: Arc<AtomicBool>,
 }
 
 impl Preview {
@@ -215,13 +219,15 @@ impl super::Game<'_> {
             .control
             .get_or_insert_with(horizon_client::control::Server::local)
             .sender();
-        let done = benchmark::take_picture(requests, path.clone(), wait);
+        let stop = Arc::<AtomicBool>::default();
+        let done = benchmark::take_picture(requests, path.clone(), wait, stop.clone());
         if let Some(preview) = &mut self.ui.preview {
             preview.shot = Some(Shot {
                 of_player,
                 loads,
                 done,
                 path,
+                stop,
             });
         }
     }
@@ -325,7 +331,15 @@ impl super::Game<'_> {
         let Some(preview) = self.ui.preview.take() else {
             return;
         };
-        benchmark::drop_picture();
+        if let Some(shot) = &preview.shot {
+            shot.stop.store(true, Ordering::Relaxed);
+            // Already armed: take it back, so the next capture finds the slot free.
+            super::pending_screenshot::cancel(
+                &mut self.pending_screenshot,
+                self.renderer.as_mut().map(|r| &mut r.screenshot),
+                &shot.path,
+            );
+        }
         self.ui.hide_gui = preview.hide_gui;
         self.apply_preview_settings(preview.player);
         // An open view keeps its pictures, but has no settings left to step from.

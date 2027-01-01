@@ -134,7 +134,7 @@ fn read_settings(options_path: &Path) -> io::Result<Files> {
 
 /// The player's settings for a worker: as they are, but for what would hide a gain (VSync, a
 /// frame limit, a resolution that moves to hold a frame rate) or pause it.
-fn prepare_worker(dir: &Path, run: &Run, api: Option<&str>) -> io::Result<()> {
+fn prepare_worker(dir: &Path, run: &Run, api: &str) -> io::Result<()> {
     let replace = |text: &str, lines: &[(&str, &str)]| {
         let mut out: String = text
             .lines()
@@ -160,10 +160,11 @@ fn prepare_worker(dir: &Path, run: &Run, api: Option<&str>) -> io::Result<()> {
             ],
         ),
     )?;
-    let mut graphics = vec![("presentMode", "auto"), ("dynamicResolution", "false")];
-    if let Some(api) = api {
-        graphics.push((API_KEY, api));
-    }
+    let graphics = [
+        ("presentMode", "auto"),
+        ("dynamicResolution", "false"),
+        (API_KEY, api),
+    ];
     fs::write(
         dir.join(horizon_client::graphics::FILE),
         replace(&run.files.graphics, &graphics),
@@ -232,7 +233,7 @@ fn wait_for_worker(mut worker: Worker, limit: Duration) -> io::Result<()> {
 }
 
 /// Measures the player's settings on one API, in a game of its own.
-fn measure(run: &Run, world: &world::Cache, api: Option<&str>) -> io::Result<Results> {
+fn measure(run: &Run, world: &world::Cache, api: &str) -> io::Result<Results> {
     let scratch = Scratch::new(&run.dir.join(STATE_DIR))?;
     prepare_worker(&scratch.0, run, api)?;
     world.copy_to(&scratch.0.join("saves").join(WORLD), run.render_distance)?;
@@ -384,7 +385,7 @@ fn test_apis(
     let world = world::Cache::new(&state, &run.identity.game_build);
     let total = (run.other_apis.len() + 1) as f64;
     progress(0.0);
-    let current = measure(run, &world, None)?;
+    let current = measure(run, &world, &run.current_api)?;
     results.suggestions.retain(|s| s.change.key != API_KEY);
     results.apis = vec![ApiRun {
         api: run.current_api.clone(),
@@ -392,7 +393,7 @@ fn test_apis(
     }];
     for (index, api) in run.other_apis.iter().enumerate() {
         progress((index + 1) as f64 / total);
-        let other = measure(run, &world, Some(api));
+        let other = measure(run, &world, api);
         if STOP.load(Ordering::Relaxed) {
             return Err(stopped());
         }
@@ -831,7 +832,7 @@ mod tests {
         };
         // A change made during the run reaches no worker.
         fs::write(game.join("options.txt"), "renderDistance:2\n").unwrap();
-        prepare_worker(&scratch, &run, Some("vulkan")).unwrap();
+        prepare_worker(&scratch, &run, "vulkan").unwrap();
         let options = fs::read_to_string(scratch.join("options.txt")).unwrap();
         assert_eq!(
             options,

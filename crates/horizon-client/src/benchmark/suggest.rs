@@ -2,9 +2,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -286,7 +286,7 @@ fn distant(status: &serde_json::Value) -> Option<([u64; 4], bool)> {
     Some((now, now[0] > 0 && now[1] >= now[0]))
 }
 
-fn wait_preview(control: &Control, wait: Wait) -> Result<(), String> {
+fn wait_preview(control: &Control, wait: Wait, stop: &dyn Fn() -> bool) -> Result<(), String> {
     if wait == Wait::AsShown {
         let status = control.status();
         if idle(&status) && distant(&status).is_none_or(|(_, done)| done) {
@@ -301,7 +301,7 @@ fn wait_preview(control: &Control, wait: Wait) -> Result<(), String> {
     let began = Instant::now();
     let (mut last, mut changed) = (None, Instant::now());
     while began.elapsed() < super::LOAD_LIMIT {
-        if cancelled() {
+        if stop() {
             return Err("stopped".to_owned());
         }
         let status = control.status();
@@ -325,10 +325,12 @@ fn wait_preview(control: &Control, wait: Wait) -> Result<(), String> {
 
 /// The open world as it stands, once what a setting just changed has drawn: the before and
 /// after view's picture.
+/// Setting `stop` gives this capture up, its queued screenshot included.
 pub fn take_picture(
     requests: Sender<Request>,
     path: PathBuf,
     wait: Wait,
+    stop: Arc<AtomicBool>,
 ) -> Receiver<Result<(), String>> {
     CANCEL.store(false, Ordering::Relaxed);
     let (done, received) = mpsc::channel();
@@ -336,20 +338,15 @@ pub fn take_picture(
         .name("horizon-preview".into())
         .spawn(move || {
             let control = Control(requests);
-            let shot = wait_preview(&control, wait).and_then(|()| {
-                control
-                    .call(&format!("screenshot {}", path.display()))
-                    .map(drop)
+            let stopped = || stop.load(Ordering::Relaxed);
+            let shot = wait_preview(&control, wait, &stopped).and_then(|()| {
+                let line = format!("screenshot {}", path.display());
+                control.call_cancellable(&line, stop.clone()).map(drop)
             });
             let _ = done.send(shot);
         })
         .expect("spawn the preview thread");
     received
-}
-
-/// Makes a running [`take_picture`] give up.
-pub fn drop_picture() {
-    CANCEL.store(true, Ordering::Relaxed);
 }
 
 /// Puts the camera where every picture is taken from.
@@ -494,7 +491,7 @@ pub(super) fn measure(
             let shot = format!("{index}.png");
             // Not [`apply`]: the wait is for the redraw, not a fixed time before a flight.
             control.call(&format!("options-set {} {}", change.key, change.value))?;
-            wait_preview(control, Wait::Redraw)?;
+            wait_preview(control, Wait::Redraw, &cancelled)?;
             control.call(&format!("screenshot {}", dir.join(&shot).display()))?;
             control.call(&format!("options-set {} {}", change.key, change.before))?;
             suggestions.push(Suggestion {

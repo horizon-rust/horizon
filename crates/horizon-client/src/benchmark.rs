@@ -7,6 +7,8 @@
 //! The graphics benchmark's scenarios drive their own workload and keep results local.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,8 +23,8 @@ mod sampler;
 mod suggest;
 pub use suggest::{
     Event as InGameEvent, InGame, PLAN_FILE, RESULTS_DIR, RESULTS_FILE,
-    SCENARIO as SUGGEST_SCENARIO, STOPPED_EXIT, Wait, cancel, clear_step, drop_picture,
-    start_in_game, step, take_picture,
+    SCENARIO as SUGGEST_SCENARIO, STOPPED_EXIT, Wait, cancel, clear_step, start_in_game, step,
+    take_picture,
 };
 
 pub const SEED: i64 = 1234;
@@ -202,20 +204,32 @@ struct Control(Sender<Request>);
 
 impl Control {
     fn call(&self, line: &str) -> Result<Value, String> {
-        let response = self.send(line)?;
+        self.call_cancellable(line, Arc::default())
+    }
+
+    /// [`Self::call`], skipped by the game when `cancelled` is set before it gets to it.
+    fn call_cancellable(&self, line: &str, cancelled: Arc<AtomicBool>) -> Result<Value, String> {
+        let response = self.send(line, cancelled)?;
         let text = response
             .recv_timeout(LOAD_LIMIT)
             .map_err(|_| format!("{line}: no reply"))?;
         Self::decode(line, &text)
     }
 
-    fn send(&self, line: &str) -> Result<mpsc::Receiver<String>, String> {
+    fn send(
+        &self,
+        line: &str,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<String>, String> {
         if suggest::cancelled() {
             return Err("stopped".to_owned());
         }
         let (reply, response) = mpsc::channel();
         self.0
-            .send(Request::new(line.to_owned(), reply))
+            .send(Request {
+                cancelled,
+                ..Request::new(line.to_owned(), reply)
+            })
             .map_err(|_| "the game has exited".to_owned())?;
         Ok(response)
     }
