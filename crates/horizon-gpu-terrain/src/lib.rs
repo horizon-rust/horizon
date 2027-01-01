@@ -238,6 +238,19 @@ impl Tiles {
         jobs.insert(key(&job), job.clone());
         job
     }
+    /// Forgets a tile whose chunks are all taken, and notes it as asked for. Unless a newer one of its
+    /// place has replaced it, which chunks may be waiting for.
+    fn done(&self, job: &Arc<Job>) {
+        let mut jobs = lock(&self.jobs);
+        if !(jobs.get(&key(job))).is_some_and(|kept| Arc::ptr_eq(kept, job)) {
+            return;
+        }
+        jobs.remove(&key(job));
+        drop(jobs);
+        if job.size == SIZE {
+            (lock(&self.ahead).asked).insert((job.corner.x, job.corner.z));
+        }
+    }
     /// The oldest tile up to `order` with chunks no one has started to prepare.
     fn unprepared(&self, order: u64) -> Option<Arc<Job>> {
         (lock(&self.jobs).values())
@@ -497,10 +510,7 @@ impl GpuTerrain {
             self.tiles.more.notify_all();
         }
         if untaken == 1 {
-            lock(&self.tiles.jobs).remove(&key(&job));
-            if job.size == SIZE {
-                (lock(&self.tiles.ahead).asked).insert((job.corner.x, job.corner.z));
-            }
+            self.tiles.done(&job);
         }
         let tile = tile.as_ref()?;
         tile.index(pos)?;
@@ -831,6 +841,23 @@ fn tile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last chunk of a tile can be taken after a newer tile has taken its place.
+    #[test]
+    fn a_finished_tile_does_not_take_its_replacement_with_it() {
+        let tiles = Tiles::default();
+        let insert = || tiles.insert(&mut lock(&tiles.jobs), ChunkPos::new(0, 0), SIZE);
+        let old = insert();
+        // As `insert` does with the oldest finished tile when there are too many.
+        lock(&tiles.jobs).remove(&key(&old));
+        let new = insert();
+        tiles.done(&old);
+        assert!(lock(&tiles.jobs).contains_key(&key(&new)));
+        assert!(lock(&tiles.ahead).asked.is_empty());
+        tiles.done(&new);
+        assert!(lock(&tiles.jobs).is_empty());
+        assert!(lock(&tiles.ahead).asked.contains(&(0, 0)));
+    }
 
     #[test]
     fn a_view_asks_for_every_tile_it_sees_nearest_first() {
