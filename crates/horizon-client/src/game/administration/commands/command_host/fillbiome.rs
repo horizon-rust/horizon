@@ -1,16 +1,11 @@
 use crate::game::Game;
 use horizon_client::chunk::Chunk;
 use horizon_client::command::Context;
-use horizon_core::{
-    biome::BiomeZoom, bounding_box::BoundingBox, paletted::Kind, position::BlockPos,
-};
+use horizon_core::{biome::BiomeZoom, bounding_box::BoundingBox, paletted::Kind};
 use horizon_gameplay::commands::{fillbiome::FillbiomeHost, host::R};
 use std::collections::BTreeSet;
 
-/// Resolves the biome at `at` in a legacy quart section using `zoom`, the dimension's inclusive
-/// height range `y_bounds`, and pre-edit loaded chunks. Reads the chosen cell at `q << 2` to match
-/// `execute.rs`, `native_level_refs.rs`, and `world.rs`; falls back to `chunk`'s own quart cell
-/// if the selected chunk is absent.
+/// When a neighbor is unloaded, preserve the original cell in the edited column.
 fn resolve_legacy_biome<'a>(
     zoom: BiomeZoom,
     y_bounds: (i32, i32),
@@ -18,19 +13,8 @@ fn resolve_legacy_biome<'a>(
     get_chunk: impl Fn((i32, i32)) -> Option<&'a Chunk>,
     at: [i32; 3],
 ) -> u16 {
-    let pos = BlockPos::new(at[0], at[1], at[2]);
-    let (min_y, max_y) = y_bounds;
-    if BiomeZoom::stays_in_column(pos)
-        && let Some(biome) = chunk.uniform_zoomed_biome_y(at[1], min_y, max_y)
-    {
-        return biome;
-    }
-    let [qx, qy, qz] = zoom.quart_at_block(pos);
-    let qy = qy.clamp(min_y >> 2, max_y >> 2);
-    let Some(neighbor) = get_chunk((qx >> 2, qz >> 2)) else {
-        return chunk.biome(at[0], at[1], at[2]);
-    };
-    neighbor.zoom_biome(qx << 2, qy << 2, qz << 2)
+    super::super::execute::zoomed_quart_biome(zoom, y_bounds, chunk, get_chunk, at)
+        .unwrap_or_else(|| chunk.biome(at[0], at[1], at[2]))
 }
 
 /// Expands one legacy quart section of `chunk` into per-block resolved biomes against pre-edit
@@ -216,6 +200,7 @@ impl FillbiomeHost for Game<'_> {
 mod tests {
     use super::*;
     use horizon_client::chunk::ColumnLayout;
+    use horizon_core::position::BlockPos;
     use std::collections::HashMap;
 
     fn quart_chunk(cx: i32, cz: i32, biome: u16) -> Chunk {
@@ -284,24 +269,47 @@ mod tests {
         assert_eq!(chunks[&(0, 0)].biome(8, 8, 8), 35);
         assert!(!chunks[&(-1, 0)].block_biomes_at_y(3));
         assert!(!chunks[&(0, 0)].block_biomes_at_y(16));
-        let read = |at: [i32; 3]| {
-            resolve_legacy_biome(
-                zoom,
-                (0, 31),
-                &chunks[&(at[0] >> 4, 0)],
-                |key| chunks.get(&key),
-                at,
-            )
-        };
-        assert_eq!(read([-2, 3, 11]), 5);
-        for x in -16..16 {
-            for y in if x < 0 { 0..32 } else { 16..32 } {
-                for z in 0..16 {
-                    let at = [x, y, z];
-                    assert_eq!(read(at), live_biome(&before, zoom, at), "at {at:?}");
+        let check = |chunks: &HashMap<(i32, i32), Chunk>| {
+            let read = |at: [i32; 3]| {
+                let chunk = &chunks[&(at[0] >> 4, 0)];
+                if chunk.block_biomes_at_y(at[1]) {
+                    return chunk.biome(at[0], at[1], at[2]);
+                }
+                resolve_legacy_biome(zoom, (0, 31), chunk, |key| chunks.get(&key), at)
+            };
+            assert_eq!(read([8, 8, 8]), 35);
+            assert_eq!(read([-2, 3, 11]), 5);
+            assert_eq!(read([2, 16, 2]), 5);
+            for x in -16..16 {
+                for y in if x < 0 { 0..32 } else { 16..32 } {
+                    for z in 0..16 {
+                        let at = [x, y, z];
+                        assert_eq!(read(at), live_biome(&before, zoom, at), "at {at:?}");
+                    }
                 }
             }
+        };
+        check(&chunks);
+
+        // Only the edited column is dirty. The western neighbor stays loaded.
+        let dir = tempfile::tempdir().unwrap();
+        let registry = horizon_world::registry::BlockRegistry::from_facts_json(
+            br#"{"defaults":{"minecraft:air":0},"states":[["minecraft:air",true,false,"air","minecraft:air"]]}"#.as_slice(),
+        ).unwrap();
+        let data = dir.path().join("data/minecraft/worldgen/biome");
+        std::fs::create_dir_all(&data).unwrap();
+        for id in 0..36 {
+            std::fs::write(data.join(format!("biome_{id}.json")), b"{}").unwrap();
         }
+        let resources =
+            horizon_assets::resource_source::ResourceRoot::directory(dir.path().to_owned());
+        let biomes = horizon_client::biome::Biomes::load_for_server(&resources).unwrap();
+        let shape = horizon_client::chunk::LevelShape::new(0, 32, 32, true, false).unwrap();
+        let save = horizon_client::save::SaveDir::new(dir.path().join("world"), shape);
+        let edited = std::sync::Arc::new(chunks.remove(&(0, 0)).unwrap());
+        save.save(&[edited], &registry, &biomes).unwrap();
+        chunks.insert((0, 0), save.load(0, 0, &registry, &biomes).unwrap());
+        check(&chunks);
     }
 
     #[test]

@@ -61,7 +61,7 @@ use horizon_client::{
     Result,
     arrows::EntityHit,
     blocks::Fluid,
-    collisions::SceneCollisions,
+    collisions::{PowderSnowSubject, SceneCollisions},
     crafting::Recipes,
     graphics::EntityCullingMode,
     health::{Attack, HealthEvent, HurtSource, Hurting, Knock},
@@ -266,7 +266,10 @@ impl MobTickFilter<'_> {
 /// moving (`ServerLevel.tickNonPassenger`).
 #[derive(Clone, Copy)]
 pub(in crate::game) enum PickupVehicle {
-    Boat,
+    /// With its `Entity.getBbWidth`, which a mod may have changed.
+    Boat {
+        width: f32,
+    },
     Cart,
 }
 /// Mob-system state owned by the game.
@@ -300,9 +303,10 @@ pub(super) struct Creatures {
     /// Explosion packets from a guest's turn, waiting for it to end
     /// (game/network/lan_particles.rs).
     pub lan_explosions: Vec<super::lan_particles::LanExplosion>,
-    /// The snapshot's buffer between ticks, empty: ~400 bytes a mob, so
-    /// thousands of mobs would allocate and free megabytes every tick.
+    /// Filtered vehicle passes keep their rows for the next one. The main pass
+    /// starts fresh and leaves only the allocation for the next tick.
     seen_buf: Vec<Seen>,
+    vehicle_views: horizon_client::mobs::VehicleViews,
     /// Per-tick scratch retained between creature ticks.
     event_buf: Vec<MobEvent>,
     /// The pre-tick `on_climbable` answers, retained between creature ticks
@@ -449,9 +453,9 @@ impl Game<'_> {
     /// restored, before its first tick adopts the body's archetype
     /// modifiers. A map already there (commands, armor) is kept.
     fn init_sulfur_attribute_maps(&mut self) {
-        for m in &mut self.mobs {
-            if m.species() == horizon_client::mobs::Species::SulfurCube {
-                horizon_client::mobs::armor::ensure_map(m, &self.motion.attributes);
+        for i in 0..self.mobs.len() {
+            if self.mobs[i].species() == horizon_client::mobs::Species::SulfurCube {
+                horizon_client::mobs::armor::ensure_map(&mut self.mobs[i], &self.motion.attributes);
             }
         }
     }
@@ -854,18 +858,110 @@ impl Game<'_> {
         Some(index)
     }
     /// PlayerInteractTrigger for a click that mob `id` took, whatever it did: with the hand's
-    /// stack as it was, empty or not, and the mob as the click left it.
+    /// stack as it was, empty or not, and the mob as the click left it. `handleInteract` still
+    /// holds a mob that a reward function took to another level.
     pub(super) fn mob_took_click(&mut self, id: u32, used: Option<&ItemStack>) {
-        let Some(mob) = self.mobs.iter().find(|m| m.id == id) else {
+        let target = self.clicked_mob_entity(id);
+        self.clicked_mob = None;
+        if let Some(target) = target {
+            self.trigger_taken_click(used, &target);
+        }
+    }
+    /// Mob `id` as the click in progress holds it, also after a reward function took it to another
+    /// level.
+    pub(super) fn clicked_mob_entity(
+        &self,
+        id: u32,
+    ) -> Option<horizon_client::advancements::EntityView> {
+        if let Some((clicked, Some(left))) = &self.clicked_mob
+            && *clicked == id
+        {
+            return Some(self.left_mob_entity(left));
+        }
+        let mob = self.mobs.iter().find(|m| m.id == id)?;
+        Some(if mob.removed {
+            self.removed_mob_entity(mob)
+        } else {
+            self.mob_entity(mob)
+        })
+    }
+    /// The place of mob `id` in the level's list, unless a reward function took it to another level
+    /// during the click: the mob that arrives there, or comes back, is a copy.
+    pub(super) fn clicked_mob_index(&self, id: u32) -> Option<usize> {
+        if matches!(self.clicked_mob, Some((clicked, Some(_))) if clicked == id) {
+            return None;
+        }
+        self.mobs.iter().position(|m| m.id == id)
+    }
+    /// The place of pet `index` in the level's list once the mods let the acting player tame it. None
+    /// if a mod refused, or took the pet to another level.
+    pub(super) fn mods_allow_taming(&mut self, index: usize) -> Option<usize> {
+        let id = self.mobs[index].id;
+        let (tamer, tamer_entity_id) = (self.native_acting_id(), self.own_entity_id());
+        if self.animal_tame_cancelled(index, tamer, tamer_entity_id) {
+            return None;
+        }
+        self.clicked_mob_index(id)
+    }
+    /// `TamableAnimal.tame` by the acting player: `tame_animal` fires before the pet sits down or
+    /// shows hearts, and its reward function may take the pet to another level. `index` is stale then.
+    pub(super) fn tame_pet(&mut self, index: usize) {
+        let owner = self.acting_player_uuid();
+        let m = &mut self.mobs[index];
+        m.extra.tame = true;
+        m.extra.owner = Some(owner);
+        let view = self.mob_entity(&self.mobs[index]);
+        self.trigger_entity("minecraft:tame_animal", "entity", &view);
+    }
+    /// `setOrderedToSit(true)` on the pet `id` of the click in progress.
+    fn sit_clicked_pet(&mut self, id: u32) {
+        if let Some(index) = self.clicked_mob_index(id) {
+            self.mobs[index].extra.sitting = true;
+        } else if let Some((_, Some(left))) = &mut self.clicked_mob {
+            left.sit();
+        }
+    }
+    /// The end of `tryToTame` on pet `id`: entity event 7 or 6
+    /// (`TamableAnimal.spawnTamingParticles`), the save, and the mods.
+    pub(super) fn pet_tried(&mut self, id: u32, tamed: bool) {
+        let Some(index) = self.clicked_mob_index(id) else {
+            if tamed && let Some(pet) = self.clicked_mob_entity(id) {
+                let owner = self.native_acting_id();
+                let kind = crate::game::native_namespaced_id::namespaced(&pet.kind);
+                self.native_entity_tame(id, &kind, Some(owner));
+            }
             return;
         };
-        let target = self.mob_entity(mob);
-        let empty = ItemStack::new("minecraft:air", 0);
-        self.trigger_item_entity(
-            "minecraft:player_interacted_with_entity",
-            used.unwrap_or(&empty),
-            &target,
-        );
+        self.mob_event_particles(id, if tamed { 7 } else { 6 });
+        let at = self.mobs[index].position;
+        self.world
+            .mark_dirty((at.x.floor() as i32 >> 4, at.z.floor() as i32 >> 4));
+        if tamed {
+            self.pet_tamed(index);
+        }
+    }
+    /// The end of `Bucketable.bucketMobPickup`: `bucket` holds the mob and takes the place of the
+    /// empty one in the hand, `filled_bucket` fires, and the mob leaves its lead and the level.
+    pub(super) fn bucket_mob(&mut self, index: usize, bucket: &str) {
+        let id = self.mobs[index].id;
+        let mut filled = ItemStack::new(bucket, 1);
+        filled.extra = Some(std::sync::Arc::new(
+            horizon_client::entity_nbt::bucket_components(&self.mobs[index]),
+        ));
+        if self.filled_result_in(self.held_slot(), filled.clone(), false) {
+            // The trigger reads the stack that `Inventory.add` emptied.
+            filled = ItemStack::new("minecraft:air", 0);
+        }
+        self.trigger_item("minecraft:filled_bucket", &filled);
+        // Leashable.dropLeash, then discard: a reward function may have taken the mob away.
+        self.break_leash(id, true, false);
+        if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) {
+            mob.removed = true;
+        }
+        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+            let species = bucket.trim_end_matches("_bucket");
+            self.native_player_bucket_entity(player, &name, id as i32, species);
+        }
     }
     /// Right click on a mob (Mob.interact / mobInteract), on the mob under the
     /// crosshair or on the one a guest's interact packet named: returns true

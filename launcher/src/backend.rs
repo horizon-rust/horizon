@@ -726,20 +726,66 @@ pub fn compare_launcher_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// How long a refreshed list is used before the bases are asked again.
 const FRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
-/// The signed lists for one operation ([`crate::dist::snapshot`]), refreshed first when the last
-/// refresh is older than [`FRESH`] (`fresh`: always). A refresh that fails keeps the record, so
-/// offline still works; without a record its error is said.
-fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    let due = fresh || {
-        let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
-        last.is_none_or(|t| t.elapsed() >= FRESH)
-    };
-    if !due {
-        return crate::dist::snapshot();
+/// When the bases were last asked for the lists, answered or not, and the one request that runs.
+struct ListAsks {
+    last: Mutex<Option<std::time::Instant>>,
+    running: Mutex<()>,
+}
+
+static LIST_ASKS: ListAsks = ListAsks::new();
+
+impl ListAsks {
+    const fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+            running: Mutex::new(()),
+        }
     }
-    let refreshed = crate::dist::refresh();
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<std::time::Instant>> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `request`, when one is due: none ended since `pressed`, when a person asked, else within
+    /// [`FRESH`]. One that runs already is waited for, and its answer serves whoever waited.
+    fn ask<T>(
+        &self,
+        pressed: Option<std::time::Instant>,
+        request: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let due = || {
+            self.last().is_none_or(|last| match pressed {
+                Some(pressed) => last <= pressed,
+                None => last.elapsed() >= FRESH,
+            })
+        };
+        if !due() {
+            return None;
+        }
+        let _running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if !due() {
+            return None;
+        }
+        let answer = request();
+        *self.last() = Some(std::time::Instant::now());
+        Some(answer)
+    }
+}
+
+/// A person pressed Try again on what reads the lists itself (a build, an update check): that
+/// asks the bases, however recently they were asked.
+pub fn ask_lists_again() {
+    *LIST_ASKS.last() = None;
+}
+
+/// The signed lists for one operation ([`crate::dist::snapshot`]), refreshed first when the last
+/// refresh is older than [`FRESH`] (`fresh`: a person asked, so always; see [`ListAsks::ask`]). A
+/// refresh that fails keeps the record, so offline still works; without a record its error is said.
+fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
+    let pressed = fresh.then(std::time::Instant::now);
+    let Some(refreshed) = LIST_ASKS.ask(pressed, crate::dist::refresh) else {
+        return crate::dist::snapshot();
+    };
     match refreshed {
         // Keep the snapshot that was checked, not a later read of a possibly different record.
         Ok(r) => Ok(r.snapshot),
@@ -999,9 +1045,10 @@ fn list_links(list: &horizon_release_sign::dist::Releases) -> Links {
     Links::parse(&list.links.to_string())
 }
 
-/// A retry on the Versions page also updates the links and minimum launcher version.
+/// A retry on the Versions page asks the bases now, and also updates the links and minimum
+/// launcher version.
 pub fn releases_with_links() -> Result<(Vec<Release>, Links), String> {
-    let snapshot = release_list()?;
+    let snapshot = release_list_with(true)?;
     let list = snapshot.releases()?;
     Ok((game_releases(list), list_links(list)))
 }
@@ -3054,6 +3101,9 @@ pub fn set_prepare_step(step: PrepareStep) {
 /// library and the download from Mojang didn't happen: the window then offers that download.
 static MOJANG_OFFERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(test)]
+static MOJANG_OFFERED_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Whether the last failed preparation offers Download from Mojang ([`MOJANG_OFFERED`]).
 pub fn prepare_offers_mojang() -> bool {
     MOJANG_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
@@ -3070,7 +3120,7 @@ fn preparer(
     from: MinecraftFrom,
     log: &dyn Fn(String),
     stop: &prepare_job::Stop<'_>,
-) -> Result<(Command, PathBuf), String> {
+) -> Result<(Command, PathBuf, Option<Command>), String> {
     set_prepare_step(PrepareStep::Files);
     // Deleted while the window was open: never the folder's OS error from the steps below.
     if !is_installed(tag) && !matches!(stop, prepare_job::Stop::Pending(_)) {
@@ -3079,7 +3129,11 @@ fn preparer(
     MOJANG_OFFERED.store(false, std::sync::atomic::Ordering::Relaxed);
     let version = game_version(tag);
     let dir = version_dir(tag);
-    let reused = prepare::artifacts::reuse_imported(&dir, &|line| log(line.to_string()))?;
+    let reused = prepare::artifacts::reuse_imported_with(
+        &dir,
+        &|line| log(line.to_string()),
+        Some(&|| stop.pause()),
+    )?;
     let chosen = minecraft.to_path_buf();
     // Resolved even when the game files are reused: the assets still come from the install.
     let pins = read_json(&dir.join("research-lock.json"))
@@ -3197,16 +3251,17 @@ fn preparer(
             if !reused {
                 cmd.arg(jar);
             }
-            return Ok((cmd, minecraft));
+            return Ok((cmd, minecraft, None));
         }
-        let mut cmd = Command::new(binary);
+        let (mut cmd, sounds) = external_prepare_commands(
+            &binary,
+            &dir,
+            &minecraft,
+            &pins,
+            (!reused).then_some(jar.as_path()),
+        );
         with_java(&mut cmd, &java_home);
-        cmd.current_dir(&dir).arg("--root").arg(&dir);
-        if !reused {
-            cmd.args(["--prepare", "--server-jar"]).arg(&jar);
-        }
-        cmd.arg("--minecraft-dir").arg(&minecraft);
-        return Ok((cmd, minecraft));
+        return Ok((cmd, minecraft, Some(sounds)));
     }
     let mut cmd = Command::new(python.unwrap());
     with_java(&mut cmd, &java_home);
@@ -3216,7 +3271,44 @@ fn preparer(
         cmd.args(["--prepare", "--server-jar"]).arg(&jar);
     }
     cmd.arg("--minecraft-dir").arg(&minecraft);
-    Ok((cmd, minecraft))
+    Ok((cmd, minecraft, None))
+}
+
+/// Older preparers import the asset folder's version JSON in both commands. Keep
+/// a reused Mojang manifest paired with its libraries. A normalized Prism manifest
+/// isn't a pinned version JSON and those preparers reject it as such (#32453).
+fn external_prepare_commands(
+    binary: &Path,
+    dir: &Path,
+    minecraft: &Path,
+    pins: &sources::Pins,
+    server_jar: Option<&Path>,
+) -> (Command, Command) {
+    let mut prepare = Command::new(binary);
+    let mut sounds = crate::process::command(binary);
+    sounds.arg("sounds");
+    for cmd in [&mut prepare, &mut sounds] {
+        cmd.current_dir(dir)
+            .arg("--root")
+            .arg(dir)
+            .arg("--minecraft-dir")
+            .arg(minecraft);
+    }
+    if let Some(jar) = server_jar {
+        prepare.args(["--prepare", "--server-jar"]).arg(jar);
+    } else if fs::read_to_string(dir.join(PREPARER_CRATE).join("src/main.rs"))
+        .is_ok_and(|source| source.contains("--version-json"))
+    {
+        let path = dir
+            .join(".local/minecraft")
+            .join(&pins.version)
+            .join("manifest.json");
+        if pins.manifest_accepted(&path) {
+            prepare.arg("--version-json").arg(&path);
+            sounds.arg("--version-json").arg(&path);
+        }
+    }
+    (prepare, sounds)
 }
 
 /// Copies the pinned version's sounds from the player's own launcher install into the version's
@@ -3224,15 +3316,16 @@ fn preparer(
 /// install without them is a line in the log, never a failed preparation. The version's own
 /// preparer does it when it is not the launcher's and knows how; versions from before it read
 /// the sounds where the launcher's preparer puts them.
-fn sounds(tag: &str, minecraft: &Path, log: &dyn Fn(String), stop: &prepare_job::Stop<'_>) {
+fn sounds(
+    tag: &str,
+    minecraft: &Path,
+    external: Option<Command>,
+    log: &dyn Fn(String),
+    stop: &prepare_job::Stop<'_>,
+) {
     let dir = version_dir(tag);
-    let own = prepare::sources_sha256(&dir.join(PREPARER_CRATE)).as_deref()
-        == Some(prepare::SOURCES_SHA256);
-    let binary = preparer_binary(&dir).filter(|binary| {
-        if own {
-            return false;
-        }
-        let mut cmd = crate::process::command(binary);
+    let external = external.filter(|sounds| {
+        let mut cmd = crate::process::command(sounds.get_program());
         cmd.arg("--help");
         let mut supported = false;
         let mut check = |stderr: bool, line: String| {
@@ -3245,17 +3338,8 @@ fn sounds(tag: &str, minecraft: &Path, log: &dyn Fn(String), stop: &prepare_job:
     }
     set_prepare_step(PrepareStep::Sounds);
     log("Copying the sounds from your Minecraft install".into());
-    let command = match binary {
-        Some(binary) => {
-            let mut cmd = crate::process::command(binary);
-            cmd.current_dir(&dir)
-                .arg("sounds")
-                .arg("--root")
-                .arg(&dir)
-                .arg("--minecraft-dir")
-                .arg(minecraft);
-            Ok(cmd)
-        }
+    let command = match external {
+        Some(cmd) => Ok(cmd),
         None => prepare_job::linked(&dir, minecraft),
     };
     let result = command.and_then(|cmd| run_sounds(cmd, log, stop));
@@ -5740,7 +5824,9 @@ fn restart_command(
     for_minimum: bool,
 ) -> Command {
     let mut cmd = Command::new(target);
-    crate::update_handoff::handoff_env(&mut cmd, for_minimum).args(args);
+    crate::update_handoff::handoff_env(&mut cmd, for_minimum)
+        .env("HORIZON_LAUNCHER_RESTARTED", "1")
+        .args(args);
     cmd
 }
 
@@ -5795,6 +5881,70 @@ mod java_tests;
 mod tests {
     use super::*;
     use crate::test_lock::poison_lock;
+
+    /// Try again asks the network even right after a failure, automatic checks still wait, and
+    /// presses while a request runs share its answer.
+    #[test]
+    fn try_again_asks_for_the_lists_at_once_and_never_twice_at_a_time() {
+        use std::time::{Duration, Instant};
+        let asks = ListAsks::new();
+        let failed = || Err::<(), _>("No connection");
+        assert!(asks.ask(None, failed).is_some());
+        assert!(asks.ask(None, failed).is_none());
+        assert!(asks.ask(Some(Instant::now()), failed).is_some());
+        assert!(asks.ask(None, failed).is_none());
+
+        let (sent, second) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            let asked = asks.ask(Some(Instant::now()), || {
+                let pressed = Some(Instant::now());
+                for _ in 0..3 {
+                    let (asks, sent) = (&asks, sent.clone());
+                    threads.spawn(move || asks.ask(pressed, || sent.send(())));
+                }
+                second.recv_timeout(Duration::from_millis(100)).is_err()
+            });
+            assert_eq!(asked, Some(true), "a second request ran beside the first");
+        });
+        assert!(second.try_recv().is_err(), "a press asked once more");
+    }
+
+    #[test]
+    fn only_a_reused_mojang_manifest_is_passed_to_both_older_commands() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        let source = dir.join(PREPARER_CRATE).join("src/main.rs");
+        let manifest = dir.join(".local/minecraft/9.9/manifest.json");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        let mojang = br#"{"id":"9.9"}"#;
+        let prism = br#"{"id":"9.9","mainJar":{}}"#;
+        let mut pins = sources::Pins::for_version("9.9", "original");
+        pins.manifests.push(sources::sha1_hex(mojang));
+        for (bytes, import, supports, expected) in [
+            (mojang.as_slice(), false, true, true),
+            (prism.as_slice(), false, true, false),
+            (mojang.as_slice(), true, true, false),
+            (mojang.as_slice(), false, false, false),
+        ] {
+            fs::write(&source, if supports { "--version-json" } else { "" }).unwrap();
+            fs::write(&manifest, bytes).unwrap();
+            let jar = import.then_some(Path::new("server.jar"));
+            let (prepare, sounds) =
+                external_prepare_commands(Path::new("preparer"), dir, dir, &pins, jar);
+            for command in [prepare, sounds] {
+                let mut args = command.get_args();
+                assert_eq!(
+                    args.any(|arg| arg == "--version-json"),
+                    expected,
+                    "{command:?}"
+                );
+                if expected {
+                    assert_eq!(args.next().map(Path::new), Some(manifest.as_path()));
+                }
+            }
+        }
+    }
 
     #[test]
     fn disk_use_does_not_recurse_through_links() {
@@ -11072,6 +11222,9 @@ pub fn {f}("
     /// failed: one sentence naming the library, and the window offers the download again.
     #[test]
     fn incomplete_minecraft_files_name_the_library_and_offer_the_download() {
+        let _guard = MOJANG_OFFERED_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let download = "\n  • Downloading 26.3 from Mojang needs your Microsoft account";
         let chosen = Path::new("chosen");
         let checked = vec![(chosen.to_path_buf(), "no Minecraft 26.3 client jar".into())];

@@ -3,14 +3,37 @@
 //! reporting each result to the `store` callbacks of its source.
 use super::{Arg, Context, Dim, Game, R, Target, data::DataRef, err, wrap_degrees};
 use horizon_client::{
+    chunk::Chunk,
     command::CommandError,
     nbt_path::{NbtPath, PathError},
     text::Text,
 };
-use horizon_core::geometry::trig;
 use horizon_core::nbt::Tag;
+use horizon_core::{biome::BiomeZoom, geometry::trig, position::BlockPos};
 use horizon_world::{heightmap::HeightmapType, worldgen::terrain::TerrainBlockStates};
 use std::cell::OnceCell;
+
+/// Shared by command predicates and fill planning. Clamp the winning cell to the
+/// dimension even when the loaded column has extra sections above or below it.
+pub(super) fn zoomed_quart_biome<'a>(
+    zoom: BiomeZoom,
+    y_bounds: (i32, i32),
+    chunk: &Chunk,
+    get_chunk: impl Fn((i32, i32)) -> Option<&'a Chunk>,
+    at: [i32; 3],
+) -> Option<u16> {
+    let pos = BlockPos::new(at[0], at[1], at[2]);
+    let (min_y, max_y) = y_bounds;
+    if BiomeZoom::stays_in_column(pos)
+        && let Some(biome) = chunk.uniform_zoomed_biome_y(at[1], min_y, max_y)
+    {
+        return Some(biome);
+    }
+    let [qx, qy, qz] = zoom.quart_at_block(pos);
+    let qy = qy.clamp(min_y >> 2, max_y >> 2);
+    let neighbor = get_chunk((qx >> 2, qz >> 2))?;
+    Some(neighbor.zoom_biome(qx << 2, qy << 2, qz << 2))
+}
 
 /// One if/unless step shared by its sources. Resolve the path only after
 /// reading the source data, and never reuse a source's match count.
@@ -129,9 +152,14 @@ pub(in crate::game) struct ExecState {
     pub callback: Option<Option<(bool, i32)>>,
     /// The innermost function frame's `return`.
     pub returned: Option<Option<i32>>,
+    /// The `execute` chains and functions running, each of which holds command sources
+    /// (left_entities.rs).
+    pub source_frames: u32,
     /// Function IDs in execution order, with the active frame last.
     pub functions: Vec<String>,
     pub prepared_function: Option<super::super::functions::PreparedFunctionCall>,
+    /// `/debug function` is tracing (`ExecutionControl.tracer`).
+    pub tracing: bool,
     /// Original input for the active parsed mod command, including any execute prefix.
     pub native_command_input: Option<String>,
     /// The leaf text of the mod command whose `run_mod_command` listeners run
@@ -212,6 +240,9 @@ impl Game<'_> {
         }
     }
     pub(in crate::game) fn target_rotation(&self, t: Target) -> [f32; 2] {
+        if let Some(left) = self.left_entity(t) {
+            return left.rotation;
+        }
         match t {
             Target::Player => [self.yaw, self.pitch],
             Target::Guest(conn) => self
@@ -395,6 +426,9 @@ impl Game<'_> {
         }
     }
     pub(in crate::game) fn target_eye_height(&self, t: Target) -> f64 {
+        if let Some(left) = self.left_entity(t) {
+            return left.eye_height;
+        }
         match t {
             Target::Player => self
                 .player
@@ -638,6 +672,10 @@ impl Game<'_> {
             .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
             .max(1) as u32;
         if self.exec.commands > limit {
+            // `ExecutionContext.runCommandQueue`, once for everything the first command ran.
+            if self.exec.commands - 1 == limit {
+                log::info!("Command execution stopped due to limit (executed {limit} commands)");
+            }
             return Err(err("command.failed", &[]));
         }
         match root.literals.first().map(String::as_str) {
@@ -806,8 +844,14 @@ impl Game<'_> {
     }
 
     /// ExecuteCommand: `ctx` is the context holding the `execute` literal.
-    #[inline(never)]
     pub(in crate::game) fn run_execute(&mut self, ctx: &Context) -> R<i32> {
+        let frame = self.hold_sources();
+        let result = self.run_execute_sources(ctx);
+        self.release_sources(frame);
+        result
+    }
+    #[inline(never)]
+    fn run_execute_sources(&mut self, ctx: &Context) -> R<i32> {
         // BuildContexts: a modifier may not bring the sources to this many.
         let fork_limit =
             self.ui
@@ -1029,6 +1073,11 @@ impl Game<'_> {
             return Err(err("command.unknown.command", &[]));
         };
         let last = command.last_child();
+        // `TraceCustomExecutor.runGuarded` refuses to run as a `return run`;
+        // its error leaves the function frame alone.
+        if last.command == Some("debug") && last.literals.iter().any(|l| l == "function") {
+            return Err(err("commands.debug.function.noReturnRun", &[]));
+        }
         let result = self.run_chain(command, last);
         // The command's own callbacks do not fire; the function frame gets
         // its result instead.
@@ -1242,8 +1291,31 @@ impl Game<'_> {
         let Some(entity) = s.entity else {
             return Vec::new();
         };
-        let found: Vec<Target> = match c.literals.last().map(String::as_str) {
-            Some("owner") => match entity {
+        let Some(relation) = c.literals.last() else {
+            return Vec::new();
+        };
+        let found = match self.left_entity(entity) {
+            Some(left) => left.related(relation),
+            None => self.related(relation, entity),
+        };
+        found
+            .into_iter()
+            // Not Entity.isRemoved: a dead player's body leaves its level.
+            .filter(|t| {
+                self.left_entity(*t).is_none()
+                    && self.target_position(*t).is_some()
+                    && !self.player_body_removed(*t)
+            })
+            .map(|t| Source {
+                entity: Some(t),
+                ..s
+            })
+            .collect()
+    }
+    /// The entities `on <relation>` reaches from `entity`, in the level in place.
+    pub(in crate::game) fn related(&mut self, relation: &str, entity: Target) -> Vec<Target> {
+        match relation {
+            "owner" => match entity {
                 // OwnableEntity.getOwner → EntityReference.getLivingEntity:
                 // a marker or a display with that UUID is not an owner.
                 Target::Mob(id) => self
@@ -1262,7 +1334,7 @@ impl Game<'_> {
             },
             // Leashable.getLeashHolder: the server's resolved holder, not a
             // saved UUID that is still waiting for tickLeash to restore it.
-            Some("leasher") => {
+            "leasher" => {
                 let leash =
                     match entity {
                         Target::Mob(id) => self.mobs.iter().find(|m| m.id == id).and_then(|m| {
@@ -1291,7 +1363,7 @@ impl Game<'_> {
             }
             // TraceableEntity.getOwner: who shot a projectile, who threw an
             // item, who summoned a vex, who lit a TNT.
-            Some("origin") => match entity {
+            "origin" => match entity {
                 Target::Projectile(id) => self
                     .creatures
                     .projectiles
@@ -1357,8 +1429,8 @@ impl Game<'_> {
                     .collect(),
                 _ => Vec::new(),
             },
-            Some("vehicle") => self.passenger_vehicle_target(entity).into_iter().collect(),
-            Some("passengers") => {
+            "vehicle" => self.passenger_vehicle_target(entity).into_iter().collect(),
+            "passengers" => {
                 let mut passengers = self.player_passengers(entity);
                 if let Some(id) = super::super::native_entities::target_id(entity) {
                     passengers.extend(
@@ -1369,14 +1441,14 @@ impl Game<'_> {
                 }
                 passengers
             }
-            Some("controller") => match entity {
+            "controller" => match entity {
                 Target::Mob(id) if self.mobs.iter().any(|m| m.id == id && m.rider.is_some()) => {
                     vec![Target::Player]
                 }
                 _ => Vec::new(),
             },
-            Some("target") | Some("attacker") => {
-                let attacker = c.literals.last().is_some_and(|l| l == "attacker");
+            "target" | "attacker" => {
+                let attacker = relation == "attacker";
                 match entity {
                     Target::Mob(id) => self
                         .mobs
@@ -1430,16 +1502,7 @@ impl Game<'_> {
                 }
             }
             _ => Vec::new(),
-        };
-        found
-            .into_iter()
-            // Not Entity.isRemoved: a dead player's body leaves its level.
-            .filter(|t| self.target_position(*t).is_some() && !self.player_body_removed(*t))
-            .map(|t| Source {
-                entity: Some(t),
-                ..s
-            })
-            .collect()
+        }
     }
     /// `TraceableEntity.getOwner` for the entities that keep their owner as a
     /// UUID (`EntityReference`), looked up now: an owner who left is nobody.
@@ -1864,23 +1927,18 @@ impl Game<'_> {
     /// around the block. None where the needed chunk isn't loaded.
     pub(in crate::game) fn zoomed_biome_id(&self, p: [i32; 3]) -> Option<u16> {
         let [x, y, z] = p;
+        let bounds = (self.world.shape.min_y, self.world.shape.max_y() - 1);
         let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
+        let y = y.clamp(bounds.0, bounds.1);
         if chunk.block_biomes_at_y(y) {
             return Some(chunk.biome(x, y, z));
         }
-        let at = horizon_core::position::BlockPos::new(x, y, z);
-        if horizon_core::biome::BiomeZoom::stays_in_column(at) {
-            let max_y = chunk.min_y() + chunk.sections.len() as i32 * 16 - 1;
-            if let Some(biome) = chunk.uniform_zoomed_biome_y(y, chunk.min_y(), max_y) {
-                return Some(biome);
-            }
-        }
-        let [qx, qy, qz] = self.streaming.biome_zoom.quart_at_block(at).map(|q| q << 2);
-        Some(
-            self.world
-                .chunks
-                .get(&(qx >> 4, qz >> 4))?
-                .zoom_biome(qx, qy, qz),
+        zoomed_quart_biome(
+            self.streaming.biome_zoom,
+            bounds,
+            chunk,
+            |key| self.world.chunks.get(&key).map(std::sync::Arc::as_ref),
+            p,
         )
     }
     /// The biome name at a block position, as `LevelReader.getBiome` zooms it.
