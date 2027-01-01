@@ -11,6 +11,15 @@ const MAX_BATCHED_CHUNK_WRITES: usize = 4096;
 const MAX_QUEUED_CHUNK_WRITES: usize = MAX_ASYNC_CHUNK_WRITES * 4;
 
 impl SaveDir {
+    /// Chunk writes that may be active before a save waits.
+    pub(super) fn most_chunk_writes(&self) -> usize {
+        if self.batching.as_ref().is_some_and(|b| b.is_on()) {
+            MAX_BATCHED_CHUNK_WRITES
+        } else {
+            MAX_ASYNC_CHUNK_WRITES
+        }
+    }
+
     pub(super) fn encoding_for_save_later(
         &self,
         chunks: &[Arc<Chunk>],
@@ -18,12 +27,7 @@ impl SaveDir {
         biomes: &Arc<Biomes>,
     ) -> Result<Arc<Encoding>> {
         biomes.ensure_saveable()?;
-        let batched = self.batching.as_ref().is_some_and(|b| b.is_on());
-        let most = if batched {
-            MAX_BATCHED_CHUNK_WRITES
-        } else {
-            MAX_ASYNC_CHUNK_WRITES
-        };
+        let most = self.most_chunk_writes();
         if !chunks.is_empty() && self.active_chunk_writes() >= most {
             self.wait_for_chunk_writes_below(most, most.max(MAX_QUEUED_CHUNK_WRITES))?;
         }

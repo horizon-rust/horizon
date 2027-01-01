@@ -41,12 +41,16 @@ struct Deflate {
     jobs: mpsc::SyncSender<Job>,
     ready: Arc<AtomicBool>,
     spare: Spare,
+    /// Each batch on its way holds one more.
+    batches: Arc<()>,
 }
 
 /// A batch on its way to the deflater. The writer waits for `out`, so dropping the job settles it.
 struct Job {
     raws: Vec<(u64, Vec<u8>)>,
     out: Deflated,
+    /// Of [`Deflate::batches`]; none for a job that only asks for the deflater.
+    counted: Option<Arc<()>>,
 }
 
 impl Job {
@@ -54,6 +58,7 @@ impl Job {
         Self {
             raws: Vec::new(),
             out: Default::default(),
+            counted: None,
         }
     }
 }
@@ -133,11 +138,16 @@ pub(super) struct Batching {
 }
 
 impl Batching {
-    /// Whether saves go in batches, or some may still be on their way in one.
+    /// Whether saves go in batches, or some are still on their way in one. The switch alone is not
+    /// enough: without a deflater, or with a codec it does not make, the CPU saves them.
     pub(super) fn is_on(&self) -> bool {
-        let deflate = self.deflate.get().and_then(Option::as_ref);
-        self.wanted.load(Ordering::Acquire)
-            || deflate.is_some_and(|d| d.ready.load(Ordering::Acquire))
+        let Some(deflate) = self.deflate.get().and_then(Option::as_ref) else {
+            return false;
+        };
+        Arc::strong_count(&deflate.batches) > 1
+            || self.wanted.load(Ordering::Acquire)
+                && deflate.ready.load(Ordering::Acquire)
+                && Compression::selected() == Compression::Zlib
     }
 
     fn thread(&self) -> Option<&Deflate> {
@@ -152,7 +162,12 @@ impl Batching {
                     .name("horizon-save-deflate".into())
                     .spawn(move || deflate(&open, take, &is_ready, &buffers))
                     .ok()?;
-                Some(Deflate { jobs, ready, spare })
+                Some(Deflate {
+                    jobs,
+                    ready,
+                    spare,
+                    batches: Default::default(),
+                })
             })
             .as_ref()
     }
@@ -183,7 +198,13 @@ impl Batching {
             on |= self.wanted.load(Ordering::Acquire);
             let deflate = (on && batchable(&first)).then(|| self.thread()).flatten();
             let ready = deflate.is_some_and(|d| d.ready.load(Ordering::Acquire));
-            let Some(Deflate { jobs, ready, spare }) = deflate.filter(|_| ready) else {
+            let Some(Deflate {
+                jobs,
+                ready,
+                spare,
+                batches: counter,
+            }) = deflate.filter(|_| ready)
+            else {
                 // Ask for the deflater; the CPU saves until it is there.
                 if let Some(deflate) = deflate {
                     let _ = deflate.jobs.try_send(Job::new());
@@ -218,7 +239,11 @@ impl Batching {
             let batches: Vec<_> = records
                 .chunks(self.batch)
                 .filter(|batch| batch.len() >= FEWEST)
-                .map(|batch| (Job::new(), batch))
+                .map(|batch| {
+                    let mut job = Job::new();
+                    job.counted = Some(counter.clone());
+                    (job, batch)
+                })
                 .collect();
             let slots: Vec<Deflated> = batches.iter().map(|(job, _)| job.out.clone()).collect();
             let mut gone = false;
@@ -338,12 +363,12 @@ fn make(
         verdict.tell(&mut **deflater);
         let inputs: Vec<&[u8]> = job.raws.iter().map(|(_, raw)| &raw[..]).collect();
         let streams = deflater.deflate(&inputs);
-        // A batch with nothing made may only hold records too long for the deflater, which stays open.
-        if deflater.closed() && streams.iter().all(Option::is_none) {
-            log::warn!("Horizon: chunks are compressed on the CPU: the deflater returned none");
+        if to.send(Made { job, streams }).is_err() {
             return;
         }
-        if to.send(Made { job, streams }).is_err() {
+        // What it made is still checked. Making nothing does not stop it: the records may all be too long.
+        if deflater.closed() {
+            log::warn!("Horizon: chunks are compressed on the CPU: the deflater stopped");
             return;
         }
     }
@@ -579,5 +604,129 @@ mod tests {
         let before = made.load(Ordering::Acquire);
         write(&mut save, 16);
         assert_eq!(made.load(Ordering::Acquire), before + 16);
+    }
+
+    /// Forty small chunks, waited for unless `wait` is false.
+    fn save_forty(save: &mut SaveDir, wait: bool) {
+        let records = (0..40).map(|x| {
+            let root = NamedTag {
+                name: Default::default(),
+                tag: Tag::compound([("x", Tag::Int(x))]),
+            };
+            ((x, 0), Some(root))
+        });
+        save.write_records("region", records.collect(), false)
+            .unwrap();
+        if wait {
+            save.flush().unwrap();
+        }
+    }
+
+    /// Saves until `done`, for what the deflate and check threads do in their own time.
+    fn save_until(save: &mut SaveDir, done: impl Fn(&SaveDir) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(save) {
+            assert!(Instant::now() < deadline);
+            save_forty(save, true);
+        }
+    }
+
+    #[test]
+    fn a_deflater_that_cannot_open_leaves_the_usual_write_limit() {
+        let _codec = super::super::compression_pool::holding_selected_codec();
+        let dir = tempfile::tempdir().unwrap();
+        let mut save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+        let opens = Arc::new(AtomicUsize::new(0));
+        let counted = opens.clone();
+        save.deflate_in_batches(16, move || {
+            counted.fetch_add(1, Ordering::Release);
+            Err("no GPU".into())
+        });
+        save.batch_switch().unwrap().set(true);
+        assert_eq!(save.most_chunk_writes(), 512);
+        save_until(&mut save, |_| opens.load(Ordering::Acquire) > 0);
+        assert_eq!(save.most_chunk_writes(), 512);
+    }
+
+    #[test]
+    fn only_a_zlib_save_raises_the_write_limit() {
+        let _codec = super::super::compression_pool::SELECTED_CODEC
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let mut save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+        let batches = Arc::new(AtomicUsize::new(0));
+        let counted = batches.clone();
+        save.deflate_in_batches(16, move || Ok(Box::new(Half(counted.clone()))));
+        save.batch_switch().unwrap().set(true);
+        assert!(Compression::configure("lz4"));
+        save_forty(&mut save, true);
+        let other = save.most_chunk_writes();
+        assert!(Compression::configure("deflate"));
+        save_until(&mut save, |_| batches.load(Ordering::Acquire) > 0);
+        let zlib = save.most_chunk_writes();
+        // Changed while the deflater is open.
+        assert!(Compression::configure("lz4"));
+        save_until(&mut save, |save| save.most_chunk_writes() == 512);
+        assert!(Compression::configure("deflate"));
+        assert_eq!((other, zlib), (512, 4096));
+    }
+
+    /// Held up by the test in the middle of a batch, and closed if it says so.
+    struct Held {
+        gate: Arc<Mutex<bool>>,
+        entered: Arc<AtomicUsize>,
+        closed: bool,
+    }
+
+    impl BatchDeflater for Held {
+        fn deflate(&mut self, streams: &[&[u8]]) -> Vec<Option<Vec<u8>>> {
+            self.entered.fetch_add(1, Ordering::Release);
+            self.closed = *self.gate.lock().unwrap();
+            (streams.iter())
+                .map(|raw| Some(Compression::Zlib.encode(raw).unwrap()))
+                .collect()
+        }
+        fn closed(&self) -> bool {
+            self.closed
+        }
+    }
+
+    #[test]
+    fn a_batch_on_its_way_keeps_the_write_limit_until_it_is_done() {
+        let _codec = super::super::compression_pool::holding_selected_codec();
+        for close in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+            let (gate, entered) = (Arc::new(Mutex::new(false)), Arc::new(AtomicUsize::new(0)));
+            let (held, count) = (gate.clone(), entered.clone());
+            save.deflate_in_batches(64, move || {
+                Ok(Box::new(Held {
+                    gate: held.clone(),
+                    entered: count.clone(),
+                    closed: false,
+                }))
+            });
+            let switch = save.batch_switch().unwrap();
+            switch.set(true);
+            save_until(&mut save, |_| entered.load(Ordering::Acquire) > 0);
+            let mut closes = gate.lock().unwrap();
+            *closes = close;
+            let before = entered.load(Ordering::Acquire);
+            save_forty(&mut save, false);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while entered.load(Ordering::Acquire) == before {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            if !close {
+                switch.set(false);
+            }
+            assert_eq!(save.most_chunk_writes(), 4096, "{close}");
+            drop(closes);
+            save.flush().unwrap();
+            // Closed midway, it stays off with the switch still on.
+            save_until(&mut save, |save| save.most_chunk_writes() == 512);
+        }
     }
 }
