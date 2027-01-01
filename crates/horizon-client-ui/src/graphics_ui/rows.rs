@@ -399,7 +399,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::GpuChunkLoading,
                             Saves,
-                            "Makes new terrain and its light on the GPU. From the next world load.",
+                            "Experimental. Makes new terrain and its light on the GPU. From the next world load.",
                         ),
                         h(
                             H::LodDiskCache,

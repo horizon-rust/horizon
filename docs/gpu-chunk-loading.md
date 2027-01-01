@@ -1,6 +1,6 @@
 # Chunk loading on the GPU
 
-**GPU Chunk Loading** (Performance, "Chunk loading"; `gpuChunkLoading` in `horizon-graphics.txt`; off by default)
+**GPU Chunk Loading (Experimental)** (Performance, "Chunk loading"; `gpuChunkLoading` in `horizon-graphics.txt`; off by default)
 makes new terrain and lights new columns in compute shaders. The results
 are the CPU's: every block, biome, heightmap and light level. It applies from the next world load.
 
