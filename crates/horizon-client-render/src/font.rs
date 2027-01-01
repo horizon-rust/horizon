@@ -1152,21 +1152,23 @@ fn load_true_type(source: &ResourceSource, p: &serde_json::Value) -> Option<True
         hinted_advances,
     })
 }
-/// The table's length from an SFNT table directory, if present.
-fn sfnt_table_len(data: &[u8], tag: &[u8; 4]) -> Option<u32> {
+/// The `fpgm` and `prep` lengths from a valid SFNT directory; missing tables are zero.
+fn sfnt_table_lengths(data: &[u8]) -> Option<(u32, u32)> {
     if data.len() < 12 || !(data.starts_with(&[0, 1, 0, 0]) || data.starts_with(b"true")) {
         return None;
     }
     let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    let (mut fpgm, mut prep) = (0, 0);
     for i in 0..count {
         let record = data.get(12 + i * 16..12 + (i + 1) * 16)?;
-        if &record[..4] == tag {
-            return Some(u32::from_be_bytes([
-                record[12], record[13], record[14], record[15],
-            ]));
+        let len = u32::from_be_bytes([record[12], record[13], record[14], record[15]]);
+        if &record[..4] == b"fpgm" {
+            fpgm = len;
+        } else if &record[..4] == b"prep" {
+            prep = len;
         }
     }
-    None
+    Some((fpgm, prep))
 }
 
 /// The flags Vanilla's TrueTypeGlyphProvider uses to load a glyph for layout:
@@ -1175,10 +1177,11 @@ fn sfnt_table_len(data: &[u8], tag: &[u8; 4]) -> Option<u32> {
 /// `prep` table of at most 7 bytes; bundled FreeType 2.13 only does so when
 /// the font has no bytecode at all, so select its auto-hinter explicitly.
 fn true_type_load_flags(data: &[u8]) -> LoadFlag {
-    // FT_LOAD_BITMAP_METRICS_ONLY = 1 << 22 (freetype-rs 0.39 has no flag for it).
+    // FT_LOAD_BITMAP_METRICS_ONLY = 1 << 22 (freetype-rs 0.37.0 has no flag for it).
     let mut flags = LoadFlag::NO_BITMAP | LoadFlag::from_bits_retain(1 << 22);
-    let fpgm = sfnt_table_len(data, b"fpgm").unwrap_or(0);
-    let prep = sfnt_table_len(data, b"prep").unwrap_or(0);
+    let Some((fpgm, prep)) = sfnt_table_lengths(data) else {
+        return flags;
+    };
     if fpgm == 0 && prep <= 7 {
         flags |= LoadFlag::FORCE_AUTOHINT;
     }

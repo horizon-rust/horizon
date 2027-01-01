@@ -519,6 +519,18 @@ fn true_type_glyphs_are_rasterized_at_the_provider_size() {
     assert!(texels.iter().any(|t| t[0] == 255));
 }
 
+#[test]
+fn invalid_sfnt_directories_do_not_force_auto_hint() {
+    let no_tables = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert!(true_type_load_flags(&no_tables).contains(LoadFlag::FORCE_AUTOHINT));
+
+    let collection = b"ttcf\0\0\0\0\0\0\0\0";
+    assert!(!true_type_load_flags(collection).contains(LoadFlag::FORCE_AUTOHINT));
+
+    let truncated = [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    assert!(!true_type_load_flags(&truncated).contains(LoadFlag::FORCE_AUTOHINT));
+}
+
 fn bricolage_true_type_fixture(name: &str) -> TrueType {
     let bytes = horizon_theme::fonts::BRICOLAGE_REGULAR;
     let def = serde_json::json!({"type":"ttf","file":"minecraft:font.ttf","size":9,"oversample":2});
