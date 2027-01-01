@@ -84,7 +84,11 @@ impl Launcher {
             "account",
             account,
             gpui::Role::Button,
-            horizon_launcher::i18n::trf("Switch player: {name}", &[("name", &player)]),
+            if self.accounts.selected().is_some() {
+                horizon_launcher::i18n::trf("Switch player: {name}", &[("name", &player)]).into()
+            } else {
+                horizon_launcher::i18n::tr("Account menu").into()
+            },
         );
         let account = div()
             .relative()
