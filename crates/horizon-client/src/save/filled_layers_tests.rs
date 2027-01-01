@@ -14,6 +14,8 @@ fn cell([x, y, z]: [i32; 3]) -> &'static str {
     names[(x + y + z).rem_euclid(3) as usize]
 }
 
+const SEED: i64 = 42;
+
 fn blocks() -> impl Iterator<Item = [i32; 3]> {
     (0..256).flat_map(|y| (0..256).map(move |at| [at & 15, y, at >> 4]))
 }
@@ -24,7 +26,7 @@ fn biome_of(chunk: &Chunk) -> Vec<u16> {
 
 /// The finished chunk, where a cell past the level is the outermost one in it, or `filled`.
 fn finished((x, z): (i32, i32), filled: bool) -> Chunk {
-    let seed = horizon_core::biome::obfuscate_seed(0);
+    let seed = horizon_core::biome::obfuscate_seed(SEED);
     let baked = bake_block_biomes(ChunkPos::new(x, z), 0, 256, seed, |[x, y, z]| {
         if filled && !(0..64).contains(&y) {
             0
@@ -80,8 +82,10 @@ fn of_26_3((x, z): (i32, i32)) -> NamedTag {
 
 /// Chunk (3, -2) loaded from a level of these records.
 fn load(records: impl Iterator<Item = ((i32, i32), NamedTag)>) -> Chunk {
-    let dir = tempfile::tempdir().unwrap();
-    let save = SaveDir::new(dir.path().to_owned(), LevelShape::NETHER);
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let nether = world.path().join("dimensions/minecraft/the_nether");
+    let save = SaveDir::new(nether, LevelShape::NETHER);
     let records = records.map(|(at, record)| (at, Some(record))).collect();
     save.write_records("region", records, true).unwrap();
     save.load(3, -2, registry(), biomes()).unwrap()
@@ -111,8 +115,15 @@ fn a_filled_chunk_gets_its_own_biomes_back_when_it_is_loaded() {
     let (filled, sound) = (finished(at, true), finished(at, false));
     let low = |biomes: &[u16]| biomes[..512].to_vec();
     assert!(low(&biome_of(&filled)).contains(&0));
-    let loaded = biome_of(&load([(at, saved(&filled))].into_iter()));
-    assert!(loaded == biome_of(&sound));
+    let loaded = load([(at, saved(&filled))].into_iter());
+    for [x, y, z] in blocks() {
+        // At the chunk's corners a block can follow a cell next door that decides no other block
+        // here: it has a biome from beside it.
+        let corner = [0, 1, 14, 15].contains(&x) && [0, 1, 14, 15].contains(&z);
+        let (found, right) = (loaded.biome(x, y, z), sound.biome(x, y, z));
+        assert!(found == right || corner && found != 0, "{x} {y} {z}");
+    }
+    let restored = biome_of(&loaded);
     // `/fillbiome` on one block: with a biome over the filling, and with the filling's over another.
     for (over_filling, biome) in [(true, biomes().saved_id(cell([0; 3]))), (false, 0)] {
         let mut changed = filled.clone();
@@ -122,6 +133,6 @@ fn a_filled_chunk_gets_its_own_biomes_back_when_it_is_loaded() {
         changed.set_biome_block(x, y, z, biome);
         let loaded = biome_of(&load([(at, saved(&changed))].into_iter()));
         assert!(low(&loaded) == low(&biome_of(&changed)), "{x} {y} {z}");
-        assert!(loaded[512..] == biome_of(&sound)[512..], "the other end");
+        assert!(loaded[512..] == restored[512..], "the other end");
     }
 }

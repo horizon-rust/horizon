@@ -45,7 +45,8 @@ pub(super) fn restore(chunk: &mut Chunk, shape: LevelShape, seed: impl Fn() -> i
         {
             continue;
         }
-        // The blocks of the level's outermost cells have their biomes.
+        // The blocks of the level's outermost cells have their biomes. At the chunk's corners one
+        // of those cells can be without any here.
         let mut cells = HashMap::new();
         for at in layers(FILLED_LAYERS + 4) {
             let [x, y, z] = cell(at);
