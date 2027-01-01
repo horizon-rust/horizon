@@ -253,7 +253,11 @@ mod tests {
             &ModStructureTypes::new(),
         )
         .unwrap();
-        let names: Vec<_> = registry.structures.iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<_> = registry
+            .structures
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         assert_eq!(names, ["minecraft:end_city", "z:end_city", "a:zzz"]);
     }
 
