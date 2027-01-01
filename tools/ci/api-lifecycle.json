@@ -86,6 +86,8 @@
       "level": "preview",
       "items": [
         "hook:client_hand_hold",
+        "hook:client_hand_hold.screen",
+        "method:Hooks::client_hand_hold",
         "type:ClientHandHold",
         "type:ClientHandHold.Mine",
         "type:ClientHandHold.Use",
