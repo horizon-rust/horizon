@@ -81,7 +81,7 @@ impl horizon_client::streaming::ChunkGenerator for FloorBut {
     }
 }
 
-fn generate_floor_but(game: &mut Game<'_>, fails: fn(i32, i32) -> bool) {
+pub(super) fn generate_floor_but(game: &mut Game<'_>, fails: fn(i32, i32) -> bool) {
     let stone = (game.pack.assets.registry).default_state("minecraft:stone");
     let generator = FloorBut {
         fails,
@@ -92,7 +92,7 @@ fn generate_floor_but(game: &mut Game<'_>, fails: fn(i32, i32) -> bool) {
 }
 
 /// Runs the level until `done` answers. A wait that never ends fails the test.
-fn until<T>(game: &mut Game<'_>, mut done: impl FnMut(&mut Game<'_>) -> Option<T>) -> T {
+pub(super) fn until<T>(game: &mut Game<'_>, mut done: impl FnMut(&mut Game<'_>) -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(answer) = done(game) {
@@ -110,15 +110,16 @@ fn until<T>(game: &mut Game<'_>, mut done: impl FnMut(&mut Game<'_>) -> Option<T
 #[ignore = "daily"]
 fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
     use execution_role::ExecutionRole::{DedicatedServer, IntegratedServer};
-    for (role, away) in [(DedicatedServer, 2), (IntegratedServer, 3)] {
+    for role in [DedicatedServer, IntegratedServer] {
         native_entity_refs::tests::with_game(|game| {
             game.options.execution_role = role;
             game.options.test_terrain = true;
-            // A chunk needs its neighbours generated, and its light needs theirs.
+            // A chunk needs its neighbours generated, and its light needs theirs: without it
+            // nobody could join there.
             generate_floor_but(game, |x, z| (x, z) == (0, 0));
             let [x, y, z] = until(game, |game| game.find_world_spawn().unwrap());
             assert_eq!(y, 64);
-            assert_eq!((x >> 4).abs().max((z >> 4).abs()), away, "{x} {z}");
+            assert_eq!((x >> 4).abs().max((z >> 4).abs()), 3, "{x} {z}");
         });
         native_entity_refs::tests::with_game(|game| {
             game.options.execution_role = role;
@@ -127,6 +128,8 @@ fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
             // The server starts in either role, and its joins are told (below).
             (game.player, game.remote) = (None, None);
             (game.spawn, game.level.spawn, game.level.position) = (None, None, None);
+            // `settle_spawn` has no deadline: these end first.
+            until(game, |game| game.find_world_spawn().unwrap());
             game.settle_spawn().unwrap();
             assert_eq!(game.level.spawn, Some([8.0, 64.0, 8.0]));
             assert!(game.spawn.is_some() && game.player.is_none());
@@ -134,12 +137,12 @@ fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
     }
 }
 
-/// The local player at a saved place: a failed chunk beside it is a hole in the world, a failed
-/// one under it an error.
+/// The local player at a saved place: one that a failed chunk keeps without light is an error, and
+/// beside such a place the world opens with a hole in it.
 #[test]
 #[ignore = "daily"]
 fn a_saved_place_opens_beside_a_failed_chunk_and_not_in_one() {
-    for (x, opens) in [(40.5, true), (8.5, false)] {
+    for (x, opens) in [(56.5, true), (40.5, false), (8.5, false)] {
         native_entity_refs::tests::with_game(|game| {
             generate_floor_but(game, |x, z| (x, z) == (0, 0));
             (game.player, game.remote) = (None, None);
@@ -153,15 +156,15 @@ fn a_saved_place_opens_beside_a_failed_chunk_and_not_in_one() {
     }
 }
 
-/// A join beside a failed chunk lands, past the columns in it; one whose spawn is in a failed
-/// chunk is sent away. Chunks loading elsewhere don't hold either answer back.
+/// A join near a failed chunk lands where the ground can be sent, lit; one whose spawn is too close
+/// to it is sent away. Chunks loading elsewhere don't hold either answer back.
 #[test]
 #[ignore = "daily"]
 fn a_join_ends_when_chunks_of_its_spawn_fail_to_generate() {
-    for (x, lands) in [(1000.5, true), (968.5, false)] {
+    for (x, lands) in [(1016.5, true), (1000.5, false), (968.5, false)] {
         native_guest_turn_tests::with_guests(|game| {
             assert!(game.ui.rules.set_string("respawn_radius", "0"));
-            // The chunk of block (968, 1000); the spawn in chunk 62 is two away from it.
+            // The chunk of block (968, 1000).
             generate_floor_but(game, |x, z| (x, z) == (60, 62));
             let hub = &mut game.lan.as_mut().unwrap().hub;
             hub.update_guest(13, |g| g.placed = false).unwrap();
@@ -178,6 +181,7 @@ fn a_join_ends_when_chunks_of_its_spawn_fail_to_generate() {
             let guest = game.lan.as_ref().unwrap().hub.guest(13);
             assert_eq!(guest.is_some_and(|g| g.placed), lands);
             assert_eq!(guest.is_none_or(|g| g.disconnect_pending), !lands);
+            assert_eq!(game.streaming.is_lit(x as i32 >> 4, 62), lands);
         });
     }
 }

@@ -47,7 +47,7 @@ impl Game<'_> {
                     continue;
                 }
                 Err(chunk) => {
-                    self.refuse_join_without_ground(conn, chunk);
+                    self.refuse_without_ground(conn, chunk);
                     continue;
                 }
             };
@@ -63,9 +63,9 @@ impl Game<'_> {
         }
     }
 
-    /// Sends a joining player away whose place is in a chunk that cannot be generated, telling
-    /// them so, instead of holding them at their loading screen.
-    fn refuse_join_without_ground(&mut self, conn: u32, chunk: (i32, i32)) {
+    /// Sends a player away whose place is in a chunk that cannot be generated, telling them so,
+    /// instead of holding them at their loading screen.
+    pub(in crate::game) fn refuse_without_ground(&mut self, conn: u32, chunk: (i32, i32)) {
         let reason = super::initial_spawn::failed_spawn_chunk(chunk);
         log::error!("{}", reason.plain());
         if let Some(host) = self.lan.as_mut() {

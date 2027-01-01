@@ -2,7 +2,7 @@
 //! gateway travel, the obsidian arrival platform, the exit portal and the End
 //! sky. The dragon fight itself lives in game/mobs/dragon.rs: the podium is
 //! inactive until the dragon dies.
-use super::initial_spawn::{SpawnWait, bottom_center, failed_spawn_chunk};
+use super::initial_spawn::{SpawnChunkFailed, SpawnWait};
 use super::{Dim, Game};
 use horizon_client::{
     Result,
@@ -262,7 +262,8 @@ pub(super) fn end_arrival_transition(
         .respawn_config
         .filter(|c| own_point && c.dim == game.dim)
     {
-        if let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)? {
+        let there = game.ground_ready((c.pos[0] >> 4, c.pos[2] >> 4), 0).is_ok();
+        if there && let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)? {
             return Ok(Some(EndArrival {
                 at,
                 yaw: Some(yaw),
@@ -294,11 +295,7 @@ pub(super) fn end_arrival_transition(
                 game.spawn_wait.push((game.dim, chunk));
                 None
             }
-            // The player is in the world already: they arrive rather than wait without end.
-            Err(SpawnWait::Failed(chunk)) => {
-                log::error!("{}", failed_spawn_chunk(chunk).plain());
-                Some(arrival(bottom_center(world)))
-            }
+            Err(SpawnWait::Failed(chunk)) => return Err(SpawnChunkFailed(chunk).into()),
         });
     }
     let y = game.land_column(x, z).map_or(target.y, f64::from);

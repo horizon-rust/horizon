@@ -1680,7 +1680,7 @@ impl Game<'_> {
                         return;
                     }
                     Err(chunk) => {
-                        self.refuse_join_without_ground(conn, chunk);
+                        self.refuse_without_ground(conn, chunk);
                         return;
                     }
                 };

@@ -569,17 +569,11 @@ impl Game<'_> {
         for &c in joins {
             if owned(c) {
                 w.regions.join_load.push(c);
-                let failed = |reach| w.streaming.blocked_by_failure(&w.world, c, reach);
-                match w.world.chunks.get(&c) {
-                    // A neighbour that failed keeps its light away.
-                    Some(chunk) if chunk.lit || failed(1) => {
-                        self.regions.join_ready.insert(c);
-                        self.regions.join_failed.remove(&c);
-                    }
-                    None if failed(0) => {
-                        self.regions.join_failed.insert(c);
-                    }
-                    _ => {}
+                if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
+                    self.regions.join_ready.insert(c);
+                    self.regions.join_failed.remove(&c);
+                } else if w.streaming.never_lit(&w.world, c.0, c.1) {
+                    self.regions.join_failed.insert(c);
                 }
             }
         }

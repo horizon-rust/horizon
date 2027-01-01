@@ -406,35 +406,43 @@ impl Streaming {
             )
     }
 
-    /// Whether a missing column within `reach` of `center` cannot come while it is asked for: it
-    /// failed to generate, or a failed one keeps it from being finished. Unlike
-    /// [`Self::load_failed`] this answers while other chunks of the level are in flight, which on a
-    /// server with players they nearly always are.
-    pub fn blocked_by_failure(&self, world: &World, center: (i32, i32), reach: i32) -> bool {
-        let (x, z) = center;
+    /// Whether column (`x`, `z`) cannot be loaded and lit while it is asked for: its generation
+    /// failed, or that of one it needs did. Unlike [`Self::load_failed`] this answers while other
+    /// chunks of the level are in flight, which on a server with players they nearly always are,
+    /// and says no while anything it depends on may still come.
+    pub fn never_lit(&self, world: &World, x: i32, z: i32) -> bool {
         !self.failed.is_empty()
-            && (z - reach..=z + reach).any(|z| {
-                (x - reach..=x + reach).any(|x| {
-                    let key = self.stored(x, z);
-                    !world.chunks.contains_key(&key) && self.cannot_come(world, key)
-                })
-            })
+            && !self.is_lit(x, z)
+            && (self.around((x, z))).any(|n| self.never_finished(world, n))
     }
-    /// [`Self::blocked_by_failure`] of a missing column. One without a proto chunk was not read or
-    /// generated yet: its record may hold it finished, which needs no neighbour.
-    fn cannot_come(&self, world: &World, key: (i32, i32)) -> bool {
-        if self.failed.contains(&key) {
-            return true;
-        }
-        if !self.protos.contains_key(&key) {
-            return false;
-        }
-        self.failed.iter().any(|f| {
-            let away = (f.0 - key.0).abs().max((f.1 - key.1).abs());
-            // Two away it is terrain that a neighbour's decoration needs.
-            let needed = away <= 1 || self.decorates && away == 2 && !self.protos.contains_key(f);
-            needed && !world.chunks.contains_key(f)
-        })
+    /// The stored 3x3 chunks around `key`.
+    fn around(&self, (x, z): (i32, i32)) -> impl Iterator<Item = (i32, i32)> + '_ {
+        (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| self.stored(x + dx, z + dz)))
+    }
+    /// [`Self::never_lit`] of what `finishable` waits for. A column without a proto chunk was not
+    /// read or generated yet: its record may hold it finished, which needs no neighbour.
+    fn never_finished(&self, world: &World, key: (i32, i32)) -> bool {
+        !world.chunks.contains_key(&key)
+            && !self.finishing.contains(&key)
+            && self.owns(key.0, key.1)
+            && (self.failed.contains(&key)
+                || self.protos.contains_key(&key)
+                    && self.around(key).any(|n| self.never_decorated(world, n)))
+    }
+    /// [`Self::never_lit`] of a proto chunk's decoration, which needs the 3x3 around it generated.
+    fn never_decorated(&self, world: &World, key: (i32, i32)) -> bool {
+        !world.chunks.contains_key(&key)
+            && !self.decorated.contains(&key)
+            && (self.failed.contains(&key)
+                || self.decorates
+                    && self.protos.contains_key(&key)
+                    && self.around(key).any(|n| {
+                        if world.chunks.contains_key(&n) {
+                            !self.saves_beside_final
+                        } else {
+                            self.failed.contains(&n) && !self.protos.contains_key(&n)
+                        }
+                    }))
     }
 
     /// Release every `/forceload`ed chunk (`/forceload remove all`, a game-test

@@ -33,14 +33,14 @@ pub(super) enum SpawnWait {
     Failed((i32, i32)),
 }
 
-/// What a player is told whose spawn point's chunk cannot be generated.
+/// What a player is told whose place is in a chunk that cannot be generated.
 pub(super) fn failed_spawn_chunk((x, z): (i32, i32)) -> horizon_client::text::Text {
     let key = "horizon.spawn.chunk_failed";
     let at = [x, z].map(|v| horizon_client::text::Text::literal(v.to_string()));
     horizon_client::text::Text::translate_with_fallback(key, &horizon_client::lang::get(key), &at)
 }
 
-/// The local player's place is in a chunk that failed to generate.
+/// A player's place is in a chunk that cannot be generated.
 #[derive(Debug)]
 pub(super) struct SpawnChunkFailed(pub(super) (i32, i32));
 impl std::fmt::Display for SpawnChunkFailed {
@@ -98,14 +98,13 @@ impl JoinSpawn {
             },
             Self::New(feet) | Self::Returning(feet) => *feet,
         };
+        let own = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
+        if game.spawn_chunk_fails(own) {
+            return Err(own);
+        }
         let area = game.spawn_area_to_load(feet);
         if area.is_empty() {
-            let chunk = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
-            return if game.join_chunk_here(chunk) {
-                Ok(Some(feet))
-            } else {
-                Err(chunk)
-            };
+            return Ok(Some(feet));
         }
         game.spawn_wait
             .extend(area.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
@@ -336,10 +335,7 @@ impl Game<'_> {
         while let Some((dx, dz)) = self.spawn_spiral.current() {
             if self.spawn_spiral.tested() {
                 let (cx, cz) = (ox + dx, oz + dz);
-                let reach = i32::from(!self.is_dedicated_server());
-                if !self.streaming.is_lit(cx, cz)
-                    && self.streaming.blocked_by_failure(&self.world, (cx, cz), reach)
-                {
+                if self.streaming.never_lit(&self.world, cx, cz) {
                     log::warn!(
                         "Horizon: chunk ({cx}, {cz}) did not generate; the world spawn is searched past it"
                     );
@@ -539,24 +535,19 @@ impl Game<'_> {
             };
             let chunk = (x >> 4, z >> 4);
             if !self.streaming.is_lit(chunk.0, chunk.1) {
-                let failed = self.regions.join_failed.contains(&chunk)
-                    || (self.streaming).blocked_by_failure(&self.world, chunk, 1);
-                let suggested = candidate == SpawnCandidate::Suggestion;
-                if failed && !suggested {
+                let failed = self.spawn_chunk_fails(chunk);
+                if failed && candidate != SpawnCandidate::Suggestion {
                     continue;
                 }
-                // Its own blocks are enough to stand on: a neighbour that failed keeps its light away.
-                if !(failed && self.world.chunks.contains_key(&chunk)) {
-                    if given.is_some() {
-                        finder.retry();
-                    }
-                    *state = Some(finder);
-                    return Err(if failed {
-                        SpawnWait::Failed(chunk)
-                    } else {
-                        SpawnWait::Loading(chunk)
-                    });
+                if given.is_some() {
+                    finder.retry();
                 }
+                *state = Some(finder);
+                return Err(if failed {
+                    SpawnWait::Failed(chunk)
+                } else {
+                    SpawnWait::Loading(chunk)
+                });
             }
             match candidate {
                 SpawnCandidate::Column(x, z) => {
@@ -644,9 +635,9 @@ impl Game<'_> {
         let area = spawn_area(feet);
         let missing = |key: (i32, i32)| {
             !self.streaming.is_lit(key.0, key.1)
-                && !self.join_chunk_here(key)
-                && !self.regions.join_failed.contains(&key)
-                && !self.streaming.blocked_by_failure(&self.world, key, 0)
+                && !self.world.chunks.contains_key(&key)
+                && !self.regions.join_ready.contains(&key)
+                && !self.spawn_chunk_fails(key)
         };
         if area.clone().any(missing) {
             area.collect()
@@ -654,23 +645,28 @@ impl Game<'_> {
             Vec::new()
         }
     }
-    /// Whether chunk `key` is there for a waiting join, here or in the region that owns it.
-    fn join_chunk_here(&self, key: (i32, i32)) -> bool {
-        self.world.chunks.contains_key(&key) || self.regions.join_ready.contains(&key)
+    /// Whether chunk `key` cannot be loaded for a player, here or in the region that owns it.
+    fn spawn_chunk_fails(&self, key: (i32, i32)) -> bool {
+        self.regions.join_failed.contains(&key)
+            || self.streaming.never_lit(&self.world, key.0, key.1)
     }
-    /// Whether the 3x3 chunks around a place the local player is put at are in: lit, or not coming
-    /// because their generation failed. An error when that is the place's own chunk.
-    pub(super) fn spawn_ground_ready(&self, (cx, cz): (i32, i32)) -> Result<bool> {
-        let settled = |(x, z)| {
-            self.streaming.is_lit(x, z) || self.streaming.blocked_by_failure(&self.world, (x, z), 1)
-        };
-        if !(-1..=1).all(|dz| (-1..=1).all(|dx| settled((cx + dx, cz + dz)))) {
-            return Ok(false);
+    /// Whether the chunks within `reach` of a place a player is put at are in: lit, or not coming
+    /// because of a failure. An error when that is the place's own chunk.
+    pub(super) fn ground_ready(
+        &self,
+        (cx, cz): (i32, i32),
+        reach: i32,
+    ) -> std::result::Result<bool, SpawnChunkFailed> {
+        let fails = |x, z| self.streaming.never_lit(&self.world, x, z);
+        if fails(cx, cz) {
+            return Err(SpawnChunkFailed((cx, cz)));
         }
-        if !self.world.chunks.contains_key(&(cx, cz)) {
-            return Err(SpawnChunkFailed((cx, cz)).into());
-        }
-        Ok(true)
+        Ok((-reach..=reach).all(|dz| {
+            (-reach..=reach).all(|dx| {
+                let (x, z) = (cx + dx, cz + dz);
+                self.streaming.is_lit(x, z) || fails(x, z)
+            })
+        }))
     }
     /// PlayerSpawnFinder.noCollisionNoLiquid: a player's box standing at the
     /// block's bottom centre touches no block or liquid.
@@ -700,7 +696,7 @@ impl Game<'_> {
 }
 
 /// Vec3.atBottomCenterOf.
-pub(super) fn bottom_center(pos: [i32; 3]) -> Vec3 {
+fn bottom_center(pos: [i32; 3]) -> Vec3 {
     Vec3::new(
         f64::from(pos[0]) + 0.5,
         f64::from(pos[1]),

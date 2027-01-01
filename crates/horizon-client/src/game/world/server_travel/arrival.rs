@@ -35,8 +35,9 @@ impl Game<'_> {
                     g.tp_held = true;
                 });
             }
+            let ground = self.ground_ready((cx, cz), 2);
             if trip.dim != self.dim
-                || !(-2..=2).all(|dz| (-2..=2).all(|dx| self.streaming.is_lit(cx + dx, cz + dz)))
+                || matches!(ground, Ok(false))
                 || trip
                     .gateway
                     .and_then(GatewayJob::source_chunk)
@@ -52,6 +53,14 @@ impl Game<'_> {
             let mut trip = self.server_trips.remove(k);
             if trip.placed {
                 self.tell_mods_changed_dimension(trip.conn, trip.left, trip.dim);
+                continue;
+            }
+            // A respawn or the way out of the End still chooses its place.
+            let chooses = trip.world_spawn || trip.respawn.is_some() || trip.end && trip.dim != Dim::End;
+            if let Err(SpawnChunkFailed(chunk)) = ground
+                && !chooses
+            {
+                self.refuse_without_ground(trip.conn, chunk);
                 continue;
             }
             // A portal's trip (`start_server_trip`): its client waits to land.
@@ -71,7 +80,10 @@ impl Game<'_> {
                 (at, yaw)
             } else if let Some(config) = trip.respawn {
                 let (conn, consume) = (trip.conn, trip.consume);
-                let found = self.as_guest(conn, |g| g.resolve_server_respawn(config, consume));
+                // A point whose chunk cannot be generated is gone, like its block.
+                let found = (ground.is_ok())
+                    .then(|| self.as_guest(conn, |g| g.resolve_server_respawn(config, consume)))
+                    .flatten();
                 match found {
                     Some(Some((at, yaw, pitch))) => {
                         if let Some(host) = self.lan.as_mut() {
@@ -154,10 +166,9 @@ impl Game<'_> {
                         continue;
                     }
                     Ok(at) => (at, spawn_angle[0]),
-                    // Dead or travelling, they arrive rather than wait without end.
                     Err(SpawnWait::Failed(chunk)) => {
-                        log::error!("{}", failed_spawn_chunk(chunk).plain());
-                        (bottom_center(suggestion), spawn_angle[0])
+                        self.refuse_without_ground(trip.conn, chunk);
+                        continue;
                     }
                     Err(SpawnWait::Loading(chunk)) => {
                         self.spawn_wait.push((trip.dim, chunk));
@@ -225,6 +236,10 @@ impl Game<'_> {
                         continue;
                     }
                     Err(e) => {
+                        if let Some(&SpawnChunkFailed(chunk)) = e.downcast_ref() {
+                            self.refuse_without_ground(trip.conn, chunk);
+                            continue;
+                        }
                         log::error!("End arrival: {e}");
                         (trip.target, yaw)
                     }

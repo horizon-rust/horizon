@@ -4,7 +4,12 @@
 //! block is gone sends NO_RESPAWN_BLOCK_AVAILABLE, which the client says as
 //! "You have no home bed or charged anchor".
 use super::Trip;
-use crate::game::{Dim, Game, lan::LanSettings};
+use crate::game::{
+    Dim, Game,
+    initial_spawn_tests::{generate_floor_but, until},
+    lan::LanSettings,
+    respawn_anchor::RespawnConfig,
+};
 use horizon_client::{
     chunk::Chunk,
     lan::{Joined, NetConfig, Out, PlayerSender, guest::Guest, hub::HubConfig},
@@ -245,4 +250,62 @@ fn a_player_with_no_respawn_point_leaves_the_end_facing_the_spawn_angle() {
         !game_events(&rx).contains(&0),
         "no respawn point is not a missing one: no NO_RESPAWN_BLOCK_AVAILABLE"
     );
+}
+
+/// A respawn and the way out of the End to a point whose chunk cannot be generated, or not lit for
+/// a failed one near it, end at the world spawn. With that out of reach too the player is sent
+/// away, as one is on the way to any other such place.
+#[test]
+#[ignore = "daily"]
+fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
+    #[derive(Clone, Copy, Debug)]
+    enum Way {
+        WorldSpawn,
+        Bed(i32),
+        EndExit(i32),
+        Portal(i32),
+    }
+    let spawns = [(1016, true), (1000, false)];
+    let chosen = [
+        Way::WorldSpawn,
+        Way::Bed(968),
+        Way::Bed(1000),
+        Way::EndExit(1000),
+    ];
+    let chosen = chosen.map(|way| spawns.map(|(spawn, lands)| (way, spawn, lands)));
+    let direct = [
+        (Way::Portal(1016), 1000, true),
+        (Way::Portal(1000), 1016, false),
+    ];
+    for (way, spawn, lands) in chosen.into_iter().flatten().chain(direct) {
+        let mut resources = None;
+        let (mut game, _rx) = server(&mut resources);
+        let game = &mut game;
+        assert!(game.ui.rules.set_string("respawn_radius", "0"));
+        game.level.world_spawn = Some([spawn, 64, 1000]);
+        generate_floor_but(game, |x, z| (x, z) == (60, 62));
+        let bed = |x| RespawnConfig::wrapped(Dim::Overworld, [x, 64, 1000], 0.0, true);
+        match way {
+            Way::WorldSpawn => game.world_spawn_trip(CONN, None),
+            Way::Bed(x) => game.respawn_trip(CONN, bed(x)),
+            Way::EndExit(x) | Way::Portal(x) => {
+                let mut trip = exit_trip(game);
+                trip.target = Vec3::new(f64::from(x) + 0.5, 64.0, 1000.5);
+                trip.respawn = matches!(way, Way::EndExit(_)).then(|| bed(x));
+                trip.end = trip.respawn.is_some();
+                game.server_trips.push(trip);
+            }
+        }
+        until(game, |game| {
+            game.arrive_server_trips();
+            game.server_trips.is_empty().then_some(())
+        });
+        let guest = game.lan.as_ref().unwrap().hub.guest(CONN);
+        let case = format!("{way:?}, world spawn {spawn}");
+        assert_eq!(guest.is_none_or(|g| g.disconnect_pending), !lands, "{case}");
+        if let Some(guest) = guest.filter(|_| lands) {
+            assert_eq!(guest.position, [1016.5, 64.0, 1000.5], "{case}");
+            assert!(game.streaming.is_lit(63, 62), "{case}");
+        }
+    }
 }

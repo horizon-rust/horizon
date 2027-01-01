@@ -2964,52 +2964,73 @@ fn a_failed_load_is_told_from_one_still_in_flight() {
     }
 }
 
-/// A column beside a failed one is not given up before its own record or terrain is in: it may be
-/// saved finished.
+/// A light job needs the 3x3 around its column finished, each of those its own 3x3 decorated, and
+/// decoration its 3x3 generated: a failure that far away, across an alias's seam too, keeps the
+/// light away for good. What is saved, decorated or still being read may do without.
 #[test]
-fn a_column_still_being_read_is_not_blocked_by_a_failed_neighbour() {
-    use std::{sync::mpsc, time::Duration};
-
-    struct SlowBesideFailed(Mutex<mpsc::Receiver<()>>);
-    impl ChunkGenerator for SlowBesideFailed {
+fn a_failure_keeps_the_light_from_every_column_that_needs_it() {
+    struct Generator;
+    impl ChunkGenerator for Generator {
         type Worker = ();
         fn worker(&self) {}
-        fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
-            if (x, z) == (0, 0) {
-                let _ = (self.0.lock().unwrap()).recv_timeout(Duration::from_secs(20));
-            }
-            Box::new((x, z))
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+            unreachable!("nothing runs")
         }
-        fn generated(&self, proto: &Proto) -> bool {
-            proto.downcast_ref::<(i32, i32)>() != Some(&(1, 0))
-        }
-        fn finish(&self, proto: Proto) -> Chunk {
-            let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
-            Chunk::empty(x, z)
+        fn finish(&self, _: Proto) -> Chunk {
+            unreachable!("nothing runs")
         }
     }
-
-    horizon_threads::jobs::configure(3);
     let (_scratch, context) = worker_fixture();
-    let (release, held) = mpsc::channel();
-    let generator = SlowBesideFailed(Mutex::new(held));
-    let mut streaming = Streaming::new(Arc::new(generator), context, 2);
-    streaming.mesh = false;
-    streaming.radius = -1;
-    streaming.extra = vec![((0, 0), 0)];
-    let mut world = World::new(BlockStateId(0), 0);
-    let mut until_blocked = |streaming: &mut Streaming, key| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !streaming.blocked_by_failure(&world, key, 0) {
-            assert!(Instant::now() < deadline, "{key:?} is not blocked");
-            let _ = streaming.update(&mut world);
-            streaming.wait(Duration::from_millis(5));
+    // Column (0, 0) among proto chunks with a failure at `failed`, once `change` was made.
+    let never = |decorates,
+                 alias: bool,
+                 failed: (i32, i32),
+                 change: &dyn Fn(&mut Streaming, &mut World)| {
+        let mut streaming = Streaming::new(Arc::new(Generator), context.clone(), 2);
+        streaming.decorates = decorates;
+        if alias {
+            streaming.set_alias(LevelAlias::new(Some(Arc::new(
+                horizon_core::chunk_alias::RepeatX(16),
+            ))));
         }
-        streaming.blocked_by_failure(&world, (0, 0), 0)
+        let mut world = World::new(BlockStateId(0), 0);
+        for (x, z) in (-5..=5).flat_map(|z| (-5..=5).map(move |x| (x, z))) {
+            let key = streaming.stored(x, z);
+            if key == failed {
+                streaming.failed.insert(key);
+            } else {
+                streaming.protos.insert(key, None);
+            }
+        }
+        change(&mut streaming, &mut world);
+        streaming.never_lit(&world, 0, 0)
     };
-    assert!(!until_blocked(&mut streaming, (1, 0)), "still being read");
-    release.send(()).unwrap();
-    assert!(until_blocked(&mut streaming, (0, 0)));
+    let row = |x: i32| (-1..=1).map(move |z| (x, z));
+    let as_is = |_: &mut Streaming, _: &mut World| {};
+    for (decorates, reach) in [(false, 2), (true, 3)] {
+        for away in 0..=4 {
+            assert_eq!(
+                never(decorates, false, (away, 0), &as_is),
+                away <= reach,
+                "{away}"
+            );
+        }
+        assert!(never(decorates, true, (15, 0), &as_is), "one to the west");
+        assert!(!never(decorates, true, (11, 0), &as_is), "five to the west");
+    }
+    assert!(!never(true, false, (3, 0), &|s, _| s
+        .decorated
+        .extend(row(2))));
+    assert!(!never(true, false, (3, 0), &|_, w| {
+        w.chunks
+            .extend(row(1).map(|(x, z)| ((x, z), Arc::new(Chunk::empty(x, z)))));
+    }));
+    assert!(!never(true, false, (2, 0), &|s, _| {
+        row(1).for_each(|key| drop(s.protos.remove(&key)));
+    }));
+    assert!(!never(true, false, (1, 0), &|s, _| drop(
+        s.lit.insert((0, 0))
+    )));
 }
 
 /// Batches taken from the plan are the full scan's, as jobs finish,

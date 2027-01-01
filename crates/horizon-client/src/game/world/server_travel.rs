@@ -8,7 +8,7 @@
 //! exit once the destination has loaded around them.
 
 use super::end::{GatewayJob, end_arrival_transition};
-use super::initial_spawn::{SpawnWait, bottom_center, failed_spawn_chunk};
+use super::initial_spawn::{SpawnChunkFailed, SpawnWait};
 use super::nether_portal::{Exit, ExitSearch, PLAYER_DELAY, Plan};
 use super::persist::OffLevel;
 use super::respawn_anchor::RespawnConfig;
