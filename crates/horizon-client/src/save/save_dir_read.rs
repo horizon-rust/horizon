@@ -484,14 +484,6 @@ impl SaveDir {
         let layout = chunk.layout();
         // The level's lowest and highest block; the column may have more.
         let (floor, top) = (self.shape.min_y, self.shape.min_y + self.shape.height - 1);
-        // Horizon builds of December 2026 took the cells past the level from the sections a column
-        // has there, which hold the table's first biome. Where the upgrades of those builds left
-        // it, a neighbour does not say what is there; a level that has that biome itself does.
-        let filling_is_wrong = (layout.min_y() < floor || layout.max_y() > top + 1)
-            && !chunk.sections.iter().enumerate().any(|(index, section)| {
-                self.shape.has_section(layout.section_y(index) >> 4)
-                    && section.biomes.has(|id| id == 0)
-            });
         let mut neighbours = HashMap::new();
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -523,14 +515,21 @@ impl SaveDir {
                 let y = (y * 4).clamp(floor, top);
                 if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 4)) {
                     let found = biome_at(palette, [x * 4, y, z * 4]);
-                    if found != 0 || !filling_is_wrong {
+                    // A chunk that a Horizon build of December 2026 upgraded can have the table's
+                    // first biome in its outermost cells, where the column goes on past the level.
+                    // It never got to the last height here, so a biome 0 there is the chunk's own.
+                    let further_in = if y < floor + 4 && layout.min_y() < floor {
+                        [floor + 2; 2]
+                    } else if y > top - 4 && layout.max_y() > top + 1 {
+                        [top - 3, top - 6]
+                    } else {
+                        return found;
+                    };
+                    if found != 0 || palette.strategy().entries() == 64 {
                         return found;
                     }
-                    // The rest of the cell, from this layer on, then the chunk's own side.
-                    let others = (1..4).map(|layer| biome_at(palette, [x * 4, y ^ layer, z * 4]));
-                    if let Some(found) = others.into_iter().find(|&id| id != 0) {
-                        return found;
-                    }
+                    let ids = further_in.map(|y| biome_at(palette, [x * 4, y, z * 4]));
+                    return ids.into_iter().find(|&id| id != 0).unwrap_or(0);
                 }
                 // At the edge of saved terrain extend the last available cell.
                 let x = x.wrapping_sub(pos.x.wrapping_mul(4)).clamp(0, 3);
