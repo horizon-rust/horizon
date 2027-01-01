@@ -18,6 +18,7 @@
 mod fetch;
 
 use fetch::{Checksum, Download, Fetcher};
+use horizon_platform::prepare as horizon_prepare;
 use serde_json::Value;
 use std::fs;
 use std::io::{BufReader, Write};

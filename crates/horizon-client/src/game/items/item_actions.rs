@@ -188,6 +188,7 @@ impl Game<'_> {
         Ok(self.interact_frame(target)
             || self.interact_armor_stand(target)
             || self.interact_cushion(target)
+            || self.interact_summoned_knot(named)
             || self.interact_interaction(named)
             || self.interact_boat(target)
             || self.interact_cart(target)
@@ -323,6 +324,7 @@ mod interaction_click_tests {
             interaction: Some(super::interactions::InteractionState {
                 width: 2.0,
                 height: 1.5,
+                resized: true,
                 response,
                 attack: None,
                 interaction: None,

@@ -8,7 +8,7 @@ description = "The Android app's first run: downloads Minecraft and a Java runti
 
 [dependencies]
 horizon-mod-wasm = { path = "../../../crates/horizon-mod-wasm" }
-horizon-prepare = { path = "../../../crates/horizon-prepare" }
+horizon-platform = { path = "../../../crates/horizon-platform", features = ["prepare"] }
 lzma-rs = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"

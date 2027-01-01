@@ -531,7 +531,10 @@ impl Game<'_> {
                     .push((10, serializer::INT, Value::Int(i32::from(f.rotation))));
             }
         }
-        for (p, &id) in self.knot_ids.iter().filter(|&(_, &id)| id > after) {
+        // A summoned knot that holds leads is listed with the other entities.
+        let summoned: Vec<u32> = self.summoned_knots().map(|(id, _)| id).collect();
+        let own = |id: &u32| *id > after && !summoned.contains(id);
+        for (p, &id) in self.knot_ids.iter().filter(|&(_, id)| own(id)) {
             // LeashFenceKnotEntity.getAddEntityPacket: the fence's block.
             add_state(
                 out,
@@ -1392,6 +1395,7 @@ mod interaction_meta_tests {
             interaction: Some(crate::game::interactions::InteractionState {
                 width,
                 height,
+                resized: [width, height] != [1.0; 2],
                 response,
                 attack: None,
                 interaction: None,

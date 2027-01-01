@@ -23,6 +23,11 @@ pub fn show(shown: bool) -> bool {
     SHOW.get().map(|show| show(shown)).is_some()
 }
 
+/// Whether the platform has a keyboard to show.
+pub fn shows() -> bool {
+    SHOW.get().is_some()
+}
+
 pub fn push(typed: Typed) {
     TYPED
         .lock()

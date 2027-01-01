@@ -29,10 +29,7 @@ use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 use horizon_world::{level::flags as level_flags, registry::BlockStateId};
 use mod_api::client::widgets::byte_index;
-use winit::{
-    event::{ElementState, KeyEvent},
-    keyboard::{KeyCode, PhysicalKey},
-};
+use winit::keyboard::KeyCode;
 
 const BLACK: u32 = 0xFF00_0000;
 const PAGE_CHARS: usize = 1024;
@@ -677,25 +674,6 @@ impl Game<'_> {
                 .update_connection(conn, |g| g.menu_sent[menu_slot] = None);
         }
     }
-    pub(super) fn book_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        if let Some(shortcut) = self.edit_shortcut(event) {
-            self.book_shortcut(shortcut);
-            return;
-        }
-        let key = match event.physical_key {
-            PhysicalKey::Code(k) => Some(k),
-            _ => None,
-        };
-        let text = event
-            .text
-            .as_deref()
-            .filter(|_| self.types_text())
-            .and_then(|text| self.editor_text_pre(text));
-        self.book_input(key, text.as_deref());
-    }
     /// A key and the text it typed in the open book (the keyboard, or a
     /// controller's on-screen keyboard).
     pub(super) fn book_input(&mut self, key: Option<KeyCode>, text: Option<&str>) {
@@ -852,7 +830,10 @@ impl Game<'_> {
         }
     }
     /// Ctrl+A/C/V/X: the title box while signing, else the page.
-    pub(super) fn book_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+    pub(in crate::game) fn book_shortcut(
+        &mut self,
+        shortcut: horizon_client::clipboard::EditShortcut,
+    ) {
         // Cut and Paste change text: gated like typing. Copy and Select All stay.
         if matches!(
             shortcut,
@@ -1178,13 +1159,15 @@ impl Game<'_> {
     pub(super) fn tick_lecterns(&mut self) {
         self.follow_lectern();
         let mut done = Vec::new();
-        for (key, left) in &mut self.lectern_pulses {
+        for (key, left) in &mut self.block_activity.lectern_pulses {
             *left -= 1;
             if *left <= 0 {
                 done.push(*key);
             }
         }
-        self.lectern_pulses.retain(|(_, left)| *left > 0);
+        self.block_activity
+            .lectern_pulses
+            .retain(|(_, left)| *left > 0);
         for key in done {
             self.set_lectern_powered(key, false);
         }
@@ -1522,7 +1505,7 @@ impl Game<'_> {
             self.with_level(|b, level, ticks| {
                 b.schedule_tick(level, ticks, BlockPos::new(key.0, key.1, key.2), 2)
             });
-            self.lectern_pulses.push((key, 2));
+            self.block_activity.lectern_pulses.push((key, 2));
             self.level_event_at(1043, [key.0, key.1, key.2], 0);
             self.container_changed(key);
             if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
