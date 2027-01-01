@@ -455,7 +455,8 @@ impl Game<'_> {
             player.velocity = Vec3::ZERO;
             player.pitch = 0.0;
             // LocalPlayer.aiStep still runs: the flag takes the last tick's sneak sample
-            // (a sleeper has no low-ceiling crouch), then the keys are sampled again.
+            // (a sleeper has no low-ceiling crouch, so without that sample the flag is just
+            // false), then the keys are sampled again.
             if player.shift_key_down {
                 MotionWorld {
                     entities: &entity_collisions,
