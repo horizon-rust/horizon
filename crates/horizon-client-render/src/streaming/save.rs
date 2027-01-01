@@ -34,9 +34,12 @@ impl Streaming {
         self.generation_scan.invalidate();
         self.decorating = 0;
         self.decorating_finals.clear();
-        // To be saved: earlier decorations wrote into them.
-        self.chained.clear();
-        let protos = self.shared.chain.clear();
+        // To be saved: earlier decorations wrote into them. Those a worker has started stay in `chained`:
+        // a save waits for their results (`save_waits`).
+        let (protos, dropped) = self.shared.chain.clear();
+        for at in dropped {
+            self.chained.remove(&at);
+        }
         self.keep_chained(protos);
         self.finishing.clear();
         self.decorated_scan.dirty = true;
@@ -53,6 +56,7 @@ impl Streaming {
     /// not wait for one either. Saves in flight are still waited for.
     pub fn abandon_generation(&mut self) {
         self.abort_generation();
+        self.chained.clear();
         self.jobs.leave_running();
     }
     /// `abort_generation` for a crash stop: a worker that panicked cannot
@@ -126,7 +130,8 @@ impl Streaming {
 
     /// Whether a save has to wait for more: the jobs out, unless a crash stop
     /// gave up on them, and the decoration, finishing and light-view work in
-    /// flight, unless generation was aborted at all.
+    /// flight, unless generation was aborted at all. The decorations of `Shared::chain` that had started
+    /// are waited for even then: they hold proto chunks earlier decorations wrote into.
     /// Whether a crash stop (a dead worker, or the panic hook's emergency
     /// signal) gave up on the work still out.
     pub(super) fn crash_stopping(&self) -> bool {
@@ -149,6 +154,8 @@ impl Streaming {
             .get()
             .is_some_and(|e| e.load(Ordering::Relaxed));
         (!crashed && !emergency && self.saving > 0)
+            // A worker that panicked never sends its result, and the process waits for this save.
+            || (!self.chained.is_empty() && !self.crash_stopping() && !crate::crash::worker_crashed())
             || (!aborted
                 && !emergency
                 && (self.decorating > 0 || !self.finishing.is_empty() || !self.viewing.is_empty()))

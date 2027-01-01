@@ -144,21 +144,24 @@ pub(super) struct Filling {
     /// Sections a column, and whether the sky lights them: the same for all of a batch.
     level: (usize, bool),
 }
+/// What a finished batch's results are read with.
+pub(super) struct Lights {
+    /// Each job's column in the batch.
+    columns: Vec<u32>,
+    /// Sections a column.
+    high: usize,
+    /// Words copied of `host_head` and `host_packed`: what is past them is an earlier batch's.
+    copied: [usize; 2],
+}
 pub(super) struct Lighting {
     tables: Arc<LightTables>,
 }
 impl Work for Lighting {
     type Filling = Filling;
-    /// Each job's column in the batch.
-    type Results = Vec<u32>;
+    type Results = Lights;
     const NAME: &'static str = "light";
     const PROOF: u64 = 512;
-    fn run(
-        &self,
-        kit: &mut Kit,
-        batch: &Filling,
-        memory: &Frame,
-    ) -> Result<Option<Vec<u32>>, Error> {
+    fn run(&self, kit: &mut Kit, batch: &Filling, memory: &Frame) -> Result<Option<Lights>, Error> {
         let n = batch.columns.len();
         let (high, sky) = batch.level;
         let words = batch.words.load(Relaxed) as usize;
@@ -237,13 +240,20 @@ impl Work for Lighting {
             ("slots", slot as u64 * 4),
             ("near", n as u64 * 40),
         ];
-        kit.run(memory, &used)?;
+        // The bytes of `head` and of `packed`, in the steps' order.
+        let &[head, packed] = kit.run(memory, &used)?.as_slice() else {
+            return Err("not the light's two copies".into());
+        };
         let overflow = memory.words("host_args")[7].load(Relaxed);
         if overflow != 0 {
             log::debug!("Horizon: a batch of {n} columns overflowed the GPU light's lists");
         }
         let columns = batch.wanted.iter().map(|at| batch.columns[at].index);
-        Ok((overflow == 0).then(|| columns.collect()))
+        Ok((overflow == 0).then(|| Lights {
+            columns: columns.collect(),
+            high,
+            copied: [head, packed].map(|bytes| bytes as usize / 4),
+        }))
     }
 }
 
@@ -292,31 +302,49 @@ fn stage(tables: &LightTables, chunk: &Chunk, data: &[AtomicU32], next: &AtomicU
         [flags, at, at + stored.len() as u32]
     })
 }
-fn light(made: &Made<Lighting>) -> Vec<Light> {
-    let (memory, column) = (made.frame(), made.more()[made.index]);
-    let packed = memory.words("host_packed");
-    let rows = |v: u32| {
+fn light(made: &Made<Lighting>) -> Option<Vec<Light>> {
+    let (memory, lights) = (made.frame(), made.more());
+    read(
+        memory.words("host_head"),
+        memory.words("host_packed"),
+        lights.copied,
+        *lights.columns.get(made.index)? as usize,
+        lights.high,
+    )
+}
+/// The light of a column of the batch, or None if what the GPU says of it isn't in the words it copied.
+fn read(
+    head: &[AtomicU32],
+    packed: &[AtomicU32],
+    copied: [usize; 2],
+    column: usize,
+    high: usize,
+) -> Option<Vec<Light>> {
+    let (head, packed) = (head.get(..copied[0])?, packed.get(..copied[1])?);
+    let first = column.checked_mul(high.checked_mul(2)?)?;
+    let head = head.get(first..first.checked_add(high * 2)?)?;
+    // A value for all of a section, or the place of its 512 words.
+    let part = |v: &AtomicU32| {
+        let v = v.load(Relaxed);
+        if v >> 31 == 0 {
+            return (v < 16).then_some(Err(v as u8));
+        }
+        let at = (v & !(1 << 31)) as usize;
+        let from = packed.get(at..at.checked_add(512)?)?;
         let mut layer = [0u32; 512];
-        let from = &packed[(v & !(1 << 31)) as usize..][..512];
         for (to, from) in layer.iter_mut().zip(from) {
             *to = from.load(Relaxed);
         }
-        NibbleRows::from_layer(bytemuck::cast_ref(&layer))
+        Some(Ok(NibbleRows::from_layer(bytemuck::cast_ref(&layer))))
     };
-    let high = memory.words("host_args")[25].load(Relaxed) as usize;
-    let head = &memory.words("host_head")[column as usize * high * 2..][..high * 2];
     (head.as_chunks::<2>().0.iter())
         .map(|[sky, block]| {
-            let (sky, block) = (sky.load(Relaxed), block.load(Relaxed));
-            match (sky >> 31 != 0, block >> 31 != 0) {
-                (false, false) => Light::Uniform((sky << 4 | block) as u8),
-                (true, false) => Light::Sky(rows(sky), block as u8),
-                (false, true) => Light::Block(rows(block), sky as u8),
-                (true, true) => Light::Full(Box::new(FullLight {
-                    sky: rows(sky),
-                    block: rows(block),
-                })),
-            }
+            Some(match (part(sky)?, part(block)?) {
+                (Err(sky), Err(block)) => Light::Uniform(sky << 4 | block),
+                (Ok(sky), Err(block)) => Light::Sky(sky, block),
+                (Err(sky), Ok(block)) => Light::Block(block, sky),
+                (Ok(sky), Ok(block)) => Light::Full(Box::new(FullLight { sky, block })),
+            })
         })
         .collect()
 }
@@ -439,14 +467,21 @@ pub(super) fn light_later(
                 };
                 let lit = match made {
                     None => cpu(),
-                    Some(made) if made.comparing(x, z) => {
-                        let (right, light) = (cpu(), light(&made));
-                        let blocks = |l: &Light| l.to_array();
-                        let same = light.iter().map(blocks).eq(right.iter().map(blocks));
-                        made.compared((!same).then(|| format!("column {x} {z} is wrong")));
-                        right
-                    }
-                    Some(made) => light(&made),
+                    Some(made) => match light(&made) {
+                        // As wrong as a light that isn't the CPU's.
+                        None => {
+                            made.compared(Some(format!("column {x} {z} is not in its batch")));
+                            cpu()
+                        }
+                        Some(light) if made.comparing(x, z) => {
+                            let right = cpu();
+                            let blocks = |l: &Light| l.to_array();
+                            let same = light.iter().map(blocks).eq(right.iter().map(blocks));
+                            made.compared((!same).then(|| format!("column {x} {z} is wrong")));
+                            right
+                        }
+                        Some(light) => light,
+                    },
                 };
                 Finished::Lit(x, z, lit, seq)
             }));
@@ -477,4 +512,30 @@ pub(super) fn light_later(
         })
     };
     gpu.add((x, z), region, sky, done, retry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(values: impl IntoIterator<Item = u32>) -> Vec<AtomicU32> {
+        values.into_iter().map(AtomicU32::new).collect()
+    }
+
+    #[test]
+    fn a_header_that_points_outside_what_was_copied_gives_no_light() {
+        // Room for two parts, of which one was copied: the other is an earlier batch's.
+        let packed = words((0..1024).map(|_| 0x1111_1111));
+        let at = |sky: u32, copied| read(&words([sky, 3]), &packed, copied, 0, 1);
+        let lit = at(1 << 31, [2, 512]).expect("a sound header");
+        assert_eq!(lit.len(), 1);
+        assert_eq!(*lit[0].to_array(), [0x13; 4096]);
+        // A layer cut short, a place past what was copied, one past the buffer, and no such value.
+        for sky in [1 << 31 | 1, 1 << 31 | 512, u32::MAX, 16] {
+            assert!(at(sky, [2, 512]).is_none(), "{sky:#x}");
+        }
+        // Less of the header was copied than the column has.
+        assert!(at(1 << 31, [1, 512]).is_none());
+        assert!(read(&words([0; 2]), &packed, [2, 0], 1, 1).is_none());
+    }
 }
