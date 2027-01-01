@@ -30,9 +30,7 @@
 <!-- New mod APIs, platform capabilities, built-in features and non-vanilla gameplay need independent
      design approval even for a small diff (docs/design/mod-first.md). Put Design: #123 on its own line
      outside this comment. Name the smallest missing primitive, what stays in a mod or library and any
-     changes since approval. Keep the issue link for closing it too.
-     For a covered client extra, follow docs/design/mod-first.md#moving-an-existing-client-extra.
-     Use Design: #32584 only after approval. Close the individual task and keep #32584 open. -->
+     changes since approval. Keep the issue link for closing it too. -->
 
 ## Build time
 
