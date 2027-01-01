@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
 };
 
@@ -89,9 +89,11 @@ impl ProgramProof {
     }
 }
 
-/// A whole file or none: two games may write at once.
+/// A whole file or none: two games, or two threads of one, may write at once.
 pub(crate) fn write(folder: &Path, name: &str, data: &[u8]) -> bool {
-    let part = folder.join(format!("{name}.{}.part", std::process::id()));
+    static WRITES: AtomicU32 = AtomicU32::new(0);
+    let write = WRITES.fetch_add(1, Relaxed);
+    let part = folder.join(format!("{name}.{}-{write}.part", std::process::id()));
     fs::create_dir_all(folder).is_ok()
         && fs::write(&part, data).is_ok()
         && fs::rename(&part, folder.join(name)).is_ok()

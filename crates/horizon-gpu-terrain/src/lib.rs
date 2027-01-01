@@ -441,7 +441,8 @@ impl GpuTerrain {
         lock(&self.tiles.jobs).retain(|_, job| job.tile.get().is_none());
     }
     /// Whether the chunk's tile is on its way: then `ready` is called when it is there, and
-    /// [`Self::proto`] has the chunk. Helps to find the tile's structures first.
+    /// [`Self::proto`] has the chunk. Helps to find the tile's structures first. Dropping this can drop a
+    /// `ready` that was not called yet: the level has closed, and its chunks with it.
     pub fn defer(
         &self,
         worker: &mut GeneratorWorker,
