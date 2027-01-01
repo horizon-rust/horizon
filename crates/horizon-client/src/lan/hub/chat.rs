@@ -336,8 +336,9 @@ impl Hub {
     /// Keeps back a chat session that nothing can check yet, so that the server ticks on while the
     /// services answer, and what is handled on the player's `chatMessageChain` after it. The same
     /// goes for what follows a signed command: the game takes its arguments through the chain once
-    /// it runs `events`, so later chat waits for the next tick. The packet is returned when it need
-    /// not wait. Its credit waits with it.
+    /// it runs `events`, so later chat waits for the next tick. An unsigned command takes no part in
+    /// the chain, but waits behind them for its turn. The packet is returned when it need not wait.
+    /// Its credit waits with it.
     pub(super) fn hold_chat(
         &mut self,
         i: usize,
@@ -357,7 +358,7 @@ impl Hub {
                 !guest.chat_waits.is_empty() || self.chat_keys_pending() || command_ahead()
             }
             S::Chat(_) | S::ChatAck(_) => !guest.chat_waits.is_empty() || command_ahead(),
-            S::ChatCommandSigned(_) => !guest.chat_waits.is_empty(),
+            S::ChatCommand(_) | S::ChatCommandSigned(_) => !guest.chat_waits.is_empty(),
             _ => false,
         };
         if !waits {

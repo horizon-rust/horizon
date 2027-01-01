@@ -169,7 +169,7 @@ fn a_message_command_resolves_selectors_only_for_a_source_that_may_use_them() {
     assert_eq!(shown(&alice), ["waves at @p"]);
 }
 
-/// The signed chat a client was shown.
+/// The signed chat a client was shown, and the replies to its `/list`.
 fn signed_lines(rx: &mpsc::Receiver<Out>) -> Vec<String> {
     let mut out = Vec::new();
     for sent in rx.try_iter() {
@@ -183,10 +183,15 @@ fn signed_lines(rx: &mpsc::Receiver<Out>) -> Vec<String> {
             let Ok(id) = reader.varint() else {
                 continue;
             };
-            if let Ok(Clientbound::PlayerChat(p)) = Clientbound::decode(id, reader.rest())
-                && p.signature.is_some()
-            {
-                out.push(p.content);
+            match Clientbound::decode(id, reader.rest()) {
+                Ok(Clientbound::PlayerChat(p)) if p.signature.is_some() => out.push(p.content),
+                Ok(Clientbound::SystemChat(p)) => {
+                    let json = horizon_client::scoreboard::tag_to_json(&p.content);
+                    if json["translate"] == "commands.list.players" {
+                        out.push("/list".into());
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -194,7 +199,8 @@ fn signed_lines(rx: &mpsc::Receiver<Out>) -> Vec<String> {
 }
 
 /// A signed command's arguments join the sender's chain when the game runs it, after the hub's
-/// pass: the chat behind it, held with it for the services' keys, must not go first.
+/// pass: the chat behind it, held with it for the services' keys, must not go first. Nor may an
+/// unsigned command sent after it.
 #[test]
 #[ignore = "daily"]
 fn chat_behind_a_signed_command_keeps_its_place_once_the_services_keys_arrive() {
@@ -211,6 +217,8 @@ fn chat_behind_a_signed_command_keeps_its_place_once_the_services_keys_arrive() 
     }));
     let mut resources = None;
     let (mut game, alice, bob) = server_with(&mut resources, Some(secure.clone()));
+    // Or `/list` is an unknown command to a player who is no operator.
+    game.set_allow_commands(true);
 
     let (expires_at, key) = (i64::MAX / 2, player.public_der());
     let mut owned = u128::from(BOB).to_be_bytes().to_vec();
@@ -262,6 +270,9 @@ fn chat_behind_a_signed_command_keeps_its_place_once_the_services_keys_arrive() 
         })
     };
     let (hello, bye) = (say("hello"), say("bye"));
+    let list = S::ChatCommand(play::ChatCommand {
+        command: "list".into(),
+    });
 
     let tick = |game: &mut Game<'_>, packets: Vec<S>| {
         game.lan.as_mut().unwrap().hub.update_guest(BOB, |g| {
@@ -275,15 +286,18 @@ fn chat_behind_a_signed_command_keeps_its_place_once_the_services_keys_arrive() 
         }
     };
     // Each on its own tick, all before the keys.
-    for packet in [session, waves, bows, hello] {
+    for packet in [session, waves, list, bows, hello] {
         tick(&mut game, vec![packet]);
     }
     assert!(signed_lines(&alice).is_empty());
+    assert!(signed_lines(&bob).is_empty());
     answer.send(vec![services.public.clone()]).unwrap();
     assert_eq!(secure.keys().len(), 1);
     tick(&mut game, Vec::new());
     tick(&mut game, vec![bye]);
-    for rx in [&alice, &bob] {
-        assert_eq!(signed_lines(rx), ["waves", "bows", "hello", "bye"]);
-    }
+    assert_eq!(signed_lines(&alice), ["waves", "bows", "hello", "bye"]);
+    assert_eq!(
+        signed_lines(&bob),
+        ["waves", "/list", "bows", "hello", "bye"]
+    );
 }
