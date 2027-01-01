@@ -700,8 +700,7 @@ impl SaveDir {
             return Ok(None);
         };
         let tables = self.tables.get().map(|t| &**t);
-        let Some(mut proto) = decode_proto(&root, registry, biomes, tables, self.shape)
-        else {
+        let Some(mut proto) = decode_proto(&root, registry, biomes, tables, self.shape) else {
             if self.backend.is_none() && self.decode_full_chunk(&root, registry, biomes).is_some() {
                 return Err(Unread { whole: true });
             }

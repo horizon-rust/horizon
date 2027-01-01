@@ -348,8 +348,14 @@ impl VanillaTerrain {
             self.biome_map.get(id.0 as usize) == Some(&0)
         };
         moved > 0
-            && saved.iter().take(moved).all(|section| section.is_uniform(0))
-            && !chunk.noise_biome_sections().take(moved).all(|s| s.iter().all(filler))
+            && saved
+                .iter()
+                .take(moved)
+                .all(|section| section.is_uniform(0))
+            && !chunk
+                .noise_biome_sections()
+                .take(moved)
+                .all(|s| s.iter().all(filler))
     }
     /// Generated native entities use their declared type; undeclared signs
     /// keep their template's vanilla type and start with editable text.
