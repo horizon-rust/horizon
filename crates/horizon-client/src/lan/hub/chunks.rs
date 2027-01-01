@@ -39,6 +39,8 @@ pub(super) const HORIZON_MAX_CHUNKS_PER_TICK: f32 = 512.0;
 /// loading a saved world is not held to 64 columns a tick: at render distance 32 that alone takes two
 /// seconds. Nothing in normal travel reaches either figure.
 pub(super) const MEMORY_CHUNKS_PER_TICK: f32 = 128.0;
+/// Queued columns looked at for a batch between two ticks.
+const BETWEEN_TICKS_LOOKS: usize = 1024;
 
 pub(super) fn chunk_excess_pings(g: &Guest) -> u64 {
     let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
@@ -364,29 +366,56 @@ impl Hub {
     /// keep their order. The far ring's chunks the level doesn't hold go as
     /// the save's readers made them.
     pub(super) fn update_chunks(&mut self, ctx: &TickCtx) {
-        self.update_chunks_in(&*ctx.world, ctx.streaming);
+        self.update_chunks_in(&*ctx.world, ctx.streaming, false);
+    }
+
+    /// Between ticks: what became ready since the last batch goes to the game's own player, so that
+    /// a load is not held to one batch a tick. Vanilla's sender runs in the tick, but how many
+    /// columns it gets ready by then is down to its speed. Nothing else is sent here, and nothing at
+    /// all while something watches or changes what is sent.
+    pub fn send_ready_chunks(&mut self, world: &World, streaming: &crate::streaming::Streaming) {
+        if self.chunk_watches.recording() || self.terrain_active() {
+            return;
+        }
+        self.update_chunks_in(world, Some(streaming), true);
+        let own = (self.guests.iter()).filter(|g| g.address == super::conn::MEMORY_ADDRESS);
+        super::conn::flush_all(own.map(|g| &g.sender));
     }
     pub(super) fn update_chunks_in(
         &mut self,
         world: &World,
         streaming: Option<&crate::streaming::Streaming>,
+        between: bool,
     ) {
-        self.prepare_terrain_pass();
-        if let Some(far) = self.far.as_mut() {
-            far.poll();
+        if !between {
+            self.prepare_terrain_pass();
+            if let Some(far) = self.far.as_mut() {
+                far.poll();
+            }
         }
         let watching = self.chunk_watches.recording();
         let mut batches = Vec::new();
         let terrain_active = self.terrain_active();
         for i in 0..self.guests.len() {
             if self.watches(&self.guests[i]) && !self.guests[i].credits_pending {
-                let moved =
-                    terrain_active && self.guests[i].center != Some(self.guests[i].view_chunk());
-                self.update_view(i, watching);
-                if moved || terrain_active && self.ticks <= self.guests[i].placed_at + 1 {
-                    self.warm_first_terrain(i, world, streaming);
+                if between {
+                    // Only the loaded game's own player, whose view the tick has set.
+                    let g = &self.guests[i];
+                    if g.address != super::conn::MEMORY_ADDRESS
+                        || !g.loaded
+                        || g.center != Some(g.view_chunk())
+                    {
+                        continue;
+                    }
+                } else {
+                    let moved = terrain_active
+                        && self.guests[i].center != Some(self.guests[i].view_chunk());
+                    self.update_view(i, watching);
+                    if moved || terrain_active && self.ticks <= self.guests[i].placed_at + 1 {
+                        self.warm_first_terrain(i, world, streaming);
+                    }
                 }
-                if let Some(batch) = self.next_batch(i, world, streaming) {
+                if let Some(batch) = self.next_batch(i, world, streaming, between) {
                     batches.push((i, batch));
                 }
             }
@@ -731,6 +760,7 @@ impl Hub {
         i: usize,
         world: &'w World,
         streaming: Option<&crate::streaming::Streaming>,
+        between: bool,
     ) -> Option<Batch<'w>> {
         let spare = self.far.as_ref().is_some_and(|far| far.spare());
         let budget = self.guests.update(i, |g| {
@@ -798,6 +828,12 @@ impl Hub {
             .chunk_queue
             .iter()
             .enumerate()
+            // Between ticks only the front of the queue, nearest first, where the ready ones are.
+            .take(if between {
+                BETWEEN_TICKS_LOOKS
+            } else {
+                usize::MAX
+            })
             .filter_map(|(idx, key)| Some((idx, &**world.chunks.get(key)?)))
             .filter(|(_, c)| ready(c))
             .take(if rules.is_some() {
@@ -811,7 +847,8 @@ impl Hub {
         let mut far = Vec::new();
         let mut cursor = g.far_cursor;
         let mut retry = None;
-        if let (Some(ring), Some((cx, cz))) = (self.far.as_mut(), g.center) {
+        let ring = self.far.as_mut().filter(|_| !between);
+        if let (Some(ring), Some((cx, cz))) = (ring, g.center) {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
@@ -905,11 +942,13 @@ impl Hub {
         // `update_chunks` subtracts the batch. Covering the near columns keeps that from going
         // negative, so the next tick's `.min(chunks_per_tick)` cap holds again.
         self.guests.update(i, |g| {
-            g.far_cursor = cursor;
-            g.far_retry = retry;
-            // This scan took the deferred turn, if any; an encode rejection in
-            // `update_chunks` sets it again for the next one.
-            g.far_retry_deferred = false;
+            if !between {
+                g.far_cursor = cursor;
+                g.far_retry = retry;
+                // This scan took the deferred turn, if any; an encode rejection in
+                // `update_chunks` sets it again for the next one.
+                g.far_retry_deferred = false;
+            }
             if burst {
                 g.batch_quota = g.batch_quota.max(near.len() as f32);
             }

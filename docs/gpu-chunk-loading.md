@@ -1,20 +1,21 @@
 # Chunk loading on the GPU
 
 **GPU Chunk Loading** (Performance, "Chunk loading"; `gpuChunkLoading` in `horizon-graphics.txt`; off by default)
-makes new terrain in compute shaders. The results
-are the CPU's: every block, biome and heightmap. It applies from the next world load.
+makes new terrain and lights new columns in compute shaders. The results
+are the CPU's: every block, biome, heightmap and light level. It applies from the next world load.
 
 | Step | Where | Falls back to the CPU |
 | --- | --- | --- |
 | Terrain: density, aquifers, ore veins, carvers, biomes, surface rules, heightmaps | `horizon-gpu-terrain` | mods' dimensions, changed worldgen the shaders don't know, chunks next to ones from before 1.18 |
 | Structures and features (ores, trees, ...): decoration | CPU | always there |
+| Light of whole new columns | `horizon-client-render/src/streaming/gpu_light.rs` | light changes in loaded chunks, columns of more than 24 sections, blocks with a dampening other than 0, 1 and 15 |
 
 The Overworld, the Nether and the End each have their own shaders, opened when the level first loads.
 
-In single player the server's level makes the chunks. The client's level meshes them. Light and meshes are made on the CPU.
+In single player the server's level makes and lights the chunks. The client's level meshes them, on the CPU.
 
 The shaders write and read sections in the layouts the CPU stores them in (palette and packed indices, block biomes),
-so a worker only copies words.
+so a worker only copies words. A light job that finds every batch in use waits for one, rather than go to the CPU.
 
 Terrain is made in tiles, two at a time: a tile's passes wait for each other, so one alone leaves the GPU partly idle.
 The second has buffers and a queue of its own (`Kit::twin`). Without memory for it, tiles are made one at a time.
@@ -36,11 +37,12 @@ The second terrain tile takes 140 to 212 MB of video memory.
 
 - **The shaders are exact.** `tools/gpu_shaders.py` forbids contraction in every float operation and fixes the rounding.
   Java's `Math` is done in integers or `f64` where `f32` would differ.
-- **A device proves itself.** Until a program has made enough results on this device and driver (512 chunks), the CPU makes them too, they are compared, and the CPU's are used. The CPU always fills its own biome
+- **A device proves itself.** Until a program has made enough results on this device and driver (512 chunks, 512
+  columns), the CPU makes them too, they are compared, and the CPU's are used. The CPU always fills its own biome
   cache so a rejected GPU result cannot affect a later comparison.
 - **Changed data proves itself again.** The proof belongs to the finished shaders, with the level's numbers and tables in
   them. A data pack that changes a single number of the terrain starts a proof of its own.
-- **Proven programs are still sampled.** One chunk of every 16x16 square is compared, at
+- **Proven programs are still sampled.** One chunk of every 16x16 square is compared for terrain and light, at
   another place in each square, and one more in every terrain tile. The place depends only on the chunk's position.
   Once a program has made 10,000 chunks in one session without a mismatch, that drops to one chunk of every
   64x64, and stays so until the shaders or driver change.
@@ -100,19 +102,20 @@ last ones are still on their way to the disk then, so also count until the last 
 
 ### Each stage by itself
 
-`HORIZON_GPU_STAGES` picks the stages, for measuring: `terrain` is the only one so far.
+`HORIZON_GPU_STAGES` picks the stages, for measuring: `terrain` and `light`, with a comma between.
 2026-12-31, Ryzen 5 5600X, RTX 4060, Linux, `fast` profile. Render distance 32, medians of three.
 
-| | Off | Terrain |
-| --- | ---: | ---: |
-| Teleport to new terrain, two places | 3.81 / 5.37 s | 2.15 / 2.52 s |
-| Flying: average / 1% low FPS | 780 / 257 | 803 / 291 |
-| At rest: average / 1% low FPS | 1,039 / 562 | 1,039 / 580 |
-| Peak video memory over idle | 529 MB | 788 MB |
-| New world, first launch, until the whole view is drawn | 7.13 s | 7.33 s |
-| New world, shaders compiled | 5.12 s | 4.58 s |
+| | Off | Terrain | Terrain, light |
+| --- | ---: | ---: | ---: |
+| Teleport to new terrain, two places | 3.81 / 5.37 s | 2.15 / 2.52 s | 1.82 / 2.42 s |
+| Flying: average / 1% low FPS | 780 / 257 | 803 / 291 | 788 / 286 |
+| At rest: average / 1% low FPS | 1,039 / 562 | 1,039 / 580 | 1,030 / 549 |
+| Peak video memory over idle | 529 MB | 788 MB | 826 MB |
+| New world, first launch, until the whole view is drawn | 7.13 s | 7.33 s | 7.31 s |
+| New world, shaders compiled | 5.12 s | 4.58 s | 4.67 s |
 
-`/pregen` over 40,401 chunks, saved chunks a second, medians of two to six runs: 1,869 off, 3,985 with terrain.
+`/pregen` over 40,401 chunks, saved chunks a second, medians of two to six runs: 1,869 off, 3,985 with terrain, 4,450 with terrain and
+light.
 
 `VmRSS` counts the driver's host-visible memory twice, as file and as shared pages. Counted once (`RssAnon` + `RssFile`),
 terrain takes 216 MB more RAM than the setting off at render distance 32.
@@ -131,8 +134,7 @@ At any speed, a worker that ends a decoration goes on with one that waited for i
 decorations at 600 blocks a second spent 40% of its time waiting for a worker. None of this changes the order chunks are
 decorated in.
 
-2027-01-01, render distance 32, 60 FPS cap, 10 s flights, means of three in turn, Ryzen 5 5600X, RTX 4060. The
-setting also made light on the GPU then, which is a later part. "In view"
+2027-01-01, render distance 32, 60 FPS cap, 10 s flights, means of three in turn, Ryzen 5 5600X, RTX 4060. "In view"
 counts chunks whose meshes are all made, against the full view at rest:
 
 | Blocks a second, setting | In view ahead: before | after | Whole view: before | after | 1% low FPS: before | after |

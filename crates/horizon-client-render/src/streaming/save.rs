@@ -20,13 +20,14 @@ impl Streaming {
             .aborted
             .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut queue) = self.shared.queue.lock() {
-            let saves: Vec<_> = std::mem::take(&mut queue.pending)
-                .into_vec()
-                .into_iter()
-                .filter(|item| matches!(item.job, Job::Save(..)))
-                .collect();
+            let queued = std::mem::take(&mut queue.pending).into_vec();
+            let (saves, others): (Vec<_>, Vec<_>) =
+                (queued.into_iter()).partition(|item| matches!(item.job, Job::Save(..)));
             queue.pending = BinaryHeap::from(saves);
             queue.cancelled_meshes.clear();
+            drop(queue);
+            // Without the lock: a GPU result that goes can put jobs that waited for it in the queue.
+            drop(others);
         }
         self.generating.clear();
         self.failed.clear();

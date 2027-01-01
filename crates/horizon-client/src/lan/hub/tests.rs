@@ -4633,14 +4633,35 @@ fn slow_batch_feedback_only_paces_socket_guests() {
             g.chunk_queue = vec![(0, 0), (-1, 0), (0, -1), (-1, -1)];
             g.unacknowledged = 1;
         });
-        assert!(hub.next_batch(0, &world, None).is_none());
+        assert!(hub.next_batch(0, &world, None, false).is_none());
         tick_packet(
             &mut hub,
             &mut world,
             S::ChunkBatchReceived(play::ChunkBatchReceived { chunks_per_tick }),
         );
-        let batch = hub.next_batch(0, &world, None).expect("ack frees a batch");
+        let batch = hub
+            .next_batch(0, &world, None, false)
+            .expect("ack frees a batch");
         assert_eq!(batch.near.len(), expected, "{address}");
+    }
+}
+
+/// Between two ticks what is ready goes to the game's own player, and to no one else.
+#[test]
+fn ready_chunks_go_between_ticks_to_the_games_own_player_only() {
+    let world = floor_at(0);
+    let socket = "127.0.0.1:25565".parse().unwrap();
+    for (address, left) in [(crate::lan::conn::MEMORY_ADDRESS, 0), (socket, 2)] {
+        let (mut hub, _rx) = hub_with_a_guest();
+        hub.ticks = 3;
+        hub.guests.update(0, |g| {
+            g.address = address;
+            g.loaded = true;
+            g.center = Some(g.view_chunk());
+            g.chunk_queue = vec![(0, 0), (-1, 0)];
+        });
+        hub.update_chunks_in(&world, None, true);
+        assert_eq!(hub.guests[0].chunk_queue.len(), left, "{address}");
     }
 }
 
@@ -4708,7 +4729,9 @@ fn the_memory_connection_is_sent_128_chunks_a_tick() {
             hub.guests.update(0, |g| g.chunk_queue.push((x, z)));
         }
         hub.guests.update(0, |g| g.batch_quota = 0.0);
-        let batch = hub.next_batch(0, &world, None).expect("a batch is due");
+        let batch = hub
+            .next_batch(0, &world, None, false)
+            .expect("a batch is due");
         assert_eq!(batch.near.len(), expected, "{address}");
     }
 }
@@ -4792,7 +4815,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
     }
 
     let batch = hub
-        .next_batch(0, &world, None)
+        .next_batch(0, &world, None, false)
         .expect("the first view sends");
     assert_eq!(
         batch.near.len(),
@@ -4810,7 +4833,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
         g.loaded = true;
     });
     let loaded = hub
-        .next_batch(0, &world, None)
+        .next_batch(0, &world, None, false)
         .expect("a loaded client still receives chunks");
     assert_eq!(loaded.near.len(), 64, "PlayerLoaded puts the cap back");
 
@@ -4824,7 +4847,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
         g.batch_quota = 0.0;
     });
     let socket = hub
-        .next_batch(0, &world, None)
+        .next_batch(0, &world, None, false)
         .expect("a socket guest still receives chunks");
     assert_eq!(socket.near.len(), 64, "a socket guest keeps the quota");
 
@@ -4841,7 +4864,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
         g.batch_quota = 0.0;
     });
     let respawn = hub
-        .next_batch(0, &world, None)
+        .next_batch(0, &world, None, false)
         .expect("a respawned player still receives chunks");
     assert_eq!(
         respawn.near.len(),
@@ -4860,7 +4883,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
         g.chunk_queue.truncate(71);
     });
     let seventy = hub
-        .next_batch(0, &world, None)
+        .next_batch(0, &world, None, false)
         .expect("seventy ready columns send");
     assert_eq!(seventy.near.len(), 70);
     assert!(seventy.near.iter().all(|(_, c)| c.lit));
@@ -4869,7 +4892,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
         g.unacknowledged = g.max_unacknowledged;
     });
     assert!(
-        hub.next_batch(0, &world, None).is_none(),
+        hub.next_batch(0, &world, None, false).is_none(),
         "too many batches still waiting sends nothing"
     );
 
@@ -4878,7 +4901,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
     });
     hub.ticks = hub.guests[0].placed_at + 1;
     assert!(
-        hub.next_batch(0, &world, None).is_none(),
+        hub.next_batch(0, &world, None, false).is_none(),
         "the tick after placement still waits"
     );
     let memory = hub.guests[0].address;
@@ -4887,7 +4910,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
         g.address = ([127, 0, 0, 1], 1).into();
     });
     assert!(
-        hub.next_batch(0, &world, None).is_some(),
+        hub.next_batch(0, &world, None, false).is_some(),
         "a Horizon client's chunks do not wait"
     );
     hub.guests.update(0, |g| {
@@ -4903,7 +4926,7 @@ fn memory_connection_first_view_sends_every_ready_column() {
         g.far_queue.clear();
     });
     assert!(
-        hub.next_batch(0, &world, None).is_none(),
+        hub.next_batch(0, &world, None, false).is_none(),
         "an empty queue sends nothing"
     );
 }

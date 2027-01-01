@@ -405,7 +405,9 @@ fn a_busy_server_sends_no_one_more_than_64_columns_a_tick() {
             (g.far_cursor, g.far_retry) = (0, None);
             g.far_queue = columns.clone();
         });
-        let batch = hub.next_batch(0, &world, None).expect("columns to send");
+        let batch = hub
+            .next_batch(0, &world, None, false)
+            .expect("columns to send");
         assert_eq!(batch.far.len(), sent, "time to spare: {spare}");
     }
 }

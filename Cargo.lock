@@ -2711,6 +2711,7 @@ dependencies = [
  "horizon-command",
  "horizon-controllers",
  "horizon-core",
+ "horizon-gpu-compute",
  "horizon-guest-stack",
  "horizon-hdr",
  "horizon-hooks",

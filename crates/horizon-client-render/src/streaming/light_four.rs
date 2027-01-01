@@ -64,6 +64,10 @@ impl Streaming {
         if self.own.is_some() || !self.failed.is_empty() || self.alias.is_some() {
             return Lighting::Alone;
         }
+        // The GPU lights a column at a time, many in a batch.
+        if self.shared.gpu_light.get().is_some_and(|gpu| gpu.is_open()) {
+            return Lighting::Alone;
+        }
         let (first_x, first_z) = (x & !1, z & !1);
         let square = square_of(first_x, first_z);
         let first_time = |key: &(i32, i32)| {

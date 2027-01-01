@@ -1,0 +1,79 @@
+// One round: the cells with light >= 15 - round_, from those with one more. Round 0 is the sources. A workgroup per
+// active section and kind of light.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 128) in;
+shared uint now[128];
+
+uint id, kind;
+const uint LOW = 0x00010001u;
+
+// The neighbour's cells of the round before.
+uint beside(uint n, uint w) {
+    if (n == NONE) return 0u;
+    uint at = place[n * 2u + kind];
+    if (at != NONE) return levels[(at * 15u + round_ - 1u) * W + w];
+    return kind == 0u && (lit[n] & 1u) != 0u ? source[n * W + w] : 0u;
+}
+uint closed_at(uint n, uint set, uint w) {
+    return (sections[n].flags & EDGES) != 0u ? bits_at(sections[n].slot, set, w) : 0u;
+}
+// Cells that emit `level` or more.
+uint emitted(uint slot, uint w, uint level) {
+    uint more = 0u, same = 0xffffffffu;
+    for (uint k = 4u; k-- > 0u;) {
+        uint e = bits_at(slot, EMIT + k, w);
+        if ((level >> k & 1u) != 0u) same &= e;
+        else {
+            more |= same & e;
+            same &= ~e;
+        }
+    }
+    return more | same;
+}
+void main() {
+    uint entry = active_[gl_WorkGroupID.x], w = gl_LocalInvocationIndex;
+    id = entry & 0x7fffffffu;
+    kind = entry >> 31;
+    Section s = sections[id];
+    uint out_at = (gl_WorkGroupID.x * 15u + round_) * W + w;
+    bool emits = kind == 1u && (s.flags & EMITS) != 0u;
+    if (round_ == 0u) {
+        levels[out_at] = kind == 0u ? ((lit[id] & 1u) != 0u ? source[id * W + w] : 0u)
+            : emits ? emitted(s.slot, w, 15u) : 0u;
+        return;
+    }
+    uint me = levels[out_at - W];
+    now[w] = me;
+    barrier();
+    uint sy = id % H, y = w >> 3, zp = w & 7u;
+    uint to_west = around(id, -1, 0, sy), to_north = around(id, 0, -1, sy);
+    uint west = beside(to_west, w), east = beside(around(id, 1, 0, sy), w);
+    uint north = zp > 0u ? now[w - 1u] : beside(to_north, w + 7u);
+    uint south = zp < 7u ? now[w + 1u] : beside(around(id, 0, 1, sy), w - 7u);
+    uint below = y > 0u ? now[w - 8u] : beside(sy > 0u ? id - 1u : NONE, w + 120u);
+    uint above = y < 15u ? now[w + 8u] : beside(sy + 1u < H ? id + 1u : NONE, w - 120u);
+    // What comes in through each face, before what closes it.
+    west = (me & 0x7fff7fffu) << 1 | (west >> 15 & LOW);
+    east = (me >> 1 & 0x7fff7fffu) | (east & LOW) << 15;
+    north = me << 16 | north >> 16;
+    south = me >> 16 | south << 16;
+    if ((s.flags & EDGES) != 0u) {
+        uint x_ = bits_at(s.slot, BLOCK_X, w), z_ = bits_at(s.slot, BLOCK_Z, w);
+        east &= ~x_;
+        west &= ~((x_ & 0x7fff7fffu) << 1);
+        south &= ~z_;
+        north &= ~(z_ << 16);
+        above &= ~bits_at(s.slot, BLOCK_Y, w);
+        if (y > 0u) below &= ~bits_at(s.slot, BLOCK_Y, w - 8u);
+        if (zp > 0u) north &= ~(bits_at(s.slot, BLOCK_Z, w - 1u) >> 16);
+    }
+    if (to_west != NONE) west &= ~(closed_at(to_west, BLOCK_X, w) >> 15 & LOW);
+    if (zp == 0u && to_north != NONE) north &= ~(closed_at(to_north, BLOCK_Z, w + 7u) >> 16);
+    if (y == 0u && sy > 0u) below &= ~closed_at(id - 1u, BLOCK_Y, w + 120u);
+    uint open = s.slot != NONE ? bits_at(s.slot, OPEN, w) : (s.flags & PASS) != 0u ? 0xffffffffu : 0u;
+    uint next = me | open & (west | east | north | south | below | above);
+    if (emits) next |= emitted(s.slot, w, 15u - round_);
+    levels[out_at] = next;
+}

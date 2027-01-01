@@ -56,6 +56,8 @@ mod forced;
 mod forced_cover;
 mod forced_ring;
 mod generation_scan;
+pub mod gpu_batches;
+mod gpu_light;
 mod heading;
 pub mod immediate_mesh;
 mod job_order;
@@ -403,15 +405,28 @@ impl Streaming {
         ));
         Self::with_workers(generator, context, threads, workers)
     }
-    /// Keeps enough chunks and decorations under way for terrain from the GPU (docs/gpu-chunk-loading.md).
-    /// `folder` is where compiled shaders are kept. With `compare`, the CPU does it all too, and its results
-    /// are used.
+    /// Lights new columns on the GPU from when it is ready (docs/gpu-chunk-loading.md), or says in the log why not. `folder` is where compiled shaders
+    /// are kept. With `compare`, the CPU does it all too, and its results are used.
     pub fn use_gpu(&mut self, folder: &std::path::Path, compare: bool) {
         self.gpu = Some((folder.into(), compare));
+        if !self.remote && horizon_gpu_compute::does("light") {
+            let tables = self.shared.context.read().unwrap().light.clone();
+            match gpu_light::GpuLight::open(&tables, folder.into(), compare) {
+                Ok(gpu) => drop(self.shared.gpu_light.set(gpu)),
+                Err(why) => log::info!("Horizon: no light on the GPU: {why}"),
+            }
+        }
     }
     /// Whether the level loads chunks on the GPU, as far as that can.
     pub fn uses_gpu(&self) -> bool {
         self.gpu.is_some()
+    }
+    /// Whether the level has a running GPU light program.
+    pub fn on_gpu(&self) -> bool {
+        self.shared
+            .gpu_light
+            .get()
+            .is_some_and(gpu_light::GpuLight::is_open)
     }
     fn with_workers<G: ChunkGenerator>(
         generator: Arc<G>,
@@ -757,11 +772,10 @@ impl Streaming {
     /// `LevelExtractor.allChanged`: discard mesh work made before the reload and
     /// rebuild every loaded, lit section.
     pub fn reload_sections(&mut self, world: &mut World) {
-        self.shared
-            .queue
-            .lock()
-            .unwrap()
-            .retain(|job| !matches!(job.job, Job::Mesh(..)));
+        let mut queue = self.shared.queue.lock().unwrap();
+        let stale = queue.release(|job| !matches!(job.job, Job::Mesh(..)));
+        drop(queue);
+        drop(stale);
         self.meshing.clear();
         self.compile_started.clear();
         Self::mark_loaded_sections_dirty(world, self.lit.columns());
@@ -891,7 +905,10 @@ impl Streaming {
         if !gone.is_empty()
             && let Ok(mut queue) = self.shared.queue.lock()
         {
-            release_columns(&mut queue, gone);
+            let released = release_columns(&mut queue, gone);
+            drop(queue);
+            // Without the lock: a GPU result that goes can put jobs that waited for it in the queue.
+            drop(released);
         }
         let mut removed_snapshot = false;
         for &(x, z) in gone {

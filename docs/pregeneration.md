@@ -57,7 +57,7 @@ players see the pregenerated chunks past `view_distance` as well: that ring only
   server thread (`jobs::Pool::lend_core`). They give it back at the first tick with a player on whose
   first view was sent, once the jobs at hand end. A worker count someone chose is never exceeded, and a core reserved with
   `HORIZON_SERVER_CORE=1` stays the server thread's.
-- With [GPU Chunk Loading](gpu-chunk-loading.md) on, the game makes the chunks on the GPU.
+- With [GPU Chunk Loading](gpu-chunk-loading.md) on, the game makes and lights the chunks on the GPU.
   Dedicated servers use the CPU.
 
 The chunks of the band's outer ring are finished (FULL) but not lit, as at the edge of what a player has

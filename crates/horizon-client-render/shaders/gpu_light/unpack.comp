@@ -1,0 +1,71 @@
+// One workgroup per section with bits of its own: which cells light enters, which let the sky through, which faces
+// towards +x, +y and +z are closed, and the four bits of the light each cell emits.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 128) in;
+layout(std430, binding = 14) readonly buffer Slots { uint slot_section[]; };
+shared uint cells_[4096];
+
+uint field(uint base, uint bits, uint word, uint shift) {
+    uint lo = data[base + word * 2u], hi = data[base + word * 2u + 1u];
+    uint v = shift >= 32u ? hi >> (shift - 32u) : shift + bits > 32u ? lo >> shift | hi << (32u - shift) : lo >> shift;
+    return v & ((1u << bits) - 1u);
+}
+uint info_of(Section s, uint v) { return info[(s.flags & GLOBAL) != 0u ? v : data[s.palette + v]]; }
+uint cell(uint id, uint i) {
+    Section s = sections[id];
+    uint bits = s.flags & BITS;
+    if (bits == 0u) return s.palette;
+    uint per = 64u / bits;
+    return info_of(s, field(s.words, bits, i / per, i % per * bits));
+}
+bool closed(uint a, uint b, uint direction) {
+    a = a >> 4 & 0xfffu;
+    b = b >> 4 & 0xfffu;
+    if ((a | b) == 0u) return false;
+    uint at = a * types + b;
+    return (masks[at >> 2] >> ((at & 3u) * 8u + direction) & 1u) != 0u;
+}
+void main() {
+    uint id = slot_section[gl_WorkGroupID.x + first], w = gl_LocalInvocationIndex;
+    Section s = sections[id];
+    uint bits = s.flags & BITS, base = s.slot * SETS * W + w;
+    uint open = 0u, sky = 0u, emit[4] = uint[](0u, 0u, 0u, 0u);
+    uint per = bits == 0u ? 1u : 64u / bits, i = w * 32u, word = i / per, at = i % per;
+    for (uint j = 0u; j < 32u; j++) {
+        uint v = s.palette;
+        if (bits != 0u) {
+            v = info_of(s, field(s.words, bits, word, at * bits));
+            if (++at == per) {
+                at = 0u;
+                word++;
+            }
+        }
+        cells_[i + j] = v;
+        uint dampening = v & 15u;
+        open |= uint(dampening < 15u) << j;
+        sky |= uint(dampening == 0u) << j;
+        for (uint k = 0u; k < 4u; k++) emit[k] |= (v >> (16u + k) & 1u) << j;
+    }
+    bits_[base + OPEN * W] = open;
+    bits_[base + SKY * W] = sky;
+    if ((s.flags & EMITS) != 0u)
+        for (uint k = 0u; k < 4u; k++) bits_[base + (EMIT + k) * W] = emit[k];
+    if ((s.flags & EDGES) == 0u) return;
+    barrier();
+    uint sy = id % H, to_east = around(id, 1, 0, sy), to_south = around(id, 0, 1, sy);
+    uint closed_x = 0u, closed_y = 0u, closed_z = 0u;
+    for (uint j = 0u; j < 32u; j++) {
+        uint c = i + j, a = cells_[c], b;
+        b = (c & 15u) != 15u ? cells_[c + 1u] : to_east != NONE ? cell(to_east, c - 15u) : 0u;
+        closed_x |= uint(closed(a, b, 5u)) << j;
+        b = c >> 8 != 15u ? cells_[c + 256u] : sy + 1u < H ? cell(id + 1u, c - 3840u) : 0u;
+        closed_y |= uint(closed(a, b, 1u)) << j;
+        b = (c >> 4 & 15u) != 15u ? cells_[c + 16u] : to_south != NONE ? cell(to_south, c - 240u) : 0u;
+        closed_z |= uint(closed(a, b, 3u)) << j;
+    }
+    bits_[base + BLOCK_X * W] = closed_x;
+    bits_[base + BLOCK_Y * W] = closed_y;
+    bits_[base + BLOCK_Z * W] = closed_z;
+}
