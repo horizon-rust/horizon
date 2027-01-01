@@ -322,6 +322,30 @@ pub fn plan_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Select
     }
 }
 
+/// The level the selectors of [`plan_selectors`] look in, for the command `root` sent from the level `from`: an
+/// `execute` may go to another one first (`execute in <level> as @a[distance=..]`).
+pub fn selector_level(root: &Context, from: Dim) -> Dim {
+    let mut level = from;
+    if root.literals.first().map(String::as_str) != Some("execute") {
+        return level;
+    }
+    let mut next = Some(root);
+    while let Some(c) = next {
+        match c
+            .literals
+            .iter()
+            .map(String::as_str)
+            .find(|w| *w != "execute")
+        {
+            Some("as" | "at") => break,
+            Some("in") => level = level_arg(c, "dimension").unwrap_or(level),
+            _ => {}
+        }
+        next = c.child.as_deref();
+    }
+    level
+}
+
 /// A selector that picks a few players by where they stand or at random (`@p`, `@r`, `limit=`, `sort=`) and
 /// whose every filter a player in another region can be checked against from the shared roster: the place, the
 /// level and the name.
@@ -382,8 +406,8 @@ fn block_of(host: &dyn RegionScatterHost, ctx: &Context, name: &str) -> Option<[
     }
 }
 
-/// A `clone` level argument, when it names one.
-fn clone_level(ctx: &Context, name: &str) -> Option<Dim> {
+/// The level an argument (of `clone`, or `execute in`) names.
+fn level_arg(ctx: &Context, name: &str) -> Option<Dim> {
     match ctx.get(name) {
         Some(Arg::Resource(id)) => Some(Dim::from_id(id)),
         _ => None,
@@ -431,8 +455,8 @@ pub fn command_home(
                     named = true;
                     let (from, to) = if id == "clone" {
                         (
-                            clone_level(ctx, "sourceDimension").unwrap_or(dim),
-                            clone_level(ctx, "targetDimension").unwrap_or(dim),
+                            level_arg(ctx, "sourceDimension").unwrap_or(dim),
+                            level_arg(ctx, "targetDimension").unwrap_or(dim),
                         )
                     } else {
                         (dim, dim)

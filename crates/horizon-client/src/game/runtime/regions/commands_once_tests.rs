@@ -122,6 +122,31 @@ fn a_command_for_a_place_does_not_run_in_another_level() {
     }
 }
 
+/// The command is typed in the Overworld, and the region with the players is the Nether's.
+#[test]
+#[ignore = "daily"]
+fn a_command_for_a_place_runs_in_the_level_it_names() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|region, _, _, _| {
+            region.dim = Dim::Nether;
+            for conn in [12, 13] {
+                let hub = &mut region.lan.as_mut().unwrap().hub;
+                hub.update_guest(conn, |g| g.dimension = Dim::Nether.id().into())
+                    .unwrap();
+            }
+            let mut server = server_of(region, vec![7]);
+            server.dim = Dim::Overworld;
+            for (level, levels_then) in [("overworld", [0, 0]), ("the_nether", [5, 5])] {
+                server.console_run_line(&format!(
+                    "execute in minecraft:{level} as @a[distance=0..] run experience add @s 5 levels"
+                ));
+                region.run_queued_tasks();
+                assert_eq!(levels([region]), levels_then, "{level}");
+            }
+        });
+    });
+}
+
 /// The server's game has run the command when a player joins it. What waited in a region that hung goes to that game.
 #[test]
 #[ignore = "daily"]

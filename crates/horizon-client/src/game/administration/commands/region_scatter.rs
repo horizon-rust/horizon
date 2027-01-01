@@ -62,7 +62,9 @@ pub(in crate::game) struct Part {
     /// `root` is the rest of an `execute` chain from a test (`if`, `unless`) on what another game holds
     /// (`test_home`): it runs from there, with the source the chain had at the test.
     from_test: bool,
-    /// It is for a place in its sender's level: a region of another level has nothing to do with it.
+    /// The level its selectors look in.
+    level: Dim,
+    /// It is for a place there: a region of another level has nothing to do with it.
     in_level: bool,
 }
 
@@ -315,6 +317,7 @@ impl Game<'_> {
             // Merged with a game it goes to, this one has it already.
             self.note_ran_scatter(id);
         }
+        let level = horizon_gameplay::commands::region_scatter::selector_level(root, src.dim);
         let part = Arc::new(Part {
             id,
             selectors,
@@ -325,6 +328,7 @@ impl Game<'_> {
             pins: self.exec.pins.clone(),
             sums: !routed && self.scatter_sums(root),
             from_test,
+            level,
             in_level,
             holders: if routed {
                 horizon_gameplay::commands::region_scatter::holder_pins(self, root)
@@ -391,7 +395,8 @@ impl Game<'_> {
     /// did. The command finds targets among what this game holds, in its own level.
     pub(in crate::game) fn run_scatter_part(&mut self, part: &Part, answer: Sender<Outcome>) {
         // The server's game, where it waited, has made a region of another level since.
-        if part.in_level && self.regions.link.is_some() && self.dim != part.src.dim {
+        if part.in_level && self.regions.link.is_some() && self.dim != part.level {
+            part.spread.ran_in(self.queue_id());
             let _ = answer.send(Outcome::default());
             return;
         }
@@ -418,7 +423,7 @@ impl Game<'_> {
     fn run_scatter_after(&mut self, part: &Part, uuid: u128, answer: Sender<Outcome>) {
         // A region runs it in its own level: a place in another one means nothing there.
         if self.regions.link.is_some()
-            && self.dim != part.src.dim
+            && self.dim != part.level
             && part.selectors.iter().any(Selector::world_limited)
         {
             let _ = answer.send(Outcome::default());
@@ -701,6 +706,7 @@ impl Game<'_> {
             }
         }
         let tasks = Arc::clone(&self.regions.tasks);
+        let level = p.src.dim;
         let part = Part {
             id: tasks.next_scatter(),
             root: p.root,
@@ -712,6 +718,7 @@ impl Game<'_> {
             holders,
             sums: false,
             from_test: false,
+            level,
             in_level: false,
         };
         self.run_scatter_part(&part, p.answer);
