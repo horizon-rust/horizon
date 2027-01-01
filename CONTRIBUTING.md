@@ -14,6 +14,8 @@ Its API reference comes from this repository's `docs/api/`.
 - **Bugs** belong in [GitHub issues](https://github.com/horizon-rust/horizon/issues). Include the steps to
   reproduce, what you expected, what happened, your Horizon version and your operating system.
 - **Mod-first design.** Keep specialized algorithms in shared Rust libraries and finished features in mods.
+  When moving [an existing client Extra](docs/design/mod-first.md#moving-an-existing-client-extra),
+  explain whether players control a setting or manage a separate package.
   For new mod APIs, platform capabilities or built-in gameplay, [propose the smallest missing primitive](docs/design/mod-first.md)
   before claiming or coding, even for a small PR. Check the [Modding Roadmap](docs/design/mod-api/roadmap.md)
   and [API direction](docs/design/mod-api/direction.md) first.
@@ -151,8 +153,9 @@ and #translations on Horizon's Discord. Never mark machine-written text as revie
 
 ## Claim before you start
 
-For [design work](docs/design/mod-first.md), wait for independent approval of the issue before `/claim`.
-For ordinary work a short issue is enough.
+For [full designs](docs/design/mod-first.md#full-design), wait for independent approval of the issue before `/claim`.
+For ordinary work and [internal integrations](docs/design/mod-first.md#internal-integration) a short issue is enough.
+Link a new internal integration for an existing feature with `Architecture: #123` on the PR for one independent review.
 
 Work is tracked in GitHub issues, and an issue that is assigned is taken (so is one with the `in progress` label:
 claimed on Discord with Kira's `/claim`): pick another, or ask its holder in the thread. Before you start, comment
@@ -205,7 +208,8 @@ it (edited on every push, never repeated): talk to its author in the thread befo
   through a save`. The kind is one of the words below; the area is an area label, several with commas
   (`perf(chunks,rendering): ...`), or leave it out (`docs: ...`). Release notes drop the prefix.
 - **Tick its kind** in the template: `parity` (Horizon now does what vanilla does), `bug` (a crash or breakage),
-  `perf`, `feature` (new for players), `extra` (Horizon-only, off by default), `tooling` or `docs`. A workflow sets
+  `perf`, `feature` (new for players), `extra` (new Horizon feature, off by default), `refactor` (reorganize existing
+  behavior), `tooling` or `docs`. A workflow sets
   that label from the box, else from the title, and area labels (`launcher`, `mobs`, `worldgen`, `rendering`, `translations`...)
   from the title and the paths you change. A size label (`size: XS` up to 50 lines, `S` 150, `M` 500, `L` 3000,
   `XL` over) counts the lines GitHub shows as added and removed outside Markdown, test and translation files: what

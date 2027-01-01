@@ -526,6 +526,39 @@ fn a_region_that_is_let_go_loses_the_players_it_holds_and_no_others() {
     });
 }
 
+/// The server kicks players 12 and 13 in their region, 12 also for a second login. Before the region's next tick
+/// 12 has left and logged in again.
+#[test]
+#[ignore = "daily"]
+fn a_kick_in_another_region_does_not_reach_the_next_login() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|region, mut server, _, _| {
+            let host = region.lan.as_ref().unwrap();
+            host.hub.publish_roster();
+            server.lan = Some(host.region_shell());
+            server.regions.worker = false;
+            server.regions.tasks = Arc::clone(&region.regions.tasks);
+            for uuid in [12, 13] {
+                server.kick_away(uuid, horizon_protocol::text::literal("kicked"));
+            }
+            (server.lan.as_mut().unwrap().hub.away_duplicates).push((12, 12));
+            let dim = region.dim;
+            region.take_player_kit(12, dim).unwrap();
+            let hub = &mut region.lan.as_mut().unwrap().hub;
+            hub.drop_on_the_way(12, &horizon_protocol::text::literal("left"));
+            let mut again = crate::game::native_guest_turn_tests::guest(14, 12);
+            again.placed = true;
+            hub.guests.push(again);
+            hub.publish_roster();
+            server.kick_away_duplicates();
+            region.run_region_tasks();
+            let hub = &region.lan.as_ref().unwrap().hub;
+            let kicked = [13, 14].map(|conn| hub.guest(conn).is_none_or(|g| g.disconnect_pending));
+            assert_eq!(kicked, [true, false]);
+        });
+    });
+}
+
 /// A region that is let go while it takes in a player who waited in its queue does not keep them: they are
 /// disconnected and can log in again.
 #[test]
@@ -583,6 +616,7 @@ fn a_spent_regions_waiting_pearl_goes_back_to_the_server() {
             spent.lan.as_mut().unwrap().ender_pearls.push(
                 crate::game::lan_ender_pearls::WaitingPearl {
                     owner: [0, 0, 0, 1],
+                    conn: 0,
                     dim: Dim::Overworld,
                     chunk: (62, 125),
                     tag,
@@ -3610,7 +3644,7 @@ fn cross_region_teleport_dismounts_vehicle_discards_hook_and_closes_menu() {
                 a.open_block_menu(12, chest_pos.into()),
                 crate::game::lan_actions::MenuOpen::Opened
             );
-            assert_eq!(a.lid_openers.get(&(5, 64, 5)), Some(&1));
+            assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), Some(&1));
 
             // Cross-region teleport guest 12 into region `b`.
             a.teleport_player_task(
@@ -3625,7 +3659,7 @@ fn cross_region_teleport_dismounts_vehicle_discards_hook_and_closes_menu() {
 
             // Source region `a` cleaned up boat rider and chest opener count.
             assert_eq!(a.boat_passengers(boat_id), 0);
-            assert_eq!(a.lid_openers.get(&(5, 64, 5)), None);
+            assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), None);
 
             // Destination region `b` adopts guest 12 with no vehicle, hook, or menu.
             b.run_region_tasks();
@@ -5032,7 +5066,7 @@ fn take_region_back_reregisters_tick_and_sculk_while_preserving_live_state() {
 
             // Live region state advanced beyond the stale saved NBT.
             born.game.world.inhabited.insert(key, 500);
-            born.game.hoppers.insert(
+            born.game.block_activity.hoppers.insert(
                 hopper_pos,
                 crate::game::machines::HopperState::with_cooldown(7),
             );
@@ -5072,7 +5106,10 @@ fn take_region_back_reregisters_tick_and_sculk_while_preserving_live_state() {
                 "live InhabitedTime must not be overwritten by stale saved NBT"
             );
             assert_eq!(
-                a.hoppers.get(&hopper_pos).map(|h| h.cooldown),
+                a.block_activity
+                    .hoppers
+                    .get(&hopper_pos)
+                    .map(|h| h.cooldown),
                 Some(7),
                 "live hopper cooldown must not be overwritten by stale saved NBT"
             );

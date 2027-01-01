@@ -382,13 +382,11 @@ impl<'a> Game<'a> {
             next_entity: 0,
             regions: Default::default(),
             ticked_entities_through: u32::MAX,
-            contact_drops: 0..0,
             particles,
             pickups: Default::default(),
             sign_edit: None,
             book: None,
             book_last_click: None,
-            lectern_pulses: Vec::new(),
             loading_progress: 0.0,
             creation_job: None,
             loading_progress_at: None,
@@ -505,6 +503,7 @@ impl<'a> Game<'a> {
             server_trips: Vec::new(),
             level_teleports: Vec::new(),
             clicked_mob: None,
+            left_entities: Vec::new(),
             teleport_notes: Vec::new(),
             levels: Default::default(),
             level_pass: Default::default(),
@@ -631,7 +630,7 @@ impl<'a> Game<'a> {
             arrow_model: prepared.arrow_model,
             bee_stinger_model: prepared.bee_stinger_model,
             tnts: Default::default(),
-            hoppers: Default::default(),
+            block_activity: Default::default(),
             transactions: Default::default(),
             block_entity_tick_key: None,
             block_entity_tick_items: None,
@@ -650,6 +649,7 @@ impl<'a> Game<'a> {
             loop_states: Default::default(),
             creative_screen: prepared.creative_screen,
             creative_narration: Default::default(),
+            slot_rules: Default::default(),
             creative_features: Arc::default(),
             creative_ignore_text: false,
             control: None,
@@ -791,13 +791,8 @@ impl<'a> Game<'a> {
             guest_use: None,
             use_failed: false,
             block_use_original: Vec::new(),
-            lan_events: Vec::new(),
-            lan_songs: Vec::new(),
-            lan_cushion_breaks: Vec::new(),
-            lan_block_events: Vec::new(),
-            lan_entity_events: Vec::new(),
-            lan_critical_hits: Vec::new(),
-            lan_kinetic_hits: Vec::new(),
+            level_outbox: Default::default(),
+            hub_outbox: Default::default(),
             stabbed: HashMap::new(),
             stabbed_projectiles: HashSet::new(),
             stabbed_crystals: HashSet::new(),
@@ -805,14 +800,13 @@ impl<'a> Game<'a> {
             player_stabs: Vec::new(),
             known_movement: Vec3::ZERO,
             kinetic_feedback: HashMap::new(),
-            lan_global_events: Vec::new(),
-            lid_openers: HashMap::new(),
             lan_acting: None,
             acting_abilities: None,
             native_commands: Default::default(),
             lan_building_boxes: Default::default(),
             save_after_guest_turn: Vec::new(),
             lan_guest_swaps: Vec::new(),
+            command_guest_turn: None,
             provenance_gone: Vec::new(),
             provenance_finished_guests: Vec::new(),
             lan_outer_ridings: Vec::new(),
@@ -1102,6 +1096,10 @@ pub(crate) fn run_with(
             horizon_client::options_file::V::Bool(false),
         );
         early_settings.save(&Game::options_path());
+        // A session an agent drives keeps the size it asked for.
+        if options.agent_session.is_none() {
+            options.window_size = window_size(&early_settings, options.window_size);
+        }
     }
     // Minecraft's constructor opens the narrator; a server has none.
     if options.execution_role.is_client() && options.agent_session.is_none() {

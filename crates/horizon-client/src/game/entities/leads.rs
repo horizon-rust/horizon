@@ -456,18 +456,119 @@ impl Game<'_> {
         {
             return;
         }
-        self.knot_ids.remove(&fence);
+        let knot = self.knot_ids.remove(&fence);
         self.resident_entities
             .knots
             .retain(|knot| knot.fence != fence);
+        if let Some(id) = knot {
+            self.discard_summoned_knot(fence, id);
+        }
+    }
+    /// The fences that the leads on the entities in `ids` hang on.
+    pub(super) fn lead_fences_of(&self, ids: &[u32]) -> Vec<Holder> {
+        let mobs = self.mobs.iter().filter(|m| ids.contains(&m.id));
+        let boats = self.boats.iter().filter(|b| ids.contains(&b.id));
+        mobs.map(|m| m.extra.leash)
+            .chain(boats.map(|b| b.leash))
+            .flatten()
+            .filter(|holder| matches!(holder, Holder::Knot(_)))
+            .collect()
+    }
+    /// Removes the knot `id` on `fence`, which lost its last lead, if it is a summoned one. One
+    /// whose fence is gone waits for its own check, which plays the sound.
+    fn discard_summoned_knot(&mut self, fence: [i32; 3], id: u32) {
+        if self.is_fence(fence) && self.summoned_knots().any(|(summoned, _)| summoned == id) {
+            self.others.retain(|o| o.id != id);
+            self.forget_destroyed_entity(id);
+        }
+    }
+    /// Whether the block at `pos` holds a leash knot (`LeashFenceKnotEntity.survives`).
+    pub(super) fn is_fence(&self, pos: [i32; 3]) -> bool {
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let name = self.res.facts().get(state);
+        let fences = self.res.items().block_tags.get("minecraft:fences");
+        fences.is_some_and(|f| f.contains(&*name.name))
+    }
+    /// The summoned and loaded knots of the level, with their fences.
+    pub(super) fn summoned_knots(&self) -> impl Iterator<Item = (u32, [i32; 3])> + '_ {
+        let summoned = self.others.iter().filter(|o| o.knot_check.is_some());
+        summoned.map(|o| (o.id, o.position.components().map(|v| v.floor() as i32)))
+    }
+    /// `Leashable.tickLeash`: the leads on the summoned knot `id`, which was just killed or
+    /// discarded, fall, or are gone without the `entity_drops` rule.
+    pub(super) fn summoned_knot_removed(&mut self, id: u32) {
+        let Some(fence) = self
+            .knot_ids
+            .iter()
+            .find_map(|(&fence, &knot)| (knot == id).then_some(fence))
+        else {
+            return;
+        };
+        self.knot_ids.remove(&fence);
+        let holder = Some(Holder::Knot(fence));
+        let drop = self
+            .ui
+            .rules
+            .bool_at(horizon_client::gamerules::vanilla::ENTITY_DROPS);
+        let on_knot = self
+            .mobs
+            .iter()
+            .filter(|m| !m.removed && m.extra.leash == holder);
+        for mob in on_knot.map(|m| m.id).collect::<Vec<_>>() {
+            self.break_leash(mob, drop, false);
+        }
+        let boats = self.boats_on(Holder::Knot(fence));
+        self.drop_boat_leashes(&boats, drop);
+    }
+    /// A summoned knot is not saved with its chunk. The leads on the `unloaded` ones that are still
+    /// in the level go on to a knot of the lead's own.
+    pub(super) fn replace_unloaded_knots(&mut self, unloaded: &[u32]) {
+        let lost = self.knot_ids.iter().filter(|(_, id)| unloaded.contains(id));
+        let lost: Vec<_> = lost.map(|(&fence, _)| fence).collect();
+        if lost.is_empty() {
+            return;
+        }
+        let fences = self.lead_fences();
+        for fence in lost {
+            self.knot_ids.remove(&fence);
+            if fences.contains(&fence) {
+                self.tie_knot(fence);
+            }
+        }
+    }
+    /// `BlockAttachedEntity.setPos`: the summoned knot `id`, which stood at `from`, rests on the
+    /// block it was moved to, and the leads on it go along.
+    pub(super) fn summoned_knot_moved(&mut self, id: u32, from: [i32; 3]) {
+        let Some(i) = self
+            .others
+            .iter()
+            .position(|o| o.id == id && o.knot_check.is_some())
+        else {
+            return;
+        };
+        let to = self.others[i]
+            .position
+            .components()
+            .map(|v| v.floor() as i32);
+        self.others
+            .update(i, |o| o.position = leash::knot_state(to).position);
+        if to != from && self.knot_ids.get(&from) == Some(&id) {
+            self.move_knots(vec![from], [0, 1, 2].map(|axis| to[axis] - from[axis]));
+        }
     }
     /// `LeashFenceKnotEntity.getOrCreateKnot` → `createKnot`: the first lead
     /// tied to a fence makes its knot, a real entity with its own id (the
     /// shared `Entity.id` counter) and UUID, whether or not anyone tracks
-    /// it. A fence that already has one keeps it. Call
+    /// it. A fence that already has one, a summoned one included, keeps it. Call
     /// [`Self::forget_untied_knots`] before the tie.
     pub(super) fn tie_knot(&mut self, fence: [i32; 3]) {
         if self.knot_ids.contains_key(&fence) {
+            return;
+        }
+        // `LeashFenceKnotEntity.getKnot`.
+        let summoned = self.summoned_knots().find(|&(_, at)| at == fence);
+        if let Some((id, _)) = summoned {
+            self.knot_ids.insert(fence, id);
             return;
         }
         self.next_entity += 1;
@@ -562,9 +663,22 @@ impl Game<'_> {
             self.lead_sound("untied", at);
         }
     }
+    /// The lead sounds of a boat, a knot and a lead that snaps are on NEUTRAL.
     pub(super) fn lead_sound(&mut self, sound: &str, at: [f64; 3]) {
-        self.audio
-            .play(&format!("minecraft:item.lead.{sound}"), Some(at), 1.0, 1.0);
+        let source = mod_api::SoundSource::Neutral.index();
+        let sound = format!("minecraft:item.lead.{sound}");
+        self.audio.play_on(source, &sound, Some(at), 1.0, 1.0);
+    }
+    /// `Entity.playSound(LEAD_TIED)` and `LEAD_UNTIED` of the mob at `index`:
+    /// at its feet on its own source, nothing from a silent one.
+    fn mob_lead_sound(&mut self, index: usize, sound: &str) {
+        let m = &self.mobs[index];
+        if !m.silent {
+            let feet = [m.position.x, m.position.y, m.position.z];
+            let source = m.sound_source().index();
+            let sound = format!("minecraft:item.lead.{sound}");
+            self.audio.play_on(source, &sound, Some(feet), 1.0, 1.0);
+        }
     }
     /// `Leashable.canHaveALeashAttachedTo` for the mob at `index` and a
     /// holder whose box centre is `center`: within the species' snapping
@@ -695,7 +809,7 @@ impl Game<'_> {
             // not a break sound on each leashed entity.
             self.break_leash(id, true, false);
         }
-        self.drop_boat_leashes(&boats);
+        self.drop_boat_leashes(&boats, true);
         let at = self
             .player
             .as_ref()
@@ -957,7 +1071,10 @@ impl Game<'_> {
     ) -> Option<LeashInteraction> {
         let sneaking = self.keys.held(Action::Sneak);
         let id = self.mobs[index].id;
-        let at = self.mobs[index].center();
+        let p = self.mobs[index].position;
+        let at = [p.x, p.y, p.z];
+        // `Vec3.atCenterOf(blockPosition())`.
+        let block = at.map(|v| v.floor() + 0.5);
         if !self.mobs[index].alive() {
             return None;
         }
@@ -975,8 +1092,8 @@ impl Game<'_> {
                 (lo.z + hi.z) / 2.0,
             );
             if self.tie_player_leads(center, Holder::Mob(id), Some(index)) {
-                self.lead_game_event("minecraft:entity_action", at);
-                self.lead_sound("tied", at);
+                self.lead_game_event("minecraft:entity_action", block);
+                self.mob_lead_sound(index, "tied");
                 return Some(LeashInteraction::WithoutItem);
             }
         }
@@ -998,11 +1115,11 @@ impl Game<'_> {
             }
             let boats = self.boats_on(Holder::Mob(id));
             dropped |= !boats.is_empty();
-            self.drop_boat_leashes(&boats);
+            self.drop_boat_leashes(&boats, true);
             if dropped {
                 self.lead_game_event("minecraft:shear", at);
                 self.audio
-                    .play("minecraft:item.shears.snip", Some(at), 1.0, 1.0);
+                    .play("minecraft:item.shears.snip", Some(block), 1.0, 1.0);
                 self.damage_held_tool();
                 return Some(LeashInteraction::WithItem);
             }
@@ -1018,7 +1135,7 @@ impl Game<'_> {
             let creative = self.creative;
             self.break_leash_used(id, !creative);
             self.lead_game_event("minecraft:entity_interact", at);
-            self.lead_sound("untied", at);
+            self.mob_lead_sound(index, "untied");
             return Some(LeashInteraction::WithoutItem);
         }
         if item == "minecraft:lead" && !taken_by_player {
@@ -1040,7 +1157,7 @@ impl Game<'_> {
                 let hand = self.held_slot();
                 // `Leashable.setLeashedTo`: a passenger mob gets off its vehicle.
                 self.dismount_mob(id);
-                self.lead_sound("tied", at);
+                self.mob_lead_sound(index, "tied");
                 // `Player.interactOn` restores the count of a player with
                 // infinite materials (creative); others spend the lead.
                 if !self.creative
@@ -1061,17 +1178,7 @@ impl Game<'_> {
         let Some(hit) = self.pick() else {
             return false;
         };
-        let name = self
-            .res
-            .facts()
-            .get(self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]));
-        if !self
-            .res
-            .items()
-            .block_tags
-            .get("minecraft:fences")
-            .is_some_and(|s| s.contains(&*name.name))
-        {
+        if !self.is_fence(hit.pos) {
             return false;
         }
         // `FenceBlock.useWithoutItem` / `LeadItem.useOn` only tie the player's own mobs
@@ -1083,19 +1190,43 @@ impl Game<'_> {
     /// A click at the fence at `knot_pos`: `knot_hit` for `LeashFenceKnotEntity.interact`,
     /// otherwise `LeadItem.useOn`. Returns whether it was used.
     pub(super) fn use_knot(&mut self, knot_pos: [i32; 3], knot_hit: bool) -> bool {
+        let clicked = knot_hit.then(|| self.knot_id(knot_pos));
+        self.use_knot_entity(knot_pos, clicked)
+    }
+    /// `LeashFenceKnotEntity.interact` on the summoned knot with the entity id `named`.
+    pub(super) fn interact_summoned_knot(&mut self, named: Option<i32>) -> bool {
+        let Some((id, fence)) = self
+            .summoned_knots()
+            .find(|&(id, _)| named == Some(id as i32))
+        else {
+            return false;
+        };
+        self.use_knot_entity(fence, Some(id))
+    }
+    /// [`Self::use_knot`], on the knot with the entity id `clicked` when it is the knot's click.
+    pub(super) fn use_knot_entity(&mut self, knot_pos: [i32; 3], clicked: Option<u32>) -> bool {
+        let knot_hit = clicked.is_some();
+        // The fence's leads hang on its first knot. Another one summoned there holds none.
+        let holds_leads = clicked.is_none_or(|id| {
+            let holding = self.knot_ids.get(&knot_pos);
+            holding.is_none_or(|&knot| knot == id)
+        });
         let knot = leash::knot_state(knot_pos).center;
         let center = glam::DVec3::new(knot.x, knot.y, knot.z);
         let at = [center.x, center.y, center.z];
         let existing: Vec<usize> = (0..self.mobs.len())
-            .filter(|&i| self.mobs[i].extra.leash == Some(Holder::Knot(knot_pos)))
+            .filter(|&i| holds_leads && self.mobs[i].extra.leash == Some(Holder::Knot(knot_pos)))
             .collect();
-        let existing_boats = self.boats_on(Holder::Knot(knot_pos));
+        let existing_boats = if holds_leads {
+            self.boats_on(Holder::Knot(knot_pos))
+        } else {
+            Vec::new()
+        };
         let used = self.held().cloned();
         let held_item = used.as_ref().map(|s| s.item.to_string());
         // For PlayerInteractTrigger below: the click may take the knot away.
-        let clicked = knot_hit
-            .then(|| self.level_entity(self.knot_id(knot_pos) as i32))
-            .flatten()
+        let target = clicked
+            .and_then(|id| self.level_entity(id as i32))
             .map(|knot| self.clicked_view(knot));
         let sneaking = self.keys.held(Action::Sneak);
         // `Entity.shearOffAllLeashConnections`: shears snip every lead on the knot. A knot with
@@ -1109,13 +1240,13 @@ impl Game<'_> {
                 let id = self.mobs[i].id;
                 self.break_leash_used(id, true);
             }
-            self.drop_boat_leashes(&existing_boats);
+            self.drop_boat_leashes(&existing_boats, true);
             // `this.gameEvent(GameEvent.SHEAR, player)`: at the knot's position, from the player.
             self.lead_game_event("minecraft:shear", [knot.x, knot.y - 0.25, knot.z]);
             self.audio
                 .play("minecraft:item.shears.snip", Some(at), 1.0, 1.0);
             self.damage_held_tool();
-            if let Some(target) = &clicked {
+            if let Some(target) = &target {
                 self.trigger_taken_click(used.as_ref(), target);
             }
             return true;
@@ -1132,8 +1263,10 @@ impl Game<'_> {
             return false;
         }
         // A knot is made when a lead is tied to a fence that has none.
-        if existing.is_empty()
+        if !knot_hit
+            && existing.is_empty()
             && existing_boats.is_empty()
+            && !self.summoned_knots().any(|(_, at)| at == knot_pos)
             && (!in_hand.is_empty() || !boats_in_hand.is_empty())
             && self.hanging_place_cancelled("minecraft:leash_knot", knot_pos)
         {
@@ -1151,6 +1284,13 @@ impl Game<'_> {
             }
         }
         if attached {
+            // `LeashFenceKnotEntity.interact` ties to the clicked knot itself. Leads are kept by
+            // fence here, so a fence whose leads hang on another knot keeps that one.
+            if let Some(id) = clicked
+                && self.summoned_knots().any(|(summoned, _)| summoned == id)
+            {
+                self.knot_ids.entry(knot_pos).or_insert(id);
+            }
             self.tie_knot(knot_pos);
         }
         if !attached && !sneaking && knot_hit {
@@ -1166,7 +1306,9 @@ impl Game<'_> {
                     attached = true;
                 }
             }
-            attached |= self.take_knot_boats(knot_pos);
+            if holds_leads {
+                attached |= self.take_knot_boats(knot_pos);
+            }
         }
         if attached {
             let event_at = if knot_hit {
@@ -1176,7 +1318,7 @@ impl Game<'_> {
             };
             self.lead_game_event("minecraft:block_attach", event_at);
             self.lead_sound("tied", at);
-            if let Some(target) = &clicked {
+            if let Some(target) = &target {
                 self.trigger_taken_click(used.as_ref(), target);
             }
             self.swing_arm();
@@ -1192,9 +1334,7 @@ impl Game<'_> {
     /// The knots that are entities whether or not a lead hangs on them, with their fences:
     /// summoned and loaded ones, and a server's.
     fn loose_knots(&self) -> impl Iterator<Item = (u32, [i32; 3])> + '_ {
-        let summoned = self.others.iter().filter(|o| o.knot_check.is_some());
-        summoned
-            .map(|o| (o.id, o.position.components().map(|v| v.floor() as i32)))
+        self.summoned_knots()
             .chain(self.remote_knots.iter().map(|(&id, &fence)| (id, fence)))
     }
     /// `LeashFeatureRenderer` for every lead and `LeashKnotRenderer` for the knots.
