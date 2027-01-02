@@ -7,9 +7,9 @@
 use super::{Game, commands::Target, mounts::steering_item};
 use horizon_client::{
     lan::playerdata::ints_uuid,
-    mobs::{Mob, Species, equine, happy_ghast, leash::Holder, nautilus},
+    mobs::{Mob, Species, leash::Holder},
 };
-use mod_api::{EntityRef, LeashHolder, LivingRef};
+use mod_api::{EntityRef, LeashDistanceError, LeashHolder, LivingRef};
 
 impl Game<'_> {
     /// The dismount search with a vehicle or passenger lent out of `self.mobs`.
@@ -326,17 +326,11 @@ impl Game<'_> {
     /// The overrides of `getControllingPassenger` on `mob`: whether the player `rider`, its
     /// first passenger, steers it.
     pub(super) fn native_player_controls(&self, mob: &Mob, rider: Target) -> bool {
-        let species = mob.species();
-        match species {
-            Species::Pig | Species::Strider => {
-                mob.extra.saddled() && self.native_player_steers(species, rider)
-            }
-            Species::HappyGhast => {
-                happy_ghast::wearing_harness(mob) && !happy_ghast::on_still_timeout(mob)
-            }
-            s if equine::is_equine(s) || nautilus::is_nautilus(s) => mob.extra.saddled(),
-            _ => false,
-        }
+        let steer = match mob.species() {
+            Species::Pig | Species::Strider => self.native_player_steers(mob.species(), rider),
+            _ => self.mount_steering(mob, None, None),
+        };
+        super::remote_vehicles::client_moves(mob, true, steer)
     }
     /// The first passenger, when it steers the entity (`Entity.getControllingPassenger`): a
     /// player in a boat, a player on a mount that is ready for one, or a mob on a mob with AI
@@ -485,6 +479,53 @@ impl Game<'_> {
         };
         self.native_set_leash(entity, target, holder, player)
     }
+
+    /// Set the distances on the entity so a change of holder leaves them alone.
+    pub(super) fn entity_set_leash_distance(
+        &mut self,
+        entity: EntityRef,
+        distances: Option<(f64, f64)>,
+    ) -> Result<(), LeashDistanceError> {
+        use LeashDistanceError::{InvalidDistance, SnapBeforeElastic, Stale, UnsupportedEntity};
+        use horizon_client::mobs::{behaviour_flags::range_accepted, leash::Distances};
+
+        let target = self.native_entity_target(entity).ok_or(Stale)?;
+        let distances = match distances {
+            Some((elastic, snap)) => {
+                if !range_accepted(elastic) || !range_accepted(snap) {
+                    return Err(InvalidDistance);
+                }
+                if snap < elastic {
+                    return Err(SnapBeforeElastic);
+                }
+                Some(Distances { elastic, snap })
+            }
+            None => None,
+        };
+        match target {
+            Target::Mob(id) => {
+                let mob = self
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.id == id && !m.removed)
+                    .ok_or(Stale)?;
+                mob.extra.leash_distances = distances.map(std::sync::Arc::new);
+            }
+            Target::Boat(id) => {
+                let i = self
+                    .boats
+                    .iter()
+                    .position(|boat| boat.id == id)
+                    .ok_or(Stale)?;
+                self.boats.update(i, |b| {
+                    b.leash_distances = distances.unwrap_or(Distances::DEFAULT)
+                });
+            }
+            _ => return Err(UnsupportedEntity),
+        }
+        Ok(())
+    }
+
     /// Ties the mob's or boat's lead to the fence at `pos`, as `entity_leash_to` does to
     /// an entity; the knot is there while a lead hangs on it. False for a stale handle, an
     /// entity that takes no lead, or no fence at `pos`.
@@ -620,7 +661,7 @@ impl Game<'_> {
                 match vehicle {
                     // `ServerPlayer.startRiding` teleports with `Relative.ROTATION`: the
                     // rider keeps their view, whatever the vehicle's yaw.
-                    Target::Boat(_) => {}
+                    Target::Boat(_) | Target::Cart(_) => {}
                     Target::Mob(id) => {
                         if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) {
                             mob.extra.flag = false;
@@ -629,18 +670,20 @@ impl Game<'_> {
                         self.mount.jump_ticks = 0;
                         self.mount.jump_scale = 0.0;
                     }
-                    Target::Stand(id) | Target::Other(id) | Target::General(id) => {
-                        let Some(seat) = self.seat(id) else {
+                    _ => {
+                        let Some(seat) = self.player_vehicle_seat(vehicle_id) else {
                             return false;
                         };
-                        self.board_seat(id, seat);
+                        self.board_seat(vehicle_id, seat);
                         return self.native_vehicle_id(rider) == Some(vehicle_id);
                     }
-                    _ => {}
                 }
                 self.riding = Some(vehicle_id);
                 self.seat_acting_player(vehicle_id);
+                // `Entity.startRiding` still succeeds when a reward takes the rider off again.
+                let boarded = self.native_vehicle_id(rider) == Some(vehicle_id);
                 self.trigger_player("minecraft:started_riding");
+                return boarded;
             }
             Target::Mob(id) => {
                 horizon_client::mobs::riders::link(&mut self.mobs, id, vehicle_id);
@@ -679,15 +722,7 @@ impl Game<'_> {
         vehicle: Target,
         force: bool,
     ) -> Option<u32> {
-        let vehicle_id = match vehicle {
-            Target::Mob(id)
-            | Target::Boat(id)
-            | Target::Cart(id)
-            | Target::Stand(id)
-            | Target::Other(id)
-            | Target::General(id) => id,
-            _ => return None,
-        };
+        let vehicle_id = super::native_entities::target_id(vehicle)?;
         // Entity.startRiding refuses vehicles whose entity type is not serializable.
         if self.entity(vehicle_id).is_none()
             || self.no_save_general(vehicle_id)
@@ -710,6 +745,7 @@ impl Game<'_> {
         for _ in 0..=self.mobs.len()
             + self.resident_entities.general.rows.len()
             + self.persist.off_level.len()
+            + self.persist.passenger_slots.len()
             + 1
         {
             let Some(id) = current else { break };
@@ -719,7 +755,8 @@ impl Game<'_> {
             current = self
                 .native_vehicle_id(Target::Mob(id))
                 .or_else(|| self.native_vehicle_id(Target::General(id)))
-                .or_else(|| self.native_vehicle_id(Target::Stand(id)));
+                .or_else(|| self.native_vehicle_id(Target::Stand(id)))
+                .or_else(|| self.passenger_vehicle(id));
         }
         if current.is_some() || self.general_stack_too_deep(rider, vehicle) {
             return None;
@@ -769,12 +806,13 @@ impl Game<'_> {
                     return None;
                 }
             }
-            Target::Stand(id) | Target::Other(id) | Target::General(id) => {
-                if self.seat(id).is_none() || (!force && self.seat_counts(id).0 != 0) {
+            _ => {
+                if self.player_vehicle_seat(vehicle_id).is_none()
+                    || (!force && !self.nobody_aboard(vehicle_id))
+                {
                     return None;
                 }
             }
-            _ => return None,
         }
         Some(vehicle_id)
     }
@@ -841,12 +879,12 @@ impl Game<'_> {
 
     /// Attempts to board a vehicle through the shared server mount path.
     ///
-    /// Players and mobs can ride a mob, boat, minecart or generic seat entity.
-    /// General entities can board a mob, boat, minecart or general entity. Returns false for
+    /// Players and mobs can ride any entity but a player, a marker, an ominous item
+    /// spawner and the kinds that are never saved. General entities can board a mob, boat, minecart or general entity. Returns false for
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Normal mob capacity
     /// follows its species and is bypassed by force; minecarts store one passenger and boats store one
-    /// mob and up to two passengers in total for ordinary boarding. Generic seats admit one passenger
+    /// mob and up to two passengers in total for ordinary boarding. Other vehicles admit one passenger
     /// unless forced. `force` bypasses normal admission checks, including vehicle capacity.
     /// Player boarding cooldown and the strider's
     /// eye-in-lava admission check are not yet represented by the game.
@@ -893,6 +931,9 @@ impl Game<'_> {
     /// `Entity.setRemoved` walks a snapshot in forward passenger order (not
     /// ejectPassengers' reverse order). A callback can change later edges.
     pub(in crate::game) fn dismount_removed_passengers(&mut self, vehicle: u32, y: Option<f64>) {
+        if let Some(y) = y {
+            self.note_removed_seat_height(vehicle, y);
+        }
         for (_, rider, player) in self.seated_passengers(vehicle) {
             if player {
                 self.dismount_destroyed_vehicle_players(vehicle, rider);

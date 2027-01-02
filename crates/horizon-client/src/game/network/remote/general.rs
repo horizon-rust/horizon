@@ -669,6 +669,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mod_moves_the_riders_of_its_own_entity() {
+        use horizon_client::motion::PlayerMotion;
         use horizon_protocol::packets::play::{self, Clientbound as C};
         crate::entry::install_client_hooks();
         let raise = ModEntry::new("raise_seat", Box::new(RaiseSeat));
@@ -707,6 +708,7 @@ mod tests {
             let pig = game.mob_object(37).unwrap().position;
             assert!((pig.y - 2.2).abs() < 1e-6, "{pig:?}");
             // The player sits 0.6 below the vehicle's passenger point.
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.riding = Some(7);
             assert!(game.remote_ride(Default::default(), 0).unwrap());
             let player = game.player.as_ref().unwrap().position;

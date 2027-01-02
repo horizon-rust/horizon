@@ -244,7 +244,9 @@ impl Game<'_> {
                 .map_or((0.0, false), |p| (p.fall_distance, p.fall_flying)),
             true,
         );
+        let place = self.hit_place(origin);
         let ctx = EffectContext {
+            place: Some(&place),
             this: Some(victim),
             attacker: Some("minecraft:player"),
             direct_attacker: Some("minecraft:player"),
@@ -342,6 +344,7 @@ impl Game<'_> {
             return None;
         }
         Some(ArmorWeapon {
+            place: Box::new(self.player_enchantment_place()),
             stack: stack.clone(),
             enchantments,
             attacker: mob.kind.id.clone(),
@@ -356,6 +359,8 @@ impl Game<'_> {
         let held = self.held().cloned();
         let aim = self.attacker_aim(source.attacker);
         let kind = self.mobs[index].kind.id.clone();
+        let pos = self.mobs[index].position;
+        let place = self.hit_place(Some([pos.x, pos.y, pos.z]));
         let ctx = EffectContext {
             this: Some(&kind),
             attacker: Some("minecraft:player"),
@@ -369,11 +374,8 @@ impl Game<'_> {
             }),
             items: Some(world_items!(self)),
             // `Enchantment.damageContext`: ORIGIN is the victim's position.
-            origin: Some([
-                self.mobs[index].position.x,
-                self.mobs[index].position.y,
-                self.mobs[index].position.z,
-            ]),
+            origin: place.origin,
+            place: Some(&place),
             ..Default::default()
         };
         let enchantments = &world_stations!(self).enchantments;
@@ -390,7 +392,6 @@ impl Game<'_> {
         let old_health = self.mobs[index].health;
         // The causing entity's aim, for what turns a blow by where it points
         // (`SulfurCube.knockback`).
-        self.mobs[index].creative_attacker = self.creative;
         self.mobs[index].attacker_aim = aim;
         let pending = swap_dealt_stats(&mut self.mobs[index], (0, 0));
         let id = self.mobs[index].id;
@@ -405,7 +406,6 @@ impl Game<'_> {
         let health_changed = self.mobs[index].health != old_health;
         let (resisted, absorbed) = swap_dealt_stats(&mut self.mobs[index], pending);
         self.mobs[index].attacker_aim = None;
-        self.mobs[index].creative_attacker = false;
         self.settle_creaking_hurt(id);
         // `Guardian.hurtServer`'s spikes answer the attacker inside the hurt,
         // before `super.hurtServer` returns: those hits land here, where

@@ -143,9 +143,12 @@ fn make_tables(info: Vec<Info>, with_ao_table: bool) -> MeshTables {
 }
 
 pub(crate) fn fixture() -> (Scratch, Assets, RenderAssets, MeshTables, Biomes) {
+    // Two tests can read the same time: the count keeps their folders apart.
+    static FIXTURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let path = std::env::temp_dir().join(format!(
-        "terrain-source-{}-{}",
+        "terrain-source-{}-{}-{}",
         std::process::id(),
+        FIXTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1301,4 +1304,33 @@ fn hidden_row_bypass_preserves_geometry_block_entities_and_lights() {
         assert!(!scratch.leaf.is_active(), "{mode:?}");
         assert_eq!(out.solid.len() / 4, 6);
     }
+}
+
+#[test]
+fn section_visibility_counts_only_air_connected_to_a_face() {
+    let air = air_info();
+    let tables = make_tables(
+        vec![
+            air,
+            Info {
+                solid: true,
+                opaque_cube: true,
+                ..air
+            },
+        ],
+        true,
+    );
+    let mut section = crate::chunk::Section::default();
+    let shell = std::array::from_fn(|i| {
+        let (x, y, z) = (i & 15, i >> 8, (i >> 4) & 15);
+        u32::from([x, y, z].iter().any(|&v| v == 0 || v == 15))
+    });
+    section.blocks = crate::chunk::Section::from_blocks(&shell);
+    assert_eq!(tables.section_visibility(&section, &[]), 0);
+
+    // Open the same large cavity on both X faces. No other face is reachable.
+    section.set(8 * 256 + 8 * 16, 0);
+    section.set(8 * 256 + 8 * 16 + 15, 0);
+    let east_west = (1 << 28) | (1 << 29) | (1 << 34) | (1 << 35);
+    assert_eq!(tables.section_visibility(&section, &[]), east_west);
 }

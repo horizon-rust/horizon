@@ -40,6 +40,7 @@ import concurrent.futures
 from contextlib import ExitStack, contextmanager, redirect_stdout
 import datetime
 import fnmatch
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -156,9 +157,14 @@ def touched_crates(paths, packages):
             continue
         if "horizon-client-lib" in packages and path.startswith("crates/horizon-client/"):
             relative = path.removeprefix("crates/horizon-client/")
+            # The modules declared by src/lib.rs and the three examples in the game manifest
+            # belong to horizon-client. The library builds the other modules and examples.
             gameplay = relative in {"Cargo.toml", "build.rs", "windows-segment-heap.manifest",
-                                    "src/lib.rs", "src/main.rs", "src/entry.rs", "src/game.rs"} \
-                or relative.startswith(("src/game/", "tests/it/"))
+                                    "src/lib.rs", "src/main.rs", "examples/mob_tick_bench.rs",
+                                    "examples/commands_bench.rs", "examples/structures_reach_bench.rs"} \
+                or relative.startswith("tests/it/") \
+                or any(relative == f"src/{module}.rs" or relative.startswith(f"src/{module}/")
+                       for module in ("entry", "game", "orb_limits", "server_impulse"))
             crates.add("horizon-client" if gameplay else "horizon-client-lib")
             continue
         owners = [name for name, directory in packages.items() if path.startswith(directory.rstrip("/") + "/")]
@@ -441,10 +447,18 @@ def skipped_lines(diff, old_source, new_source):
     """(moved, inline tests): how many changed lines of the reviewed paths in a `git diff -U0` don't count towards
     the size. old_source and new_source give a path's text before and after, or None if it did not exist."""
     segments = [segment for segment in diff_segments(diff) if reviewed(segment[0])]
+
+    @cache
+    def ranges_for(path, side):
+        # The ranges describe a whole file version, not a diff hunk. Keep only the ranges, for this diff.
+        text = (old_source if side == "-" else new_source)(path)
+        return test_module_ranges(text) if text and "test" in text else []
+
     inline = set()
     for number, (path, side, lines) in enumerate(segments):
-        text = (old_source if side == "-" else new_source)(path) if path.endswith(".rs") else None
-        ranges = test_module_ranges(text) if text and "test" in text else []
+        if not path.endswith(".rs"):
+            continue
+        ranges = ranges_for(path, side)
         inline |= {(number, position) for position, (line, _) in enumerate(lines)
                    if any(first <= line <= last for first, last in ranges)}
     # Inline test lines are out already, so they are not offered as moves.

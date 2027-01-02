@@ -6,7 +6,8 @@ reviewers").
                                  changes, adds it to the merge queue, answers in the thread
     merge_command.py live        prints `live=true` when the comment's author has a live line, for the workflow:
                                  only then does it make the app's token
-    merge_command.py --verify-merge-group   rechecks delegation against the queue's actual squash commits
+    merge_command.py --verify-merge-group   rechecks designs, also of the entries ahead, and delegation against
+                                 the queue's actual squash commits
 
 A merge reviewer holds no repository role. A line of .github/merge-reviewers.txt names the account (by numeric ID,
 never by login), the day the line ends and the folders it covers. On the first line of a comment on a pull request:
@@ -18,7 +19,7 @@ most MAX_DAYS away); the pull request is open, to main, not a draft, not the rev
 theirs, co-written ones included; every file in its contributed and applied diffs is in the reviewer's folders
 and none is one CODEOWNERS guards; the reviewer's own approving review is on the head commit; nobody's change
 request is open; `verify` and every other check of the head passed; it carries
-neither `needs-proof` nor `release-now`; the reviewer merged fewer than MAX_PER_DAY in 24 hours. The queue then
+none of the design, proof or release holds; the reviewer merged fewer than MAX_PER_DAY in 24 hours. The queue then
 runs `verify` on it like on any other. The script uses the comment and GitHub's metadata and file lists.
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ MAX_DAYS = 31
 MAX_PER_DAY = 60  # a soft cap on what one account can send out: two runs at once can both pass it
 PREFIX = "🤖 Merge: "
 # The Team's probation rule (GOVERNANCE.md): proof-waiting pull requests, and ones that release at once, are the Team's.
-HELD = ("needs-proof", "release-now")
+HELD = ("needs-proof", "release-now", "needs-design", "needs-architecture", "belongs-in-mod")
 MAX_COMMITS = 100  # one page of a pull request's commits
 MAX_AUTHORS = 10  # of one commit
 MAX_FILES = 300  # GitHub compares no more
@@ -56,6 +57,7 @@ WRITE_TIMEOUT = 10
 WRITE_ERRORS = (OSError, RuntimeError, subprocess.SubprocessError)
 # The enqueue and comment attempts have a 43 second timeout and backoff budget. Allow time for the read to catch up.
 RECEIPT_READ_DELAYS = (0, 2, 4, 8, 16, 30)
+QUEUE_READ_DELAYS = (0, 3, 10)
 MARK = re.compile(r"<!-- merge-by:([1-9][0-9]{0,11}) head:([0-9a-f]{40}) queue:([\w+/=-]+) -->\Z", re.ASCII)
 QUERY = """query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) {
   pullRequest(number: $n) {
@@ -227,6 +229,7 @@ class QueueEntry:
     squash: str
     bot_id: int | None
     enqueued_at: str
+    unknown_enqueuer: bool = False
 
 
 def pull_refusal(pr: Pull, actor: ns.Actor) -> str | None:
@@ -348,6 +351,11 @@ class Api:
     def __init__(self, repo: str, merge_token: str = "", app_bot_id: int | None = None):
         self.repo, self.merge_token, self.app_bot_id = repo, merge_token, app_bot_id
 
+    def check_design(self, n: int, head: str, growth: bool) -> None:
+        # Only the queue uses this. CI supplies the base policy and rosters from Git.
+        from design_gate import Github
+        Github(self.repo).check(n, head, growth)
+
     def pull(self, n: int) -> Pull | None:
         owner, name = self.repo.split("/", 1)
         r = subprocess.run(["gh", "api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f",
@@ -404,10 +412,13 @@ class Api:
 
     def queue_entries(self) -> tuple[str, list[QueueEntry]]:
         data = self.repository(QUEUE)
-        entries = [QueueEntry(e["id"], e["pullRequest"]["number"], e["pullRequest"]["headRefOid"],
-                              (e["baseCommit"] or {}).get("oid"), e["headCommit"]["oid"],
-                              e["enqueuer"].get("databaseId"), e["enqueuedAt"])
-                   for e in data["mergeQueue"]["entries"]["nodes"] if e["headCommit"]]
+        entries = []
+        for e in data["mergeQueue"]["entries"]["nodes"]:
+            if not e["headCommit"]:
+                continue
+            entries.append(QueueEntry(e["id"], e["pullRequest"]["number"], e["pullRequest"]["headRefOid"],
+                                      (e["baseCommit"] or {}).get("oid"), e["headCommit"]["oid"],
+                                      (e["enqueuer"] or {}).get("databaseId"), e["enqueuedAt"], e["enqueuer"] is None))
         return data["ref"]["target"]["oid"], entries
 
     def delegation_answers(self, entries: list[QueueEntry]) -> dict[int, list[str]]:
@@ -579,15 +590,64 @@ def receipt_reviewers(api, entries: list[QueueEntry]) -> dict[int, int]:
     raise Refused(f"#{missing.number} has no `/merge` receipt for this queue entry and head.")
 
 
-def verify_group(api, base: str, head: str, app_bot_id: int | None) -> None:
+def landed(commit: str | None, main: str) -> bool:
+    return bool(OID.fullmatch(commit or "") and OID.fullmatch(main)) and subprocess.run(
+        ["git", "merge-base", "--is-ancestor", commit, main], capture_output=True).returncode == 0
+
+
+def may_need_design(entry: QueueEntry, labels: list[str]) -> bool:
+    """Whether an entry ahead gets the live check: it has a decision label, or a kind the bot may not have judged yet.
+    Checking every entry ahead in every group would use up the token's hourly API calls on a busy day."""
+    from design_gate import GAME_KINDS, LABELS, game_change
+    names = {name.lower() for name in labels}
+    if names & {*LABELS, "refactor"}:
+        return True
+    return bool(names & GAME_KINDS) and any(game_change(path, None) for pair in squash_files(entry.base, entry.squash)
+                                            for path in pair if path)
+
+
+def entries_ahead(api, base: str, main: str, entries: list[QueueEntry]) -> list[QueueEntry]:
+    """The queue entries between main and this group. One can land between GitHub's reads of main and of the queue."""
+    for delay in QUEUE_READ_DELAYS:
+        if delay:
+            sleep(delay)
+            main, entries = api.queue_entries()
+        waiting = {entry.squash: entry for entry in entries}
+        ahead, commit = [], base
+        while entry := waiting.pop(commit, None):
+            ahead.append(entry)
+            commit = entry.base
+        if landed(commit, main):
+            return ahead
+    raise Refused(f"GitHub didn't list every queue entry ahead of this group (stopped at {str(commit)[:12]}).")
+
+
+def check_ahead(api, base: str, main: str, entries: list[QueueEntry]) -> None:
+    """Check the design of the entries this group is built on. GitHub's event names only the last entry's own squash,
+    but the queue merges everything up to a green group, an entry whose own `verify` failed too (#32922)."""
+    ahead = entries_ahead(api, base, main, entries)
+    labels = api.queue_labels(ahead) if ahead else {}
+    for entry in ahead:
+        if may_need_design(entry, labels[entry.number]):
+            try:
+                api.check_design(entry.number, entry.head, False)
+            except Refused as e:
+                # It can land while this runs. Its merge may close the design issue, which then reads as not approved.
+                if landed(entry.squash, api.main_oid()):
+                    continue
+                raise Refused(f"#{entry.number} is ahead in the queue and would merge with this group. {e}") from None
+
+
+def verify_group(api, base: str, head: str, app_bot_id: int | None, growth: dict[str, bool]) -> None:
     """Verify each unmerged squash commit using GitHub's queue entry for that exact commit and parent."""
-    if app_bot_id is None:
-        return
     if not OID.fullmatch(base) or not OID.fullmatch(head):
         raise Refused("The merge group must name its base and head commit IDs.")
     chain = git("rev-list", "--first-parent", "--reverse", "--parents", f"{base}..{head}").decode().splitlines()
     if not chain:
         raise Refused("The merge group has no squash commits.")
+    if (not isinstance(growth, dict) or set(growth) != {line.split()[0] for line in chain}
+            or not all(isinstance(value, bool) for value in growth.values())):
+        raise Refused("Missing or invalid SDK comparison for this merge group.")
     main, entries = api.queue_entries()
     by_squash = {entry.squash: entry for entry in entries}
     delegated = []
@@ -599,15 +659,18 @@ def verify_group(api, base: str, head: str, app_bot_id: int | None) -> None:
         entry = by_squash.get(commit)
         if entry is None:
             # An earlier entry may already have landed while this group's other checks were running.
-            if not OID.fullmatch(main) or subprocess.run(
-                ["git", "merge-base", "--is-ancestor", commit, main], capture_output=True,
-            ).returncode:
+            if not landed(commit, main):
                 raise Refused(f"GitHub has no queue entry for squash commit {commit[:12]}.")
         elif entry.base != parent:
             raise Refused(f"GitHub's queue entry for #{entry.number} has a different squash parent.")
-        elif entry.bot_id == app_bot_id:
-            delegated.append(entry)
+        elif entry.unknown_enqueuer and app_bot_id is not None:
+            raise Refused(f"GitHub did not identify who queued #{entry.number}. Cannot check delegation.")
+        else:
+            api.check_design(entry.number, entry.head, growth[commit])
+            if app_bot_id is not None and entry.bot_id == app_bot_id:
+                delegated.append(entry)
         parent = commit
+    check_ahead(api, base, main, entries)
     if not delegated:
         return
     reviewers = receipt_reviewers(api, delegated)
@@ -637,12 +700,15 @@ def verify_merge_group() -> int:
         bot_id = os.environ.get("MERGE_APP_BOT_ID", "")
         if bot_id and not ns.USER_ID.fullmatch(bot_id):
             raise Refused("MERGE_APP_BOT_ID must be a numeric GitHub account ID.")
-        verify_group(Api(os.environ["REPO"]), os.environ["BASE_SHA"], os.environ["HEAD_SHA"],
-                     int(bot_id) if bot_id else None)
+        app_id = int(bot_id) if bot_id else None
+        growth = json.loads(os.environ.get("QUEUE_GROWTH") or "{}")
+        verify_group(Api(os.environ["REPO"]), os.environ["BASE_SHA"], os.environ["HEAD_SHA"], app_id, growth)
     except (Refused, RuntimeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
-        print(f"Merge queue delegation check failed: {e}", file=sys.stderr)
+        print(f"Merge queue design and delegation check failed: {e}", file=sys.stderr)
+        print("Re-running this job reads the current labels and approvals again. If the queue dropped the pull "
+              "request, queue it again.", file=sys.stderr)
         return 1
-    print("Merge queue delegation check passed.")
+    print("Merge queue design and delegation check passed.")
     return 0
 
 

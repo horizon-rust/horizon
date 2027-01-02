@@ -76,6 +76,7 @@ fn sampler(
 ) -> SavedLodSampler<crate::testgen::TestTerrain> {
     let terrain = Arc::new(crate::testgen::TestTerrain::new(&assets.registry, &biomes).unwrap());
     SavedLodSampler {
+        stop: Arc::default(),
         seen: save.far_changes().end(),
         generator: Arc::new(Persistent {
             inner: terrain,
@@ -124,6 +125,28 @@ fn a_chunk_saved_while_it_is_generated_in_detail_answers_as_saved() {
 }
 
 #[test]
+fn a_stopped_sampler_reads_no_more_chunks() {
+    let Some((assets, biomes, dir, save, chunk)) = fixture("stop") else {
+        return;
+    };
+    let flat = chunk(&assets, &biomes, false);
+    save.write_records("region", vec![((0, 0), Some(flat))], true)
+        .unwrap();
+    let mut sampler = sampler(assets, biomes, &dir, &save, Box::new(Unasked));
+    let stop = Arc::new(AtomicBool::new(false));
+    sampler.set_stop(&stop);
+    sampler.request_detail(&[(0, 0)], [0, 0]);
+    assert_eq!(sampler.drain_details().len(), 1);
+    stop.store(true, Ordering::Relaxed);
+    sampler.request_detail(&[(0, 0)], [0, 0]);
+    assert!(sampler.drain_details().is_empty());
+    save.flush().unwrap();
+    drop(sampler);
+    drop(save);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_detail_waiting_while_its_chunk_is_saved_again_is_read_again() {
     let Some((assets, biomes, dir, save, chunk)) = fixture("detail-again") else {
         return;
@@ -161,6 +184,32 @@ fn a_saved_tile_skips_the_generator_and_shows_a_build_once_saved() {
     let after = sampler.grid(0, 0, 1, 16);
     assert_eq!(height(&after, 5 * 16 + 3), 200);
     assert_eq!(after[0], before[0]);
+    save.flush().unwrap();
+    drop(sampler);
+    drop(save);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A resting sampler lets go of the chunks it read, and reads the same again.
+#[test]
+fn a_resting_sampler_keeps_no_chunks() {
+    let Some((assets, biomes, dir, save, chunk)) = fixture("rest") else {
+        return;
+    };
+    let tower = chunk(&assets, &biomes, true);
+    save.write_records("region", vec![((0, 0), Some(tower))], true)
+        .unwrap();
+    let mut sampler = sampler(assets, biomes, &dir, &save, Box::new(Unasked));
+    let before = sampler.grid(0, 0, 1, 16);
+    let Some(SavedFar::Columns(columns)) = sampler.cache[0].1.as_ref() else {
+        panic!("a tile of one block a column reads the whole chunk")
+    };
+    let kept = Arc::downgrade(columns);
+    save.clear_lod_caches();
+    assert!(kept.upgrade().is_some(), "the sampler alone holds it");
+    sampler.rest();
+    assert!(kept.upgrade().is_none());
+    assert!(sampler.grid(0, 0, 1, 16) == before);
     save.flush().unwrap();
     drop(sampler);
     drop(save);
@@ -809,6 +858,7 @@ fn coarse_saved_strides_32_and_64_preserve_builds_invalidate_and_respect_caps() 
     save.write_records("region", records, true).unwrap();
 
     let mut sampler = SavedLodSampler {
+        stop: Arc::default(),
         seen: save.far_changes().end(),
         generator: Arc::new(Persistent {
             inner: Arc::new(StubGen),
@@ -997,6 +1047,7 @@ fn coarse_saved_strides_work_on_native_backend_saves() {
         Arc::new(MemBackend(chunks)),
     ));
     let mut sampler = SavedLodSampler {
+        stop: Arc::default(),
         seen: save.far_changes().end(),
         generator: Arc::new(Persistent {
             inner: Arc::new(StubGen),

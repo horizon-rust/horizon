@@ -384,8 +384,7 @@ impl Game<'_> {
                     level: Some(dim),
                     ..base
                 };
-                self.exec.commands = 0;
-                let _ = self.run_function(&function, None, source);
+                let _ = self.with_command_frame(|game| game.run_function(&function, None, source));
             }
             None => log::error!("Test Batch failed for non-existent function {id}"),
         }
@@ -509,14 +508,14 @@ mod tests {
         let add = |game: &mut Game<'_>, id: &str, holder: &str| {
             game.fns.store.functions.insert(
                 id.into(),
-                Function {
+                Arc::new(Function {
                     id: id.into(),
                     lines: vec![FunctionLine::Command(format!(
                         "execute if dimension minecraft:the_nether run \
                          scoreboard players set {holder} envdim 1"
                     ))],
                     parameters: Vec::new(),
-                },
+                }),
             );
         };
         add(&mut game, "test:env_setup", "setup");

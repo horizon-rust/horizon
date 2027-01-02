@@ -569,7 +569,9 @@ class PrReadyTests(unittest.TestCase):
                      "examples/probe/main.rs", "tests/lan_bot.rs"]:
             self.assertEqual(pr_ready.touched_crates({f"crates/horizon-client/{path}"}, packages),
                              ["horizon-client-lib"])
-        for path in ["src/lib.rs", "src/main.rs", "src/entry.rs", "src/game.rs", "src/game/items/combat.rs",
+        for path in ["src/lib.rs", "src/main.rs", "src/entry.rs", "src/entry/runtime_environment.rs",
+                     "src/game.rs", "src/game/items/combat.rs", "src/orb_limits.rs", "src/server_impulse.rs",
+                     "examples/mob_tick_bench.rs", "examples/commands_bench.rs", "examples/structures_reach_bench.rs",
                      "tests/it/mod_api_hooks.rs", "Cargo.toml", "build.rs"]:
             self.assertEqual(pr_ready.touched_crates({f"crates/horizon-client/{path}"}, packages),
                              ["horizon-client"])
@@ -1330,6 +1332,19 @@ class PrReadyTests(unittest.TestCase):
                   "    #[test]\n    fn it_works() {\n        assert_eq!(real(), 1);\n    }\n}\n")
         moved, tests = self.size_skipped({"src/lib.rs": ""}, {"src/lib.rs": source})
         self.assertEqual((moved, tests), (0, 9))  # 13 lines minus `fn real` (3) and the blank line
+
+    def test_multi_hunk_size_reads_each_version_once_and_keeps_its_own_test_ranges(self):
+        from difflib import unified_diff
+        old = ("#[cfg(test)]\nmod tests {\n    fn old_a() {}\n    fn keep() {}\n"
+               "    fn old_b() {}\n}\nfn old_live() {}\n")
+        new = ("#[cfg(test)]\nmod tests {\n    fn new_a() {}\n    fn keep() {}\n"
+               "}\nfn outside_b() {}\nfn new_live() {}\n")
+        diff = "".join(unified_diff(old.splitlines(True), new.splitlines(True), "a/x.rs", "b/x.rs", n=0))
+        before, after = mock.Mock(return_value=old), mock.Mock(return_value=new)
+        # Both versions of a and the removed b are inside. The additions after the closing brace are not.
+        self.assertEqual(pr_ready.skipped_lines(diff, before, after), (0, 3))
+        before.assert_called_once_with("x.rs")
+        after.assert_called_once_with("x.rs")
 
     def test_braces_in_strings_and_comments_stay_inside_the_test_module(self):
         source = ('fn real() {}\n#[cfg(test)]\nmod tests {\n    // a stray } in a comment\n'

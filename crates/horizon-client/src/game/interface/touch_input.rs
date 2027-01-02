@@ -5,7 +5,7 @@
 //! rule the pad follows holds for touch too. Out of play (title, menus, inventories) a finger is
 //! the mouse: it moves the pointer and holds the left button.
 //!
-//! In play, with the upstream touch layout (`horizon_client_render::touch::layout`, crosshair scheme):
+//! In play, with the upstream touch layout (`horizon_client_ui::touch::layout`, crosshair scheme):
 //! a finger on the joystick's side (the left, or the right for left-handed players) is a joystick
 //! from where it lands; anywhere else it drags the view, a quick tap there uses (places, opens)
 //! and a still hold attacks (mines). The layout's buttons jump, sneak (a toggle), sprint, attack, use, open the inventory, chat, pause
@@ -21,7 +21,7 @@
 #![cfg(target_os = "ios")]
 
 use super::*;
-use horizon_client_render::touch::{self, aim, holds::Holds, layout};
+use horizon_client_ui::touch::{self, aim, holds::Holds, layout};
 use layout::Control;
 use std::cell::RefCell;
 use winit::dpi::PhysicalPosition;
@@ -122,7 +122,7 @@ impl MenuButton {
     }
 }
 
-/// The touch layout the launcher's editor writes (`horizon_client_render::touch::layout::Settings`
+/// The touch layout the launcher's editor writes (`horizon_client_ui::touch::layout::Settings`
 /// as JSON): one for every instance, in the app's Documents. The game runs in the instance's
 /// folder (`--game-dir`), so the path isn't relative to it.
 fn layout_file() -> std::path::PathBuf {
@@ -174,6 +174,21 @@ fn binding(control: Control) -> Option<&'static str> {
         Control::Offhand => "key.swapOffhand",
         Control::Move | Control::Settings | Control::Debug => return None,
     })
+}
+
+/// Whether `control` is on the screen in the player's layout.
+pub(super) fn control_visible(control: Control) -> bool {
+    with(|s| s.settings.as_ref().is_some_and(|s| s.visible(control)))
+}
+
+/// Keeps the title screens' corner texts off the screen's round corners: at the edge of what iOS
+/// calls safe.
+pub(super) fn inset_title(window: &winit::window::Window) {
+    use winit::platform::ios::WindowExtIOS;
+    let whole = window.outer_size().width.max(1);
+    // Sideways, iOS keeps both sides equally clear.
+    let side = whole.saturating_sub(window.safe_area_size().width) as f32 / 2.0;
+    horizon_client::title::set_side_inset(side / whole as f32);
 }
 
 impl Game<'_> {
