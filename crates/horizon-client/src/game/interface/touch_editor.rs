@@ -41,9 +41,15 @@ const DOCK_PAD: f32 = 6.0;
 const DOCK_HEADER_H: f32 = 14.0;
 const DOCK_MAX_W: f32 = 520.0;
 const FRAME: u32 = 0xFFFF_DD55;
-const CARD_BG: u32 = 0xD4_10_12_18;
-const CARD_BORDER: u32 = 0x38_FF_FF_FF;
-const PICKER_BG: u32 = 0xE8_10_12_18;
+fn card_bg() -> u32 {
+    rgba(16, 18, 24, 212)
+}
+fn card_border() -> u32 {
+    rgba(255, 255, 255, 56)
+}
+fn picker_bg() -> u32 {
+    rgba(16, 18, 24, 232)
+}
 const PICKER_ROW_H: f32 = 20.0;
 const PICKER_HEADER_H: f32 = 22.0;
 
@@ -121,10 +127,10 @@ fn picker_layout((w, h): (f32, f32), dock_y: f32) -> PickerLayout {
 
 fn draw_card(batch: &mut HudBatch, atlas: &horizon_client::hud::HudAtlas, x: f32, y: f32, w: f32, h: f32, bg: u32) {
     batch.fill(atlas, x, y, w, h, bg);
-    batch.fill(atlas, x, y, w, 1.0, CARD_BORDER);
-    batch.fill(atlas, x, y + h - 1.0, w, 1.0, CARD_BORDER);
-    batch.fill(atlas, x, y, 1.0, h, CARD_BORDER);
-    batch.fill(atlas, x + w - 1.0, y, 1.0, h, CARD_BORDER);
+    batch.fill(atlas, x, y, w, 1.0, card_border());
+    batch.fill(atlas, x, y + h - 1.0, w, 1.0, card_border());
+    batch.fill(atlas, x, y, 1.0, h, card_border());
+    batch.fill(atlas, x + w - 1.0, y, 1.0, h, card_border());
 }
 
 impl Game<'_> {
@@ -274,7 +280,7 @@ impl Game<'_> {
             },
         );
         let (dx, dy, dw, dh) = dock_rect((w, h));
-        draw_card(batch, atlas, dx, dy, dw, dh, CARD_BG);
+        draw_card(batch, atlas, dx, dy, dw, dh, card_bg());
         let title = Text::literal(format!("{name} · {scheme}"));
         let title_x = dx + DOCK_PAD;
         let header_y = dy + DOCK_PAD + 2.0;
@@ -321,7 +327,7 @@ impl Game<'_> {
             let text = Text::translate("horizon.touch.editor.cap", &[]);
             let cw = atlas.font.width_text(&text);
             let cy = (dy - 14.0).max(4.0);
-            batch.fill(atlas, (w - cw) / 2.0 - 4.0, cy - 2.0, cw + 8.0, 12.0, CARD_BG);
+            batch.fill(atlas, (w - cw) / 2.0 - 4.0, cy - 2.0, cw + 8.0, 12.0, card_bg());
             batch.text_styled(atlas, &text, ((w - cw) / 2.0).floor(), cy, rgba(255, 215, 100, 255), true);
         }
         if let Some(offset) = state.picker {
@@ -329,7 +335,7 @@ impl Game<'_> {
             let pl = picker_layout((w, h), dy);
             let has_bar = rows.len() > pl.shown;
             let item_w = if has_bar { pl.list_w - 6.0 } else { pl.list_w };
-            draw_card(batch, atlas, pl.card_x, pl.card_y, pl.card_w, pl.card_h, PICKER_BG);
+            draw_card(batch, atlas, pl.card_x, pl.card_y, pl.card_w, pl.card_h, picker_bg());
             let ptitle = Text::translate("horizon.touch.editor.key", &[]);
             batch.text_styled(atlas, &ptitle, pl.list_x, pl.card_y + DOCK_PAD + 4.0, u32::MAX, true);
             let (cx, cy, cw, ch) = pl.close_rect;
