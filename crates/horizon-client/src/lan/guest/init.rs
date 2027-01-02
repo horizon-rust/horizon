@@ -251,6 +251,7 @@ impl Guest {
             moved: false,
             tab: Default::default(),
             loaded: false,
+            loaded_unsaid: false,
             loading: true,
             load_timeout: CLIENT_LOADED_TIMEOUT,
             restart_grace: None,

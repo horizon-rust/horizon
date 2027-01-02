@@ -218,8 +218,14 @@ impl Hub {
             self.guests.update(i, |g| {
                 g.first_good = g.position;
                 g.known_moves = g.received_moves;
-                // ServerPlayer.tick: tickClientLoadTimeout.
-                g.load_timeout = g.load_timeout.saturating_sub(1);
+                // ServerPlayer.tickClientLoadTimeout: target selection and hasClientLoaded
+                // agree once the timer expires, even without a load confirmation.
+                if g.load_timeout > 0 {
+                    g.load_timeout -= 1;
+                    if g.load_timeout == 0 && !g.loaded {
+                        (g.loaded, g.loaded_unsaid) = (true, true);
+                    }
+                }
                 if g.restart_grace.is_some() && !g.restart_protected() {
                     g.restart_grace = None;
                 }
@@ -478,7 +484,7 @@ impl Hub {
                 // handleAcceptPlayerLoad: markClientLoaded.
                 S::PlayerLoaded(_) => {
                     self.guests.update(i, |g| {
-                        g.loaded = true;
+                        (g.loaded, g.loaded_unsaid) = (true, false);
                         g.loading = false;
                         g.load_timeout = 0;
                         events.push(HostEvent::PlayerLoaded(conn));
