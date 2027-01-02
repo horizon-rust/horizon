@@ -1093,14 +1093,9 @@ pub fn scan_ordered<T: Send, R: Send>(
     map: impl Fn(&T) -> R + Sync,
     mut report: impl FnMut(T, R),
 ) {
-    let limit = std::env::var("HORIZON_SCAN_JOBS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(4)
-        .clamp(1, 4);
     let count = std::thread::available_parallelism()
         .map_or(2, |n| n.get())
-        .min(limit)
+        .min(4)
         .min(items.len());
     if count <= 1 {
         for item in items {
