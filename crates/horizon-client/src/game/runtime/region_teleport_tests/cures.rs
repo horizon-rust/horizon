@@ -9,7 +9,7 @@ use horizon_client::mobs::{Species, villager};
 fn a_cure_credits_who_started_it_from_another_region() {
     on_server_stack(|| {
         let mut resources = None;
-        let (mut game, bots, y) = regions_apart(&mut resources, "cure-far", &["Alpha", "Bravo"]);
+        let (mut game, _bots, y) = regions_apart(&mut resources, "cure-far", &["Alpha", "Bravo"]);
         let bravo = playerdata::uuid_ints(offline_uuid("Bravo"));
         let [x, _, z] = find(&mut game, "Alpha").unwrap().position;
         let line = format!(
@@ -41,9 +41,17 @@ fn a_cure_credits_who_started_it_from_another_region() {
                 (bravo, GossipType::MinorPositive, 25)
             ]
         );
-        until(&mut game, "Bravo's advancement", 30, |_| {
-            (bots[1].seen.lock().unwrap().chat.iter())
-                .any(|line| line.contains("story.cure_zombie_villager"))
-        });
+        // Their own progress: everybody is sent the announcement.
+        let earned = |g: &mut Game<'_>, name: &str| {
+            in_region(g, name, |w| {
+                let guests = &w.lan.as_ref().unwrap().hub.guests;
+                let guest = guests.iter().find(|p| p.name == name).unwrap();
+                let id = "minecraft:story/cure_zombie_villager";
+                guest.advancements.has(id, "cured_zombie")
+            })
+            .expect(name)
+        };
+        until(&mut game, "Bravo's advancement", 30, |g| earned(g, "Bravo"));
+        assert!(!earned(&mut game, "Alpha"), "Alpha cured nobody");
     });
 }
