@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "The game as the native library of the Android app (android/app): android_main"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Without `controllers`: gilrs, SDL and hidapi can't reach a pad on Android; src/controllers.rs does.
