@@ -51,15 +51,13 @@ struct LineOut {
     @location(0) color: vec4<f32>,
 }
 
-// One instance per line (gizmos::camera_relative): its ends, ARGB colour and width in pixels,
-// a strip of 4 vertices across it, as terrain.wgsl's `vs_debug_line`.
+// One instance per line (LineInstance): its ends, ARGB colour at the start, width in pixels and
+// ARGB colour at the end, a strip of 4 vertices across it, as terrain.wgsl's `vs_debug_line`.
 @vertex fn vs_line(@builtin(vertex_index) vertex: u32,
     @location(0) start: vec3<f32>, @location(1) end: vec3<f32>,
-    @location(2) argb: vec4<f32>, @location(3) width: f32) -> LineOut {
+    @location(2) argb: vec4<f32>, @location(3) width: f32,
+    @location(4) end_argb: vec4<f32>) -> LineOut {
     var out: LineOut;
-    // ARGB in a little-endian u32 reads as B, G, R, A.
-    out.color = argb.zyxw;
-
     let view_shrink = 1.0 - 1.0 / 256.0;
     let p0 = globals.view_proj * vec4(horizon_warp(start, globals.world_warp) * view_shrink, 1.0);
     let p1 = globals.view_proj * vec4(horizon_warp(end, globals.world_warp) * view_shrink, 1.0);
@@ -73,10 +71,17 @@ struct LineOut {
     }
     var c0 = p0;
     var c1 = p1;
+    // ARGB in a little-endian u32 reads as B, G, R, A. A cut end takes the colour at the cut.
+    var color0 = argb.zyxw;
+    var color1 = end_argb.zyxw;
     if c0.w < near {
-        c0 = mix(c0, c1, (near - c0.w) / (c1.w - c0.w));
+        let t = (near - c0.w) / (c1.w - c0.w);
+        c0 = mix(c0, c1, t);
+        color0 = mix(color0, color1, t);
     } else if c1.w < near {
-        c1 = mix(c1, c0, (near - c1.w) / (c0.w - c1.w));
+        let t = (near - c1.w) / (c0.w - c1.w);
+        c1 = mix(c1, c0, t);
+        color1 = mix(color1, color0, t);
     }
 
     let ndc0 = c0.xyz / c0.w;
@@ -92,6 +97,7 @@ struct LineOut {
     let base = select(ndc0, ndc1, at_end);
     let w = select(c0.w, c1.w, at_end);
     let side = select(-1.0, 1.0, vertex % 2u != 0u);
+    out.color = select(color0, color1, at_end);
     out.clip = vec4((base + vec3(side * offset, 0.0)) * w, w);
     return out;
 }

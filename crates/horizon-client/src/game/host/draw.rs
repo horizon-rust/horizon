@@ -814,6 +814,14 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
     fn quads(&mut self, quads: &[WorldQuad]) -> Result<(), DrawError> {
         self.game.native_world_draw_quads(&mut *self.surface, quads)
     }
+    fn gradient_lines(&mut self, lines: &[WorldGradientLine]) -> Result<(), DrawError> {
+        self.game
+            .native_world_draw_gradient_lines(&mut *self.surface, lines)
+    }
+    fn gradient_quads(&mut self, quads: &[WorldGradientQuad]) -> Result<(), DrawError> {
+        self.game
+            .native_world_draw_gradient_quads(&mut *self.surface, quads)
+    }
     fn beam(&mut self, beam: &WorldBeam) -> Result<(), DrawError> {
         self.game.native_world_draw_beam(&mut *self.surface, beam)
     }

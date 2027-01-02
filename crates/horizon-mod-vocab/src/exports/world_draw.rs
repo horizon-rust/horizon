@@ -5,3 +5,4 @@ pub use client::world_draw::{
 pub use client::world_draw::{
     PreparedWorldTextBounds, PreparedWorldTextError, PreparedWorldTextRef, WorldTextPlacement,
 };
+pub use client::world_draw::{WorldGradientLine, WorldGradientQuad};

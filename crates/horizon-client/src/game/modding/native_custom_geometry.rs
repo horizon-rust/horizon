@@ -10,8 +10,8 @@ use horizon_client::world_geometry::{self, ModelBatch, WorldGeometry};
 use horizon_client::world_primitives::{MAX_BEAM_HEIGHT, text_unit};
 use mod_api::{
     DrawError, InstanceError, ModelInstance, ModelRef, PipelineDrawError, PipelineQuad,
-    RenderLevelStage, RenderPipelineRef, WorldBeam, WorldDrawUsage, WorldLine, WorldQuad,
-    WorldText,
+    RenderLevelStage, RenderPipelineRef, WorldBeam, WorldDrawUsage, WorldGradientLine,
+    WorldGradientQuad, WorldLine, WorldQuad, WorldText,
 };
 
 impl Game<'_> {
@@ -151,6 +151,22 @@ impl Game<'_> {
         quads: &[WorldQuad],
     ) -> Result<(), DrawError> {
         draw.quads(quads)
+    }
+    /// World lines with a colour at each end.
+    pub(super) fn native_world_draw_gradient_lines(
+        &self,
+        draw: &mut WorldGeometry,
+        lines: &[WorldGradientLine],
+    ) -> Result<(), DrawError> {
+        draw.gradient_lines(lines)
+    }
+    /// World quads with a colour at each corner.
+    pub(super) fn native_world_draw_gradient_quads(
+        &self,
+        draw: &mut WorldGeometry,
+        quads: &[WorldGradientQuad],
+    ) -> Result<(), DrawError> {
+        draw.gradient_quads(quads)
     }
     /// A beacon's beam, as `BeaconRenderer.submitBeaconBeam` draws one at this view's game
     /// time: its colour's alpha scales the beacon's own (the core's 255, the glow's 32).
