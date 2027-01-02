@@ -390,6 +390,9 @@ pub struct Projectile {
     /// so the caller also plays its generic burn sound. Reset with
     /// [`Self::fire_destroyed`]'s tick.
     lava_destroyed: bool,
+    /// `AbstractHurtingProjectile.killIfTooHigh` removed this projectile before
+    /// normal impact hooks could observe a synthetic block hit.
+    height_removed: bool,
     /// The shooter's bow enchantments (Power, Punch, Flame, Piercing).
     pub bonus: crate::mobs::gear::ArrowBonus,
     /// Arrows' `AbstractArrow` state (ticked by `arrows::tick`).
@@ -714,6 +717,7 @@ impl Projectile {
             fire_destroyed: false,
             put_out: (None, Vec::new()),
             lava_destroyed: false,
+            height_removed: false,
             bonus: Default::default(),
             acceleration,
             needs_sync: false,

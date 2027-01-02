@@ -458,6 +458,7 @@ impl Game<'_> {
                         // The pickable projectiles come after the entities.
                         near.extend_from_slice(&winds);
                     }
+                    let mut height_removed = false;
                     let (mut keep, mut hit) = if p.arrow.is_some() {
                         // The owner's root-vehicle tree: until the arrow has
                         // left it none of it can be hit, and the tree is only
@@ -478,7 +479,14 @@ impl Game<'_> {
                             border,
                         })
                     };
-                    if has_portals && p.arrow.is_none() && hit != Hit::None {
+                    if p.was_height_removed() {
+                        height_removed = true;
+                    }
+                    if has_portals
+                        && !height_removed
+                        && p.arrow.is_none()
+                        && hit != Hit::None
+                    {
                         let hit_at = p.position;
                         if matches!(p.kind, ProjectileKind::ShulkerBullet { .. }) {
                             // `ShulkerBullet.tick` goes the whole way of its motion.
@@ -604,14 +612,16 @@ impl Game<'_> {
                     }
                     vehicle_winds.met(p.id, wind_before, hit, &self.crystals);
                     if hit != Hit::None {
-                        if let Some(before) = before {
-                            impacts.push(Impact {
-                                index: i,
-                                before,
-                                hit,
-                                hit_slot: hits.len(),
-                                events: events_from..arrow_events.len(),
-                            });
+                        if !height_removed {
+                            if let Some(before) = before {
+                                impacts.push(Impact {
+                                    index: i,
+                                    before,
+                                    hit,
+                                    hit_slot: hits.len(),
+                                    events: events_from..arrow_events.len(),
+                                });
+                            }
                         }
                         hits.push((p.clone(), hit));
                     }
@@ -1114,7 +1124,16 @@ pub(super) fn pickable_projectile_hitboxes_with_tags_into(
             .iter()
             .map(|&j| (j, &projectiles[j]))
             .filter(|(j, q)| {
-                *j != skip && alive[*j] && super::deflect::redirectable_in(q, redirectable)
+                *j != skip
+                    && alive[*j]
+                    && super::deflect::redirectable_in(q, redirectable)
+                    && !(matches!(
+                        &projectiles[skip].kind,
+                        ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
+                    ) && matches!(
+                        &q.kind,
+                        ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
+                    ))
             })
             .map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
     );

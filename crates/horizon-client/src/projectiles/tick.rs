@@ -313,6 +313,7 @@ impl Projectile {
         self.fire_destroyed = false;
         self.put_out = Default::default();
         self.lava_destroyed = false;
+        self.height_removed = false;
         self.block_contact_fall_distances = None;
         // LlamaSpit and ShulkerBullet call Projectile.tick before moving;
         // ThrowableProjectile and AbstractHurtingProjectile call it afterwards.
@@ -524,6 +525,7 @@ impl Projectile {
                     face: [0; 3],
                 })
                 .unwrap_or(Hit::None);
+                self.height_removed = true;
                 return (false, hit);
             }
         }

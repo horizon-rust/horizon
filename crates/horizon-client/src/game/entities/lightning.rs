@@ -537,26 +537,13 @@ impl Game<'_> {
                     ) {
                         let at = [p.position.x, p.position.y, p.position.z];
                         let p = self.remove_projectile_at(i);
-                        self.audio.play(
-                            "minecraft:entity.shulker_bullet.hurt",
-                            Some(at),
-                            1.0,
-                            1.0,
-                        );
-                        if let Some(ty) =
-                            horizon_client::particles::ParticleType::from_name("crit")
-                        {
+                        self.audio
+                            .play("minecraft:entity.shulker_bullet.hurt", Some(at), 1.0, 1.0);
+                        if let Some(ty) = horizon_client::particles::ParticleType::from_name("crit") {
                             let options = horizon_client::particles::ParticleOptions::simple(ty);
                             self.particles
                                 .send_particles(&options, at, [0.2, 0.2, 0.2], 0.0, 15);
-                            self.lan_level_particles(
-                                &options,
-                                at,
-                                [0.2, 0.2, 0.2],
-                                0.0,
-                                15,
-                                None,
-                            );
+                            self.lan_level_particles(&options, at, [0.2, 0.2, 0.2], 0.0, 15, None);
                         }
                         self.shulker_bullet_destroyed(&p);
                     }
