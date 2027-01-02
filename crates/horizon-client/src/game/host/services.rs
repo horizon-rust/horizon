@@ -105,6 +105,20 @@ impl ClientSession for Game<'_> {
         );
         self.native_client_sent_movement()
     }
+    fn client_chat_at(&self, x: f64, y: f64) -> Option<ClientChatHit> {
+        mod_api::__private::check_access(
+            "client_chat_at",
+            mod_api::__private::LoadAccess::ClientSetup,
+        );
+        self.native_client_chat_at(x, y)
+    }
+    fn client_chat_history(&self) -> Option<Vec<String>> {
+        mod_api::__private::check_access(
+            "client_chat_history",
+            mod_api::__private::LoadAccess::ClientSetup,
+        );
+        self.native_client_chat_history()
+    }
     fn client_player_skins(&self) -> Option<ClientPlayerSkins> {
         mod_api::__private::check_access(
             "client_player_skins",

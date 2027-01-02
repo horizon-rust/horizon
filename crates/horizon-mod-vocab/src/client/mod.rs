@@ -6,6 +6,7 @@ pub(crate) mod block_state_definition;
 #[doc(hidden)]
 pub mod camera;
 pub(crate) mod camera_overlay;
+pub(crate) mod chat_access;
 pub(crate) mod chat_display;
 pub(crate) mod chat_view;
 pub(crate) mod client_folder;

@@ -177,7 +177,7 @@ fn warning_texts() -> (Text, Text, [Text; 2]) {
 
 impl Game<'_> {
     /// Whether a dialog screen takes the input.
-    pub(super) fn dialog_open(&self) -> bool {
+    pub(in crate::game) fn dialog_open(&self) -> bool {
         let d = &self.dialogs;
         d.open.is_some() || d.waiting.is_some() || d.warning
     }

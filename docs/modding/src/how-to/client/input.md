@@ -129,3 +129,13 @@ since while the chat was focused (its screen open, or peeked); `ClientHost::set_
 sets it. `ClientHost::set_chat_peek(true)` lays the chat
 out as the open chat screen does while the player keeps playing, for a hold-to-peek key: turn it
 off again when the key is released.
+
+## Reading the chat under the cursor and filling the chat box
+
+`ClientSession::client_chat_at(x, y)` answers what the open chat screen has at a GUI position: the
+line, the whole message, and the click and hover actions there. `ClientSession::client_chat_history`
+is what the player has sent, oldest first. `ClientHost::set_chat_input(text)` replaces the open
+chat box's text without sending it, leaving out what can't be typed into chat.
+
+The history holds what was typed on every server, passwords in commands such as `/login` included:
+keep it on the player's machine.
