@@ -773,15 +773,23 @@ impl Game<'_> {
         }
     }
 
-    /// `level.playSound(player, ...)`: a guest's own client plays it, so it goes to the others.
+    /// `level.playSound(player, ...)`: a vanilla guest's client plays it, so it goes to the others. Horizon's
+    /// own client does not predict it and is sent it too.
     pub(super) fn play_own(&mut self, sound: &str, at: [f64; 3], volume: f32, pitch: f32) {
-        if self.lan_acting.is_some() {
+        if self.lan_acting.is_some() && !self.acting_horizon_guest() {
             self.audio.play_unshared(sound, Some(at), volume, pitch);
             self.guest_player_sounds
                 .push((sound.to_owned(), at, volume, pitch));
         } else {
             self.audio.play(sound, Some(at), volume, pitch);
         }
+    }
+
+    /// Whether the acting player is a guest on Horizon's own client, which predicts fewer sounds than vanilla's.
+    pub(in crate::game) fn acting_horizon_guest(&self) -> bool {
+        self.lan_acting
+            .and_then(|conn| self.lan.as_ref()?.hub.guest(conn))
+            .is_some_and(|g| g.is_horizon())
     }
 
     /// `LivingEntity.onKineticHit` for `entity`: the hit feels (the spear

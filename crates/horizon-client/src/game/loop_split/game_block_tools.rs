@@ -554,7 +554,9 @@ impl Game<'_> {
             };
             self.audio.play(sound, Some(at(hit.pos)), 1.0, 1.0);
             // `player.playSound`: the filling player's client plays it itself.
-            self.keep_guest_actor_sound(sound);
+            if !self.acting_horizon_guest() {
+                self.keep_guest_actor_sound(sound);
+            }
             self.post_block_game_event(
                 "minecraft:fluid_pickup",
                 hit.pos,

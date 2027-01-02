@@ -466,6 +466,7 @@ impl<'a> Game<'a> {
             swings_asked: 0,
             host_swings_sent: 0,
             predicted_swings: 0,
+            server_swings: 0,
             blocks_placed: 0,
             click_animations: Some(Default::default()),
             heights: Default::default(),

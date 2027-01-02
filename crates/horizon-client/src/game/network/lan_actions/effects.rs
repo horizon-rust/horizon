@@ -263,8 +263,11 @@ impl Game<'_> {
             return false;
         };
         let block = self.res.facts().get(self.world.block(x, y, z));
-        // Charging an anchor is a predicted swing, setting the spawn at it is not.
-        if item == "glowstone" && block.has_class("RespawnAnchorBlock") {
+        // Charging an anchor is a predicted swing; on a full one glowstone sets the spawn, which is not.
+        if item == "glowstone"
+            && block.has_class("RespawnAnchorBlock")
+            && self.anchor_charges(self.world.block(x, y, z)) < 4
+        {
             return false;
         }
         matches!(item, "bone_meal" | "lead")
@@ -348,5 +351,84 @@ impl Game<'_> {
                     .broadcast_near(at, 128.0, &packet, Some(owner.conn));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod swing_back_tests {
+    use crate::game::{Game, native_guest_turn_tests::with_guests};
+    use horizon_client::chunk::Chunk;
+    use horizon_client::first_person::Hand;
+    use horizon_client::items::ItemStack;
+    use std::sync::Arc;
+
+    const POS: [i32; 3] = [2, 64, 3];
+
+    fn holds(game: &mut Game<'_>, item: &str) -> usize {
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        let gi = hub.guests.iter().position(|g| g.conn == 13).unwrap();
+        hub.update_guest(13, |g| {
+            let selected = g.selected;
+            g.inventory[selected] = Some(ItemStack::new(item, 1));
+        });
+        gi
+    }
+
+    fn place(game: &mut Game<'_>, name: &str, charges: Option<u8>) {
+        let registry = &game.pack.assets.registry;
+        let mut state = registry.default_state(name).unwrap();
+        if let Some(charges) = charges {
+            let mut value = registry.state(state).unwrap().clone();
+            value
+                .properties
+                .insert("charges".into(), charges.to_string());
+            state = registry.resolve(&value).unwrap();
+        }
+        game.world.set(POS[0], POS[1], POS[2], state).unwrap();
+    }
+
+    /// Vanilla sends the user a swing for a `SwingSource.SERVER` result alone.
+    #[test]
+    #[ignore = "daily"]
+    fn only_server_swings_are_sent_back() {
+        with_guests(|game| {
+            let chunk = Arc::new(Chunk::empty(0, 0));
+            game.world.chunks.insert((0, 0), chunk);
+            for (item, block, charges, told) in [
+                ("minecraft:ender_eye", None, None, true),
+                (
+                    "minecraft:ender_eye",
+                    Some("minecraft:end_portal_frame"),
+                    None,
+                    false,
+                ),
+                ("minecraft:stick", None, None, false),
+                ("minecraft:bone_meal", Some("minecraft:stone"), None, true),
+                ("minecraft:stone", Some("minecraft:oak_sign"), None, true),
+                ("minecraft:stone", Some("minecraft:stone"), None, false),
+                (
+                    "minecraft:glowstone",
+                    Some("minecraft:respawn_anchor"),
+                    Some(0),
+                    false,
+                ),
+                (
+                    "minecraft:glowstone",
+                    Some("minecraft:respawn_anchor"),
+                    Some(4),
+                    true,
+                ),
+            ] {
+                if let Some(name) = block {
+                    place(game, name, charges);
+                }
+                let gi = holds(game, item);
+                assert_eq!(
+                    game.swings_back(gi, Hand::Main, block.map(|_| POS)),
+                    told,
+                    "{item} on {block:?} {charges:?}"
+                );
+            }
+        });
     }
 }

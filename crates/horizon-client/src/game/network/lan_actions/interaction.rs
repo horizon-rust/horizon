@@ -1250,6 +1250,7 @@ impl Game<'_> {
                     g.guest_use = Some(GuestUse::OnBlock(hand));
                     let swings = g.swings_started;
                     let predicted = g.predicted_swings;
+                    let named = g.server_swings;
                     // A route that never reaches `use_hand` leaves this as it was.
                     let failed_before = std::mem::replace(&mut g.use_failed, false);
                     let (consumed, failed) = g.with_block_use_original(hand, |g| {
@@ -1263,7 +1264,9 @@ impl Game<'_> {
                     (g.forced_hit, g.guest_use) = saved;
                     reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
                     (
-                        g.swings_started != swings && g.predicted_swings == predicted,
+                        g.swings_started != swings
+                            && g.predicted_swings == predicted
+                            && (tells || g.server_swings != named),
                         consumed,
                         attempt,
                         failed,
@@ -1273,7 +1276,7 @@ impl Game<'_> {
             resync =
                 used.is_some_and(|(_, consumed, attempt, failed)| attempt && (!consumed || failed));
             consumed = used.is_some_and(|u| u.1);
-            let swung = used.map(|u| u.0 && tells);
+            let swung = used.map(|u| u.0);
             self.lan_swing_back(conn, swung);
             self.guest_use_sounds(conn, Some(hit.pos), logged, heard);
             // A placement that did nothing at the top or bottom of the
@@ -1381,11 +1384,14 @@ impl Game<'_> {
                 g.guest_use = Some(GuestUse::Item(hand));
                 let swings = g.swings_started;
                 let predicted = g.predicted_swings;
+                let named = g.server_swings;
                 let consumed = matches!(g.use_item(), Ok(Some(_)));
                 g.guest_use = saved;
                 reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
                 (
-                    g.swings_started != swings && g.predicted_swings == predicted,
+                    g.swings_started != swings
+                        && g.predicted_swings == predicted
+                        && (tells || g.server_swings != named),
                     horn,
                     consumed,
                 )
@@ -1395,7 +1401,7 @@ impl Game<'_> {
             Some((swung, horn, consumed)) => (Some(swung), horn, consumed),
             None => (None, None, false),
         };
-        self.lan_swing_back(conn, swung.map(|swung| swung && tells));
+        self.lan_swing_back(conn, swung);
         if self.blocks_placed != placed {
             self.guest_use_sounds(conn, None, logged, heard);
         }

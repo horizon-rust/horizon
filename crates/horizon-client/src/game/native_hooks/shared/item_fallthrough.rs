@@ -31,7 +31,7 @@ impl Game<'_> {
         }
         if let Some(answer) = self.right_click_item(self.hand, stack) {
             if answer == mod_api::InteractionResult::SuccessServer {
-                self.swing_arm();
+                self.swing_for(answer);
             }
             return Some(answer.consumes_action());
         }

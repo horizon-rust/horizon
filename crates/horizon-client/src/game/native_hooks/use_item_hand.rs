@@ -118,7 +118,7 @@ impl Game<'_> {
             }
             Result::SuccessServer => {
                 if self.remote.is_none() {
-                    self.swing_arm();
+                    self.swing_for(mod_api::InteractionResult::SuccessServer);
                 }
                 Some(true)
             }
