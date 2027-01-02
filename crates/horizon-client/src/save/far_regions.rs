@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 /// How long a far read trusts a kept header that this process did not write
 /// under: what another program saved shows in the far view this long after.
-pub(super) const HEADER_TTL: Duration = Duration::from_secs(10);
+const HEADER_TTL: Duration = Duration::from_secs(10);
 /// The kept headers (8 KiB each) past which the ones too old to be used
 /// again are dropped.
 const KEPT_HEADERS: usize = 256;
@@ -265,7 +265,16 @@ impl SaveDir {
 
     /// Chunk `x z`'s record in its region file, `Some(None)` for a chunk not saved and `None`
     /// while the region is being written.
-    pub(super) fn far_stored(&self, x: i32, z: i32) -> Option<Option<ChunkRecord>> {
+    fn far_stored(&self, x: i32, z: i32) -> Option<Option<ChunkRecord>> {
+        self.stored_with_headers(x, z, &self.far_regions)
+    }
+
+    pub(super) fn stored_with_headers(
+        &self,
+        x: i32,
+        z: i32,
+        headers: &FarRegions,
+    ) -> Option<Option<ChunkRecord>> {
         let region = (x >> 5, z >> 5);
         let stamp = || {
             let cache = self.regions.lock().ok()?;
@@ -274,7 +283,7 @@ impl SaveDir {
         let before = stamp()?;
         if before & 1 == 0 {
             let path = || self.region_path("region", region.0, region.1);
-            let record = self.far_regions.read(ChunkPos::new(x, z), before, path);
+            let record = headers.read(ChunkPos::new(x, z), before, path);
             // The same stamp after the read: no write began since the header
             // was read, so the chunk was where the header says all along.
             if stamp()? == before {

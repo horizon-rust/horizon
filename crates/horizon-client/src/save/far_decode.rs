@@ -122,6 +122,9 @@ impl FarDecoder<'_> {
             }
             decode_structure_refs(&root.tag, &mut chunk);
         }
+        let Some(air) = self.registry.default_state("minecraft:air") else {
+            return Ok(None);
+        };
         let mut layers = vec![(None, None); chunk.sections.len()];
         let mut seen = vec![false; chunk.sections.len()];
         for saved in sections {
@@ -136,7 +139,7 @@ impl FarDecoder<'_> {
             layers[si] = (saved.sky, saved.block);
             let target = Arc::make_mut(&mut chunk.sections[si]);
             if let Some(blocks) = saved.blocks {
-                let Some(blocks) = self.blocks(blocks)? else {
+                let Some(blocks) = self.blocks(blocks, air)? else {
                     return Ok(None);
                 };
                 target.blocks = blocks;
@@ -205,10 +208,11 @@ impl FarDecoder<'_> {
         Ok(Some(sections))
     }
 
-    fn blocks(&self, saved: Palette<'_>) -> std::result::Result<Option<PalettedContainer>, Error> {
-        let Some(air) = self.registry.default_state("minecraft:air") else {
-            return Ok(None);
-        };
+    fn blocks(
+        &self,
+        saved: Palette<'_>,
+        air: BlockStateId,
+    ) -> std::result::Result<Option<PalettedContainer>, Error> {
         let mut palette = Vec::with_capacity(saved.entries.len());
         for entry in saved.entries {
             let state = self
@@ -228,6 +232,11 @@ impl FarDecoder<'_> {
             let name = std::str::from_utf8(&entry[2..])
                 .ok()
                 .filter(|n| n.is_ascii())?;
+            // The 26.3 data fixer namespaces short biome names. Leave them
+            // to the tree reader before registering any placeholder for one.
+            if !per_block && (!name.contains(':') || name.starts_with(':')) {
+                return None;
+            }
             Some(u32::from(self.biomes.saved_id(name)))
         };
         let palette = saved.entries.iter().map(name).collect::<Option<_>>()?;

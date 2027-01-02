@@ -230,3 +230,69 @@ fn repeated_upgrades_skip_neighbour_payloads_and_see_new_borders() {
     save.flush().unwrap();
     assert!(biome_of(&load()) == new);
 }
+
+#[test]
+fn an_upgrade_sees_a_neighbour_file_replaced_or_removed_before_saving() {
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let dir = world.path().join("dimensions/minecraft/the_nether");
+    let at = (31, -1);
+    let east = (32, -1);
+    let shape = LevelShape::NETHER;
+    let save = SaveDir::new(dir.clone(), shape);
+    save.write_records("region", vec![(at, Some(of_26_3(at)))], true)
+        .unwrap();
+    // A separate writer changes the file without advancing this reader's stamp.
+    let write_east = |record| {
+        SaveDir::new(dir.clone(), shape)
+            .write_records("region", vec![(east, Some(record))], true)
+            .unwrap();
+    };
+    write_east(of_26_3(east));
+    let load = |save: &SaveDir| save.load(at.0, at.1, registry(), biomes()).unwrap();
+    let old = biome_of(&load(&save));
+    assert!(old == biome_of(&upgraded(at, &[], &[east], false)));
+
+    let finished = Chunk::with_layout(east.0, east.1, shape.column());
+    std::fs::remove_file(save.region_path("region", 1, -1)).unwrap();
+    write_east(encode_with(&finished, registry(), biomes(), None, shape));
+    let replaced = biome_of(&upgraded(at, &[finished], &[], false));
+    assert!(replaced != old);
+    assert!(biome_of(&load(&save)) == replaced);
+
+    std::fs::remove_file(save.region_path("region", 1, -1)).unwrap();
+    let edge = biome_of(&upgraded(at, &[], &[], false));
+    assert!(edge != replaced);
+    save.save(&[Arc::new(load(&save))], registry(), biomes())
+        .unwrap();
+    drop(save);
+    assert!(biome_of(&load(&SaveDir::new(dir, shape))) == edge);
+}
+
+#[test]
+fn a_far_upgrade_resolves_implicit_minecraft_biomes_like_gameplay() {
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let dir = world.path().join("dimensions/minecraft/the_nether");
+    let save = SaveDir::new(dir, LevelShape::NETHER);
+    let mut record = of_26_3((0, 0));
+    let Tag::Compound(fields) = &mut record.tag else {
+        unreachable!()
+    };
+    fields.insert("isLightOn".into(), Tag::Byte(1));
+    let Some(Tag::List(sections)) = record.tag.get_mut("sections") else {
+        unreachable!()
+    };
+    for (i, section) in sections.iter_mut().enumerate() {
+        let name = if i % 2 == 0 { "plains" } else { ":plains" };
+        *section.get_mut("biomes").unwrap() =
+            Tag::compound([("palette", Tag::List(vec![string(name)]))]);
+    }
+    save.write_records("region", vec![((0, 0), Some(record))], true)
+        .unwrap();
+    let far = save.load_far(0, 0, registry(), biomes()).unwrap();
+    let loaded = save.load(0, 0, registry(), biomes()).unwrap();
+    let plains = biomes().saved_id("minecraft:plains");
+    assert!(biome_of(&loaded).iter().all(|&id| id == plains));
+    assert!(biome_of(&far) == biome_of(&loaded));
+}

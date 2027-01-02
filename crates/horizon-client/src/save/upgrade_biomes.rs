@@ -1,9 +1,9 @@
 //! A record rewound to noise biomes stays that way on disk until the next save.
 //! Adjacent loads share most of their eight neighbours, and far reads revisit
-//! the same columns. Keep only the biome inputs and the resulting palettes.
+//! the same columns. Reuse palettes only for identical saved bytes or sampled cells.
 use super::*;
 use crate::fast_hash::FxHashMap;
-use std::{collections::VecDeque, time::Instant};
+use std::collections::VecDeque;
 
 type Key = (i32, i32);
 
@@ -60,8 +60,7 @@ impl<T> Columns<T> {
 }
 
 struct Neighbour {
-    written: u64,
-    read: Instant,
+    source: Option<ChunkRecord>,
     names: Vec<(String, u16)>,
     sections: FxHashMap<i32, PalettedContainer>,
 }
@@ -134,39 +133,37 @@ fn biome_record(bytes: &[u8]) -> std::result::Result<NamedTag, nbt::Error> {
 }
 
 impl SaveDir {
-    fn neighbour_biomes(&self, key: Key, biomes: &Biomes) -> Option<Arc<Neighbour>> {
+    fn neighbour_biomes(
+        &self,
+        key: Key,
+        biomes: &Biomes,
+        headers: &far_regions::FarRegions,
+    ) -> Option<Arc<Neighbour>> {
         let (x, z) = key;
-        // Pending snapshots (including deletes) take precedence. Only disk
-        // reads under a stable, even region write stamp are reusable.
-        let stamp = || {
-            let regions = self.regions.lock().ok()?;
-            let written = regions.written.get(&(x >> 5, z >> 5)).copied().unwrap_or(0);
-            (written & 1 == 0).then_some(written)
-        };
-        let read = Instant::now();
-        let before = if self.backend.is_none() && !self.has_pending_region_write(key) {
-            stamp()
-        } else {
-            None
-        };
-        let root = if let Some(written) = before {
+        // A region or external .mcc can change without a local write. Compare
+        // the actual record before reusing a palette that gameplay may save.
+        let (root, source) = if self.backend.is_none()
+            && !self.has_pending_region_write(key)
+            && let Some(record) = self.stored_with_headers(x, z, headers)
+        {
+            let record = record?;
             let kept = self.upgrade_biomes.neighbours.lock().unwrap().get(key);
             if let Some(kept) = kept
-                && kept.written == written && kept.read.elapsed() < far_regions::HEADER_TTL
+                && let Some(old) = &kept.source
+                && old.compression == record.compression
+                && old.compressed == record.compressed
                 // A different pack or placeholder table can assign other ids.
                 && kept.names.iter().all(|(name, id)| biomes.saved_id(name) == *id)
             {
                 return Some(kept);
             }
-            if let Some(record) = self.far_stored(x, z) {
-                let mut root = record?.decoded(Limits::default(), biome_record).ok()?;
-                self.upgrade_record(Folder::Region, &mut root).ok()?;
-                root
-            } else {
-                self.far_record(x, z)?
-            }
+            let mut root = record.decoded(Limits::default(), biome_record).ok()?;
+            self.upgrade_record(Folder::Region, &mut root).ok()?;
+            let source = (record.compressed.capacity() <= MAX_COLUMN).then_some(record);
+            (root, source)
         } else {
-            self.far_record(x, z)?
+            // Queued snapshots (including deletes), active writers and backends.
+            (self.far_record(x, z)?, None)
         };
         let Tag::List(sections) = root.tag.get("sections")? else {
             return None;
@@ -183,12 +180,14 @@ impl SaveDir {
         });
         let sections: FxHashMap<_, _> = palettes.into_iter().collect();
         let column = Arc::new(Neighbour {
-            written: before.unwrap_or_default(),
-            read,
+            source,
             names,
             sections,
         });
-        if before.is_some() && before == stamp() && column.names.len() < 64 {
+        if let Some(source) = &column.source
+            && column.names.len() < 64
+        {
+            bytes += source.compressed.capacity();
             bytes += (column.names.capacity() - column.names.len()) * size_of::<(String, u16)>();
             bytes += column.sections.capacity() * size_of::<(i32, PalettedContainer)>();
             bytes += column
@@ -226,6 +225,9 @@ impl SaveDir {
         let layout = chunk.layout();
         // The level's lowest and highest block; the column may have more.
         let (floor, top) = (self.shape.min_y, self.shape.min_y + self.shape.height - 1);
+        // Share offsets only within this bake. A replaced file can move the
+        // same chunk to a new slot on disk before the next load.
+        let headers = far_regions::FarRegions::default();
         let mut neighbours = FxHashMap::default();
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -235,7 +237,7 @@ impl SaveDir {
                 let (Some(nx), Some(nz)) = (pos.x.checked_add(dx), pos.z.checked_add(dz)) else {
                     continue;
                 };
-                if let Some(column) = self.neighbour_biomes((nx, nz), biomes) {
+                if let Some(column) = self.neighbour_biomes((nx, nz), biomes, &headers) {
                     neighbours.insert((nx, nz), column);
                 }
             }
