@@ -632,6 +632,9 @@ def check_ahead(api, base: str, main: str, entries: list[QueueEntry]) -> None:
             try:
                 api.check_design(entry.number, entry.head, False)
             except Refused as e:
+                # It can land while this runs. Its merge may close the design issue, which then reads as not approved.
+                if landed(entry.squash, api.main_oid()):
+                    continue
                 raise Refused(f"#{entry.number} is ahead in the queue and would merge with this group. {e}") from None
 
 

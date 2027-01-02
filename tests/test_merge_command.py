@@ -520,6 +520,7 @@ Path(calls).write_text('{"calls":[]}')
                     "labels": [{"name": name} for name in (labels if n == 4 else [])]}
 
         self.api.check_design.side_effect = mc.Api("example/repo").check_design
+        self.api.main_oid.return_value = self.base
         changed = [{"filename": str(self.INSIDE), "status": "modified", "patch": "+custom_button();", "additions": 1}]
         with mock.patch.multiple("design_gate.Github", get=lambda _, path: get(path), pages=lambda *_: changed,
                                  comments=lambda *_: []), redirect_stdout(io.StringIO()):
@@ -554,6 +555,20 @@ Path(calls).write_text('{"calls":[]}')
             self.assertRegex(err.getvalue(), "HTTP 502\n.*Re-running this job")
             self.api.queue_labels.side_effect = read
             self.assertEqual(mc.verify_merge_group(), 0)
+
+    def test_an_entry_that_lands_and_closes_its_design_during_the_check_holds_nobody(self):
+        first, last = self.queue_of_two(labels=["feature", "design-approved"])
+
+        def check_design(number, head, growth):
+            if number == first.number:
+                raise mc.Refused("#4 needs-design. Link an open design issue in this repository.")
+
+        self.api.check_design.side_effect = check_design
+        self.api.main_oid.return_value = first.squash
+        self.check_group(last)
+        self.api.main_oid.return_value = self.base
+        with self.assertRaisesRegex(mc.Refused, "#4 is ahead in the queue"):
+            self.check_group(last)
 
     def test_an_entry_landing_during_the_read_is_no_gap_in_the_queue(self):
         first, last = self.queue_of_two()
