@@ -59,6 +59,8 @@ fn a_riding_players_data_has_the_seat_and_the_vehicle_only_they_ride() {
         let entity = vehicle.get("Entity").unwrap();
         assert_eq!(entity.get("id"), Some(&Tag::String("minecraft:pig".into())));
         assert_eq!(vehicle.get("Attach"), entity.get("UUID"));
+        // Only the file's vehicle has Horizon's own marker.
+        assert_eq!(vehicle.get(entity_nbt::GEAR_DROPS_SAVED), None);
 
         // `hasExactlyOnePlayerPassenger`: with a second player aboard neither has it.
         mount(game, 13);
@@ -73,6 +75,15 @@ fn a_riding_players_data_has_the_seat_and_the_vehicle_only_they_ride() {
         assert_eq!(root_vehicle(game, 12), None);
         assert_eq!(kept_vehicle(game, 12), None);
         assert_eq!(game.level.root_vehicle, None);
+
+        // The vehicle that leaves with the player into their file keeps the marker.
+        mount(game, 12);
+        let guests = &mut game.lan.as_mut().unwrap().hub.guests;
+        let i = guests.connection_index(12).unwrap();
+        let mut guest = guests.remove(i);
+        game.take_parent_vehicle(&mut guest);
+        let saved = guest.saved.as_ref().unwrap().get("RootVehicle").unwrap();
+        assert_eq!(saved.get(entity_nbt::GEAR_DROPS_SAVED), Some(&Tag::Byte(1)));
     });
 }
 
