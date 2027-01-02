@@ -99,7 +99,7 @@ pub(in crate::gfx) fn terrain_shader() -> String {
 }
 
 /// Whether the renderer's terrain shaders look for no emissive overlays (terrain.wgsl's
-/// `EMISSIVE_LAYERS`): on OpenGL, until there are some (`native_emissive::wanted`).
+/// `EMISSIVE_LAYERS`): until there are some (`native_emissive::wanted`).
 static WITHOUT_EMISSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn without_emissive(terrain: &str) -> String {
@@ -2179,8 +2179,7 @@ impl Renderer {
             &queue,
             downlevel.contains(wgpu::DownlevelFlags::NONBLOCKING_QUERY_RESOLVE),
         );
-        let without_emissive =
-            info.backend == wgpu::Backend::Gl && !crate::native_emissive::wanted();
+        let without_emissive = !crate::native_emissive::wanted();
         WITHOUT_EMISSIVE.store(without_emissive, std::sync::atomic::Ordering::Relaxed);
         let setup = setup::Setup {
             device: &device,

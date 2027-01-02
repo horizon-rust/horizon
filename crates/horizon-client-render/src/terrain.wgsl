@@ -84,9 +84,9 @@ override SPRITE_SPLIT: u32 = 2048u;
 // branch never taken costs Apple GPUs ~15% of a solid pixel's time (gfx.rs's
 // `SolidPipeline`).
 override HDR_LIGHTING: bool = true;
-// Whether the vertex shaders look for emissive overlays: OpenGL's go without until a pack or a
-// mod has some, since old Intel drivers run the loop very slowly even with an empty table
-// (native_emissive.rs's `wanted`).
+// Whether the shaders look for emissive overlays: they go without until a pack or a mod has
+// some (native_emissive.rs's `wanted`). Old Intel drivers run the vertex loop very slowly even
+// with an empty table, and Apple GPUs pay for the overlay's branch in every solid pixel.
 override EMISSIVE_LAYERS: bool = true;
 // A sprite sampled with the given gradients, from whichever array holds its layer.
 fn sprite_grad(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
@@ -1157,7 +1157,7 @@ fn solid_finish_at(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>, du: vec2<
             }
         }
     }
-    if in.emissive_layer != 0xffffffffu {
+    if EMISSIVE_LAYERS && in.emissive_layer != 0xffffffffu {
         // The high bit: an OptiFine overlay, drawn cutout (opaque where alpha >= 0.1).
         var mask = sprite_at(in.uv, in.emissive_layer & 0x7fffffffu, du, dv);
         if (in.emissive_layer & 0x80000000u) != 0u {
