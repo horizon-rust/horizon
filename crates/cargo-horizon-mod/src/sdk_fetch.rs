@@ -222,6 +222,10 @@ pub(crate) struct PinnedSdk {
     pub(crate) index: Index,
     /// The build id: the game's full commit sha.
     pub(crate) build: String,
+    /// This call actually downloaded this SDK from the normal distribution (not a mirror).
+    pub(crate) fetched_from_dist: bool,
+    /// Valid advisory read while downloading this pin, even when its cache was unwritable.
+    pub(crate) deprecations: Option<crate::lifecycle::Catalog>,
     /// The form people read: `nightly-2026-11-13 (afe471c)`, or the short sha.
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
@@ -238,7 +242,12 @@ pub(crate) struct PinnedSdk {
 /// The SDK the project at `project` pins, in its `.horizon/sdk/`, fetched first when the folder is
 /// missing or holds another build. `missing` when every host answered it has no such SDK.
 pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, Unread> {
-    ensure_sdk_from(&Base::from_env(), project)
+    let mut sdk = ensure_sdk_from(&Base::from_env(), project)?;
+    // Reuse this real download to prepare the advisory for later cache-only checks.
+    if sdk.fetched_from_dist {
+        sdk.deprecations = crate::lifecycle::prime(&sdk.build);
+    }
+    Ok(sdk)
 }
 
 fn ensure_sdk_from(base: &Base, project: &Path) -> Result<PinnedSdk, Unread> {
@@ -1177,7 +1186,9 @@ fn fetch_or_missing(
         return Ok(pinned(index, dir, surface));
     }
     let (index, surface) = fresh(base, &trust, build, dir, api)?;
-    Ok(pinned(index, dir, surface))
+    let mut sdk = pinned(index, dir, surface);
+    sdk.fetched_from_dist = matches!(base, Base::Dist { .. });
+    Ok(sdk)
 }
 
 /// `build`'s SDK fetched whole into a staging folder of this call's own, checked there, and only
@@ -1454,6 +1465,8 @@ fn pinned(index: Index, dir: &Path, surface_bytes: Vec<u8>) -> PinnedSdk {
         dir: dir.to_owned(),
         surface: dir.join(SURFACE),
         surface_bytes,
+        fetched_from_dist: false,
+        deprecations: None,
         surface_parsed: std::sync::OnceLock::new(),
     }
 }
