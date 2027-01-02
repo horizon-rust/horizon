@@ -389,6 +389,12 @@ An entry pointing at another launcher that works is left alone, so a test or dev
 never takes it over. Turning the Settings switch on, or `horizon-launcher desktop-entry`,
 points the entry at this launcher whatever is there.
 
+The same binary is also published as `horizon-launcher-linux-x86_64.rpm` and
+`horizon-launcher-linux-aarch64.rpm` (packaging/linux/rpm.sh), for `dnf install` and `zypper install`.
+The package puts the launcher in `/usr/libexec/horizon-launcher` with the libraries it needs, a menu entry and
+the icon; `/usr/bin/horizon-launcher` is a wrapper that starts it with `HORIZON_LAUNCHER_NO_SELF_UPDATE=1`,
+so the package manager updates it. The ARM64 package has no game to install yet.
+
 Linux packagers can set `HORIZON_LAUNCHER_DESKTOP_EXEC` to a wrapper's absolute path.
 Menu entries the launcher writes then start that wrapper, which can
 set `HORIZON_LAUNCHER_NO_SELF_UPDATE=1` to keep launcher updates with the package manager.
@@ -397,7 +403,8 @@ Launcher releases are automatic ([docs/release-flow.md](../docs/release-flow.md)
 launcher, `horizon-prepare` or `horizon-theme`, the `launcher` workflow builds Linux, macOS, Windows x64 and
 Windows ARM64 and publishes `launcher@X.Y.Z` (the next patch on the release line in `.github/release-line.txt`;
 a `feature` label lists the change under "New" rather than bumping the minor version) with `horizon-launcher-linux-x86_64.tar.gz`,
-`horizon-launcher-linux-x86_64.AppImage`, `horizon-launcher-macos-arm64.zip`,
+`horizon-launcher-linux-x86_64.AppImage`, `horizon-launcher-linux-x86_64.rpm`,
+`horizon-launcher-linux-aarch64.tar.gz`, `horizon-launcher-linux-aarch64.rpm`, `horizon-launcher-macos-arm64.zip`,
 `horizon-launcher-macos-x64.zip` (Intel Macs), `horizon-launcher-windows-x64.zip` and
 `horizon-launcher-windows-arm64.zip`, never marked latest. The version is built in from the tag
 (`HORIZON_LAUNCHER_VERSION`); `Cargo.toml`'s version is only what local builds report.
