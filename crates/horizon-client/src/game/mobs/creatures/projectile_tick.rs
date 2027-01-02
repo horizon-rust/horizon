@@ -612,16 +612,16 @@ impl Game<'_> {
                     }
                     vehicle_winds.met(p.id, wind_before, hit, &self.crystals);
                     if hit != Hit::None {
-                        if !height_removed {
-                            if let Some(before) = before {
-                                impacts.push(Impact {
-                                    index: i,
-                                    before,
-                                    hit,
-                                    hit_slot: hits.len(),
-                                    events: events_from..arrow_events.len(),
-                                });
-                            }
+                        if !height_removed
+                            && let Some(before) = before
+                        {
+                            impacts.push(Impact {
+                                index: i,
+                                before,
+                                hit,
+                                hit_slot: hits.len(),
+                                events: events_from..arrow_events.len(),
+                            });
                         }
                         hits.push((p.clone(), hit));
                     }

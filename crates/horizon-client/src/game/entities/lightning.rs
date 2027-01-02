@@ -539,7 +539,8 @@ impl Game<'_> {
                         let p = self.remove_projectile_at(i);
                         self.audio
                             .play("minecraft:entity.shulker_bullet.hurt", Some(at), 1.0, 1.0);
-                        if let Some(ty) = horizon_client::particles::ParticleType::from_name("crit") {
+                        if let Some(ty) = horizon_client::particles::ParticleType::from_name("crit")
+                        {
                             let options = horizon_client::particles::ParticleOptions::simple(ty);
                             self.particles
                                 .send_particles(&options, at, [0.2, 0.2, 0.2], 0.0, 15);
