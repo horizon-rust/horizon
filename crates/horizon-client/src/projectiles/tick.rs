@@ -119,13 +119,14 @@ impl Projectile {
     }
     /// AbstractHurtingProjectile.applyInertia, on both server and client.
     pub fn apply_hurting_inertia(&mut self, water: bool) {
-        // WitherSkull.getInertia: 0.73 for dangerous skulls.
         // Vanilla returns float inertia and widens it before scaling double motion.
         let inertia = f64::from(match self.kind {
-            ProjectileKind::WitherSkull { dangerous: true } => 0.73_f32,
             // AbstractWindCharge.getInertia and getLiquidInertia.
             ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => 1.0_f32,
+            // AbstractHurtingProjectile.getLiquidInertia, which a dangerous skull keeps.
             _ if water => 0.8_f32,
+            // WitherSkull.getInertia: 0.73 for dangerous skulls in air.
+            ProjectileKind::WitherSkull { dangerous: true } => 0.73_f32,
             _ => 0.95_f32,
         });
         let v = self.velocity;
