@@ -296,3 +296,33 @@ fn a_far_upgrade_resolves_implicit_minecraft_biomes_like_gameplay() {
     assert!(biome_of(&loaded).iter().all(|&id| id == plains));
     assert!(biome_of(&far) == biome_of(&loaded));
 }
+
+#[test]
+fn direct_far_decode_keeps_legacy_fields_before_the_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(dir.path().to_owned(), LevelShape::NETHER);
+    let decoder = far_decode::FarDecoder {
+        registry: registry(),
+        biomes: biomes(),
+        tables: None,
+        shape: LevelShape::NETHER,
+        limits: Limits::default(),
+    };
+    let mut record = of_26_3((0, 0));
+    let Tag::Compound(fields) = &mut record.tag else {
+        unreachable!()
+    };
+    fields.insert("isLightOn".into(), Tag::Byte(1));
+    fields.insert("LastUpdate".into(), Tag::Long(123));
+    let version = fields
+        .remove(&nbt::JavaString::from("DataVersion"))
+        .unwrap();
+    // Append DataVersion last, after even the sections, instead of in sorted order.
+    let mut bytes = nbt::write_named(&record, decoder.limits).unwrap();
+    let tail =
+        nbt::write_network(&Tag::compound([("DataVersion", version)]), decoder.limits).unwrap();
+    bytes.pop(); // End of root
+    bytes.extend_from_slice(&tail[1..]); // Compound payload, including its end
+    let (chunk, _) = decoder.decode(&bytes, &save).unwrap().unwrap();
+    assert_eq!(chunk.saved.unwrap().last_update, 123);
+}

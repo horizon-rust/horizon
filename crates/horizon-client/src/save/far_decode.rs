@@ -75,8 +75,19 @@ impl FarDecoder<'_> {
             } else if key.is("DataVersion") {
                 let version = file.tag(id, 1)?;
                 legacy = version == Tag::Int(5023);
-                if (legacy && skipped) || root.insert("DataVersion".into(), version).is_some() {
+                if root.insert("DataVersion".into(), version).is_some() {
                     return Ok(None);
+                }
+                if legacy && skipped {
+                    // Compound order is arbitrary. Restart once with legacy
+                    // already set, so no root fields are skipped this time.
+                    let Some(start) = Cursor::file(bytes, self.limits)? else {
+                        return Ok(None);
+                    };
+                    file = start;
+                    root.clear();
+                    sections = None;
+                    skipped = false;
                 }
             } else if legacy {
                 let Some(name) = key.as_ascii() else {
