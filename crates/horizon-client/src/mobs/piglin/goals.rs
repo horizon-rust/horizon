@@ -25,23 +25,20 @@ pub fn register_piglin(m: &mut Mob) {
     g.add(4, NotRiding(PiglinAvoidRepellent));
     g.add(4, GoToWantedItem);
     g.add(4, Celebrate);
-    // `PiglinAi.createIdleMovementBehaviors`: `InteractWith.of(PIGLIN, 8,
-    // INTERACTION_TARGET, 0.6, 2)` ahead of the plain stroll.
-    g.add(5, NotRiding(BruteVisit::new(Species::Piglin)));
-    // The idle movement behaviours are one weighted `RunOne` in vanilla
-    // (stroll 2 / look-target walk 2 / do nothing 1, plus the InteractWith
-    // visit): modelled by `IdleMovement`, not a fixed goal order.
+    // `PiglinAi.createIdleMovementBehaviors`.
     g.add(
         5,
-        NotRiding(IdleMovement::new(
-            Stroll::avoiding_water(0.6),
-            WalkToLookTarget::new(0.6, true),
-            i64::from(m.id),
-        )),
+        IdleMovement::new([
+            (IdleBehaviour::stroll(0.6), 2),
+            (visit(Species::Piglin), 2),
+            (walk_to_look_target(0.6, true), 2),
+            (IdleBehaviour::DoNothing, 1),
+        ])
+        .named("IdleMovement")
+        .while_in(idle_or_avoid),
     );
     g.add(5, LookAtLoved);
     g.add(6, LookAtPlayer::new(8.0));
-    g.add(7, RandomLookAround::default());
     // No `alert()`: `piglin_hurt` calls the others (`PiglinAi.broadcastAngerTarget`),
     // and only the adults. A baby never fights a player.
     let mut hurt = HurtByTarget::new();
@@ -175,13 +172,20 @@ pub fn register_brute(m: &mut Mob) {
     // `PiglinBrute` (only `Piglin` overrides it), so no weapon test applies
     // to a brute, crossbow in hand or not.
     g.add(2, FightMelee::default());
-    // `PiglinBruteAi.createIdleMovementBehaviors`: `InteractWith` visits to a
-    // piglin and to a brute ahead of `StrollToPoi(HOME, 0.6, 2, 100)`, so a brute
-    // that drifts off walks back to the spot `initMemories` remembered for it.
-    g.add(5, BruteVisit::new(Species::Piglin));
-    g.add(5, BruteVisit::new(Species::PiglinBrute));
-    g.add(5, BruteStrollHome { next_ok: 0 });
-    g.add(5, Stroll::avoiding_water(0.6));
+    // `PiglinBruteAi.createIdleMovementBehaviors`: the strolls about `HOME`
+    // keep a brute near the spot `initMemories` remembered for it.
+    g.add(
+        5,
+        IdleMovement::new([
+            (IdleBehaviour::stroll(0.6), 2),
+            (visit(Species::Piglin), 2),
+            (visit(Species::PiglinBrute), 2),
+            (IdleBehaviour::StrollToHome(0.6), 2),
+            (IdleBehaviour::StrollAroundHome(0.6), 2),
+            (IdleBehaviour::DoNothing, 1),
+        ])
+        .while_in(idle_or_avoid),
+    );
     g.add(6, LookAtPlayer::new(8.0));
     // No `alert()`: `PiglinBruteAi.wasHurtBy` (`maybeRetaliate`, in
     // `before_goals`) calls the piglins and brutes of `NEARBY_ADULT_PIGLINS`
@@ -202,116 +206,29 @@ pub fn register_brute(m: &mut Mob) {
             .when(brute_nemesis_gate),
     );
 }
-/// `PiglinBruteAi.HOME_CLOSE_ENOUGH_DISTANCE`: how near home the walk target
-/// counts as arrived.
-pub(super) const HOME_CLOSE_ENOUGH: i32 = 2;
-/// `PiglinBruteAi.HOME_TOO_FAR_DISTANCE`: past this the memory is no help.
-pub(super) const HOME_TOO_FAR: f64 = 100.0;
-/// One candidate of the idle movement `RunOne`.
-#[derive(Clone, Debug)]
-pub(super) enum IdleKid {
-    Stroll(Stroll),
-    Walk(WalkToLookTarget),
-    /// `DoNothing(30, 60)`: a pause the shuffle can pick like any behaviour.
-    Pause,
+/// The closeness of `InteractWith.of(type, 8, INTERACTION_TARGET, speed, 2)`.
+pub(super) const VISIT_CLOSE_ENOUGH: i32 = 2;
+/// Whether the activity is one that holds `createIdleMovementBehaviors`.
+fn idle_or_avoid(m: &Mob) -> bool {
+    matches!(m.extra.piglin.activity, Activity::Idle | Activity::Avoid)
+}
+fn visit(species: Species) -> IdleBehaviour {
+    IdleBehaviour::Walk(Box::new(BruteVisit::new(species)))
+}
+fn walk_to_look_target(speed: f64, loved_gate: bool) -> IdleBehaviour {
+    IdleBehaviour::Walk(Box::new(WalkToLookTarget::new(speed, loved_gate)))
 }
 
-/// The piglin/hoglin idle movement behaviours as one goal: `RunOne` shuffles
-/// its candidates by weight (stroll 2, look-target walk 2, do nothing 1)
-/// every time the mob is idle and the first that may start runs â€” so the
-/// look-walk does not crowd out strolling and pauses the way a fixed goal
-/// order ahead of the stroll would.
-#[derive(Clone, Debug)]
-pub(super) struct IdleMovement {
-    pub(super) kids: Vec<(IdleKid, i32, f64)>,
-    pub(super) running: Option<usize>,
-    pub(super) pause_until: i64,
-    pub(super) random: horizon_core::random::LegacyRandom,
-}
-impl IdleMovement {
-    pub(super) fn new(stroll: Stroll, walk: WalkToLookTarget, seed: i64) -> Self {
-        Self {
-            kids: vec![
-                (IdleKid::Stroll(stroll), 2, 0.0),
-                (IdleKid::Walk(walk), 2, 0.0),
-                (IdleKid::Pause, 1, 0.0),
-            ],
-            running: None,
-            pause_until: 0,
-            random: horizon_core::random::LegacyRandom::new(seed),
-        }
-    }
-}
-impl Goal for IdleMovement {
-    goal_clone!();
-    fn flags(&self) -> u8 {
-        MOVE
-    }
-    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        // `ShufflingList.shuffle`: a fresh weight per entry, stable-sorted.
-        for k in &mut self.kids {
-            let r = self.random.next_float();
-            k.2 = -horizon_core::jmath::pow(f64::from(r), f64::from(1.0_f32 / k.1 as f32));
-        }
-        self.kids.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for (i, kid) in self.kids.iter_mut().enumerate() {
-            let ok = match &mut kid.0 {
-                IdleKid::Stroll(s) => s.can_use(m, cx),
-                IdleKid::Walk(w) => w.can_use(m, cx),
-                IdleKid::Pause => true,
-            };
-            if ok {
-                self.running = Some(i);
-                return true;
-            }
-        }
-        false
-    }
-    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        match self.running.and_then(|i| self.kids.get_mut(i)) {
-            Some((IdleKid::Stroll(s), _, _)) => s.can_continue(m, cx),
-            Some((IdleKid::Walk(w), _, _)) => w.can_continue(m, cx),
-            Some((IdleKid::Pause, _, _)) => i64::from(m.age) < self.pause_until,
-            None => false,
-        }
-    }
-    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        match self.running.and_then(|i| self.kids.get_mut(i)) {
-            Some((IdleKid::Stroll(s), _, _)) => s.start(m, cx),
-            Some((IdleKid::Walk(w), _, _)) => w.start(m, cx),
-            Some((IdleKid::Pause, _, _)) => {
-                self.pause_until = i64::from(m.age)
-                    + 30
-                    + i64::from(cx.level.random().next_int_bound(31).unwrap_or(0));
-            }
-            None => {}
-        }
-    }
-    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        match self.running.and_then(|i| self.kids.get_mut(i)) {
-            Some((IdleKid::Stroll(s), _, _)) => s.tick(m, cx),
-            Some((IdleKid::Walk(w), _, _)) => w.tick(m, cx),
-            _ => {}
-        }
-    }
-    fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
-        match self.running.and_then(|i| self.kids.get_mut(i)) {
-            Some((IdleKid::Stroll(s), _, _)) => s.stop(m, cx),
-            Some((IdleKid::Walk(w), _, _)) => w.stop(m, cx),
-            _ => {}
-        }
-        self.running = None;
-    }
-}
-
-/// `SetWalkTargetFromLookTarget.create(speed, 3)` of the piglin and hoglin
-/// idle movement behaviours: walk toward the nearest visible entity within
-/// 8 blocks (the look target `SetEntityLookTarget` / `...Sometimes` picks),
+/// `SetWalkTargetFromLookTarget.create(speed, 3)` of the piglin, hoglin, zoglin
+/// and allay idle movement behaviours: walk toward the nearest visible entity
+/// within 8 blocks, 6 for an allay (the look target `SetEntityLookTarget` / `...Sometimes` picks),
 /// unless already within 3 of it. The piglin form is gated on not seeing a
 /// player holding a loved item; the hoglin form is not.
 #[derive(Clone, Debug)]
-pub(super) struct WalkToLookTarget {
+pub(in crate::mobs) struct WalkToLookTarget {
     pub(super) speed: f64,
+    /// How far the look behaviour sees.
+    pub(super) range: f64,
     pub(super) loved_gate: bool,
     pub(super) target: Option<Who>,
     /// The block the current walk targets (the look target's, refreshed in
@@ -322,14 +239,19 @@ pub(super) struct WalkToLookTarget {
     pub(super) next_ok: i64,
 }
 impl WalkToLookTarget {
-    pub(super) fn new(speed: f64, loved_gate: bool) -> Self {
+    pub(in crate::mobs) fn new(speed: f64, loved_gate: bool) -> Self {
         Self {
             speed,
+            range: 8.0,
             loved_gate,
             target: None,
             target_block: None,
             next_ok: 0,
         }
+    }
+    pub(in crate::mobs) fn within(mut self, range: f64) -> Self {
+        self.range = range;
+        self
     }
     pub(super) fn block_of(at: Vec3) -> [i32; 3] {
         [
@@ -375,7 +297,7 @@ impl Goal for WalkToLookTarget {
                 Who::Mob(id) => cx.w.seen(id).map(|s| s.position),
             };
             let Some(at) = at else { continue };
-            if m.distance_sqr(at) > 8.0 * 8.0 {
+            if m.distance_sqr(at) > self.range * self.range {
                 continue;
             }
             if visible(m, cx.w, who) {
@@ -511,11 +433,11 @@ impl Goal for BruteVisit {
         ];
         let manhattan =
             (block[0] - from[0]).abs() + (block[1] - from[1]).abs() + (block[2] - from[2]).abs();
-        if m.distance_sqr(at) <= 2.0 * 2.0 || manhattan <= HOME_CLOSE_ENOUGH {
+        if m.distance_sqr(at) <= 2.0 * 2.0 || manhattan <= VISIT_CLOSE_ENOUGH {
             self.target = None;
             return false;
         }
-        m.ai.pending_path = m.create_path_to(cx.w, block, HOME_CLOSE_ENOUGH);
+        m.ai.pending_path = m.create_path_to(cx.w, block, VISIT_CLOSE_ENOUGH);
         if m.ai.pending_path.is_none() {
             return false;
         }
@@ -538,61 +460,6 @@ impl Goal for BruteVisit {
     }
 }
 
-/// `StrollToPoi(HOME, 0.6F, 2, 100)` of `PiglinBruteAi.createIdleMovementBehaviors`:
-/// a brute more than a hundred blocks from the spot it was spawned at gives up
-/// on it, and one that has wandered off walks back to within two blocks of it.
-///
-/// The vanilla behaviour sets the walk target home every 80 ticks; this goal
-/// instead keeps it only while the brute is outside the reach of the plain
-/// stroll that shares its priority (`RandomStroll`, ten blocks), which is the
-/// wandering `StrollAroundPoi(HOME, 0.6F, 5)` of the same activity does around
-/// the memory. A goal selector here starts the first goal that may run, where
-/// vanilla draws a weighted one each time, so a home target that outranked the
-/// stroll inside its own reach would leave the brute standing at home. As in
-/// vanilla, a try is followed by 80 ticks without one (`nextOkStartTime`), so a
-/// home it cannot path to costs one search every four seconds, not every tick.
-#[derive(Clone, Debug)]
-pub(super) struct BruteStrollHome {
-    /// `StrollToPoi.nextOkStartTime`: the game time before which it does not try.
-    pub(super) next_ok: i64,
-}
-impl Goal for BruteStrollHome {
-    goal_clone!();
-    fn flags(&self) -> u8 {
-        MOVE
-    }
-    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        let Some(home) = m.extra.home else {
-            return false;
-        };
-        // Vec3.atBottomCenterOf, the point `closerToCenterThan` measures from.
-        let center = Vec3::new(
-            f64::from(home[0]) + 0.5,
-            f64::from(home[1]),
-            f64::from(home[2]) + 0.5,
-        );
-        let distance = m.distance_sqr(center);
-        if distance >= HOME_TOO_FAR * HOME_TOO_FAR
-            || distance <= 10.0 * 10.0
-            || cx.w.game_time < self.next_ok
-        {
-            return false;
-        }
-        self.next_ok = cx.w.game_time + 80;
-        m.ai.pending_path = m.create_path_to(cx.w, home, HOME_CLOSE_ENOUGH);
-        m.ai.pending_path.is_some()
-    }
-    fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
-        !m.ai.nav.is_done()
-    }
-    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        let path = m.ai.pending_path.take();
-        m.nav_move_to_path(cx.w, path, 0.6);
-    }
-    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
-        m.nav_stop();
-    }
-}
 /// `AdultSensor` and `HoglinAi.initIdleActivity`'s
 /// `BabyFollowAdult.create(ADULT_FOLLOW_RANGE, 0.6F)`: a baby with no walk
 /// target follows the nearest adult hoglin in sight that is 5 to 17 blocks
@@ -686,6 +553,14 @@ impl Goal for BabyFollowAdult {
     }
 }
 
+/// The idle movement `RunOne` that `HoglinAi` and `Zoglin` share.
+fn hoglin_idle_movement() -> [(IdleBehaviour, i32); 3] {
+    [
+        (IdleBehaviour::stroll(0.4), 2),
+        (walk_to_look_target(0.4, false), 2),
+        (IdleBehaviour::DoNothing, 1),
+    ]
+}
 pub fn register_hoglin(m: &mut Mob) {
     delay_sensors(m);
     let g = &mut m.ai.goals;
@@ -703,15 +578,12 @@ pub fn register_hoglin(m: &mut Mob) {
     g.add(3, WalkAway::adult_piglin(0.4, 8.0, false));
     // `HoglinAi.initIdleActivity`: `BabyFollowAdult.create(ADULT_FOLLOW_RANGE, 0.6F)`.
     g.add(4, BabyFollowAdult::default());
-    // `HoglinAi.createIdleMovementBehaviors` is one weighted `RunOne`
-    // (stroll 2 / look-target walk 2 / do nothing 1): `IdleMovement`.
+    // `HoglinAi.createIdleMovementBehaviors`.
     g.add(
         5,
-        IdleMovement::new(
-            Stroll::avoiding_water(0.4),
-            WalkToLookTarget::new(0.4, false),
-            i64::from(m.id),
-        ),
+        IdleMovement::new(hoglin_idle_movement())
+            .named("IdleMovement")
+            .while_in(idle_or_avoid),
     );
     g.add(6, LookAtPlayer::new(8.0));
     // The retaliation's broadcast is `hoglin_hurt`'s (`HoglinAi.broadcastAttackTarget`), not an alert.
@@ -728,7 +600,11 @@ pub fn register_zoglin(m: &mut Mob) {
     // `Zoglin` registers no `FloatGoal` either: it sinks in water.
     // `Zoglin.initFightActivity`: `create(40)` for adults, 15 for babies.
     g.add(2, melee_attack_by_age(40, 15));
-    g.add(5, Stroll::avoiding_water(0.4));
+    // `Zoglin.initIdleActivity`.
+    g.add(
+        5,
+        IdleMovement::new(hoglin_idle_movement()).while_in(idle_or_avoid),
+    );
     g.add(6, LookAtPlayer::new(8.0));
     m.ai.targets.add(1, HurtByTarget::new());
     m.ai.targets.add(2, NearestTarget::player(true));

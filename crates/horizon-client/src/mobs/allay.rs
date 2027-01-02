@@ -5,7 +5,10 @@ use super::{
     Mob, MobEvent, MobWorld,
     anim::{Poses, State as AnimState},
     control::MoveKind,
-    goals::{AnimalPanic, Cx, Goal, LookAtPlayer, MOVE, RandomLookAround, Stroll, goal_clone},
+    goals::{
+        AnimalPanic, Cx, Goal, IdleBehaviour, IdleMovement, LookAtPlayer, MOVE, RandomLookAround,
+        goal_clone,
+    },
     nav::NavKind,
 };
 use crate::health::DamageLevel;
@@ -251,8 +254,17 @@ pub fn register(m: &mut Mob) {
     g.add(1, Fetch);
     g.add(2, Deliver);
     g.add(3, StayClose);
-    // AllayAi's RandomStroll.fly(1.0F): getTargetFlyPos, 10 by 7.
-    g.add(4, Stroll::fly(1.0));
+    // `AllayAi.initIdleActivity`'s `RunOne`.
+    let to_look_target = super::piglin::WalkToLookTarget::new(1.0, false).within(6.0);
+    g.add(
+        4,
+        IdleMovement::new([
+            (IdleBehaviour::fly(1.0), 2),
+            (IdleBehaviour::Walk(Box::new(to_look_target)), 2),
+            (IdleBehaviour::DoNothing, 1),
+        ])
+        .named("RandomStroll"),
+    );
     g.add(5, LookAtPlayer::new(6.0));
     g.add(6, RandomLookAround::default());
 }

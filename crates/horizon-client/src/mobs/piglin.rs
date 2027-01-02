@@ -6,8 +6,8 @@ use super::{
     anim::{Poses, State},
     brain::{Ttl, living_near, melee_attack_by_age},
     goals::{
-        Cx, Goal, HurtByTarget, LOOK, LookAtPlayer, MOVE, NearestTarget, Prey, RandomLookAround,
-        Stroll, TARGET, TargetState, goal_clone, reduced, target_continue,
+        Cx, Goal, HurtByTarget, IdleBehaviour, IdleMovement, LOOK, LookAtPlayer, MOVE,
+        NearestTarget, Prey, TARGET, TargetState, goal_clone, reduced, target_continue,
     },
 };
 use horizon_core::geometry::{Vec3, trig::Mth};
@@ -55,10 +55,9 @@ use conversion::{
     check_target, find_hoglin_repellent, find_piglin_repellent, hoglin_repellent,
     hoglin_seeks_player, tick_conversion,
 };
+pub(super) use goals::WalkToLookTarget;
 #[cfg(test)]
-use goals::{
-    ADULT_FOLLOW_SPEED, BruteStrollHome, BruteVisit, WalkToLookTarget, in_adult_follow_range,
-};
+use goals::{ADULT_FOLLOW_SPEED, BruteVisit, in_adult_follow_range};
 pub use goals::{register_brute, register_hoglin, register_piglin, register_zoglin};
 pub(super) use sensors::dab_bartering;
 pub(crate) use sensors::delay_sensors;

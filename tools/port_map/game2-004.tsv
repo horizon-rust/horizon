@@ -53,7 +53,7 @@ PiglinAi.initRetreatActivity	port	crates/horizon-client/src/mobs/piglin/goals.rs
 PiglinAi.initRideHoglinActivity	inline	crates/horizon-client/src/mobs/piglin/sensors.rs::brain_step	the ride activity's behaviours: mount the RIDE_TARGET and dismount or skip the mounting
 PiglinAi.createLookBehaviors	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_piglin	gap: minor: looks at players only; piglins and random look targets are not there
 PiglinAi.createIdleLookBehaviors	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_piglin	gap: minor: looks at players only, no idle look at piglins or random points
-PiglinAi.createIdleMovementBehaviors	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_piglin	gap: minor: strolls only; no walking up to other piglins or to a look target
+PiglinAi.createIdleMovementBehaviors	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_piglin	an `IdleMovement` with all four behaviours
 PiglinAi.updateActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_piglin	gap: minor: the activity choice is the goal priority order; the aggressive and dancing flags are set elsewhere
 PiglinAi.isBabyRidingBaby	port	crates/horizon-client/src/mobs/piglin/sensors.rs::is_baby_riding_baby	a baby piglin on a baby piglin or a baby hoglin
 PiglinAi.pickUpItem	port	crates/horizon-gameplay/src/piglins.rs::piglin_pickups	loved item admired, food eaten, else worn or stored

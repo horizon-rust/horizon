@@ -331,7 +331,7 @@ horizon-client-lib mobs::phantom::tests::a_phantom_bites_a_player_pressed_behind
 horizon-client-lib mobs::phantom::tests::a_phantom_cannot_target_a_player_behind_a_window_of_panes lib daily resources
 horizon-client-lib mobs::phantom::tests::a_phantom_cannot_target_a_player_it_cannot_see lib daily resources
 horizon-client-lib mobs::piglin::brute_home_tests::a_brute_that_wanders_off_walks_back_home lib daily resources
-horizon-client-lib mobs::piglin::brute_home_tests::a_brute_tries_the_way_home_once_every_80_ticks lib daily resources
+horizon-client-lib mobs::piglin::brute_home_tests::a_brute_waits_between_its_walks_about_home lib daily resources
 horizon-client-lib mobs::piglin::brute_home_tests::a_hit_leaves_the_brutes_home_alone lib daily resources
 horizon-client-lib mobs::piglin::brute_sound_tests::a_brute_names_the_brute_growl lib daily resources
 horizon-client-lib mobs::piglin::conversion_tests::a_converted_piglin_drops_the_item_it_was_admiring lib daily resources

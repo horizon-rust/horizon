@@ -37,15 +37,15 @@ fn an_allay_wanders_up_to_ten_blocks_away() {
                 level: &mut test_level.level(),
                 events: &mut events,
             };
-            // The stroll's first draw is 1 in 60: give each allay 300 goal ticks.
             for _ in 0..300 {
                 goals.tick(&mut m, &mut cx);
                 if let Some(p) = m.ai.nav.target_pos {
-                    // `nav_move_to` floors the wanted spot: the block it walks to,
+                    // The block it walks to,
                     // from the allay's block (0, 64, 0).
                     farthest = farthest.max(f64::from(p[0]).abs().max(f64::from(p[2]).abs()));
                     break;
                 }
+                m.age += 2;
             }
             m.ai.goals = goals;
         }

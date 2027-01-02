@@ -12,7 +12,7 @@ fn brute(at: Vec3, home: Option<[i32; 3]>) -> Mob {
     m.on_ground = true;
     m
 }
-/// A stone floor under the brute, and the chunks the pathfinder reads.
+/// A stone floor under the brute, thick enough for `LandRandomPos` to climb out of, and the chunks the pathfinder reads.
 fn build(world: &mut crate::world::World, registry: &BlockRegistry) {
     let stone = registry.default_state("minecraft:stone").unwrap();
     for cx in -4..4 {
@@ -24,81 +24,134 @@ fn build(world: &mut crate::world::World, registry: &BlockRegistry) {
     }
     for x in -64..64 {
         for z in -64..64 {
-            world.set(x, -1, z, stone).unwrap();
+            for y in -8..0 {
+                world.set(x, y, z, stone).unwrap();
+            }
         }
     }
 }
-/// The brute's goals ticked as the AI ticks them (`ai_step` takes the
-/// selector out, ticks it and puts it back). Answers whether the walk home
-/// started and where its path ends.
-fn tick_goals(m: &mut Mob, cx: &mut Cx) -> (bool, Option<[i32; 3]>) {
-    let mut goals = std::mem::take(&mut m.ai.goals);
-    goals.tick(m, cx);
-    let running = goals.is_running("BruteStrollHome");
-    m.ai.goals = goals;
-    (running, m.ai.nav.path.as_ref().map(|p| p.target))
+/// Where a new brute's first ten walks may end, over forty brutes standing still.
+fn walks(w: &MobWorld, home: Option<[i32; 3]>) -> Vec<[i32; 3]> {
+    let mut ends = Vec::new();
+    for seed in 0..40 {
+        let mut test_level = crate::health::TestLevel::new(seed);
+        let mut events = Vec::new();
+        let mut m = brute(Vec3::new(0.5, 0.0, 0.5), home);
+        m.id = seed as u32;
+        register_brute(&mut m);
+        let mut cx = Cx {
+            w,
+            level: &mut test_level.level(),
+            events: &mut events,
+        };
+        let mut goals = std::mem::take(&mut m.ai.goals);
+        for _ in 0..10 {
+            goals.tick(&mut m, &mut cx);
+            ends.extend(m.ai.nav.path.as_ref().map(|p| p.target));
+            m.age += 2;
+        }
+        m.ai.goals = goals;
+    }
+    ends
 }
-/// `StrollToPoi(HOME, 0.6F, 2, 100)` of the brute's idle movement
-/// behaviours, through the goal `register_brute` gives it: a brute more
-/// than ten blocks from the spot it spawned at walks back to it, and one
-/// that is near home, past a hundred blocks, or without the memory does
-/// not.
+/// `StrollToPoi(HOME, 0.6F, 2, 100)` of `createIdleMovementBehaviors`: a brute
+/// walks back to the spot it spawned at from up to a hundred blocks away.
 #[test]
 #[ignore = "daily"]
 fn a_brute_that_wanders_off_walks_back_home() {
     assert!(
         with_built_test_world(&[], build, |w, _| {
-            let mut test_level = crate::health::TestLevel::new(3);
-            let mut events = Vec::new();
-            for (label, home, walks) in [
-                ("far enough to walk back", Some([24, 0, 0]), true),
-                ("near home", Some([5, 0, 0]), false),
-                ("past the memory's reach", Some([120, 0, 0]), false),
-                ("no home", None, false),
+            let mut w = w.clone();
+            w.game_time = 1000;
+            for (label, home, goes) in [
+                ("24 blocks away", [24, 0, 0], true),
+                ("5 blocks away", [5, 0, 0], true),
+                ("past the memory's reach", [120, 0, 0], false),
             ] {
-                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), home);
-                register_brute(&mut m);
-                let mut cx = Cx {
-                    w,
-                    level: &mut test_level.level(),
-                    events: &mut events,
-                };
-                let (running, target) = tick_goals(&mut m, &mut cx);
-                if walks {
-                    assert!(running, "{label}: the brute sets off home");
-                    assert_eq!(target, home, "{label}: and the walk ends at home");
-                } else {
-                    assert!(!running, "{label}: no walk home");
-                    assert_eq!(target, None, "{label}: and no path");
-                }
+                assert_eq!(walks(&w, Some(home)).contains(&home), goes, "{label}");
             }
+            let homeless = walks(&w, None);
+            assert!(!homeless.is_empty(), "a brute with no home strolls");
         }),
         "vanilla data is missing"
     );
 }
-/// `StrollToPoi.nextOkStartTime`: after a try the brute waits 80 ticks before the
-/// next one, so a home out of reach is not searched for on every tick.
+/// `nextOkStartTime` of `StrollToPoi` and `StrollAroundPoi(HOME, 0.6F, 5)`: after a
+/// try the brute waits 80 ticks before the next walk home, 180 before one around it.
 #[test]
 #[ignore = "daily"]
-fn a_brute_tries_the_way_home_once_every_80_ticks() {
+fn a_brute_waits_between_its_walks_about_home() {
     assert!(
         with_built_test_world(&[], build, |w, _| {
+            let mut w = w.clone();
+            for (behaviour, home, wait) in [
+                (IdleBehaviour::StrollToHome(0.6), [24, 0, 0], 80),
+                (IdleBehaviour::StrollAroundHome(0.6), [3, 0, 0], 180),
+            ] {
+                let label = format!("{behaviour:?}");
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some(home));
+                let mut goal = IdleMovement::new([(behaviour, 1)]);
+                for (time, goes) in [(0, true), (wait, false), (wait + 1, true)] {
+                    w.game_time = 1000 + time;
+                    let mut cx = Cx {
+                        w: &w,
+                        level: &mut test_level.level(),
+                        events: &mut events,
+                    };
+                    assert!(goal.can_use(&mut m, &mut cx));
+                    goal.start(&mut m, &mut cx);
+                    assert_eq!(!m.ai.nav.is_done(), goes, "{label} after {time}");
+                    goal.stop(&mut m, &mut cx);
+                }
+            }
             let mut test_level = crate::health::TestLevel::new(3);
             let mut events = Vec::new();
             let mut cx = Cx {
-                w,
+                w: &w,
                 level: &mut test_level.level(),
                 events: &mut events,
             };
+            let mut away = brute(Vec3::new(0.5, 0.0, 0.5), Some([6, 0, 0]));
+            let mut goal = IdleMovement::new([(IdleBehaviour::StrollAroundHome(0.6), 1)]);
+            assert!(!goal.can_use(&mut away, &mut cx));
+        }),
+        "vanilla data is missing"
+    );
+}
+/// `StrollToPoi` only sets `WALK_TARGET`: `MoveToTargetSink(150, 250)` turns to it and
+/// keeps its timeout, so a walk home that is renewed every 80 ticks still times out.
+#[test]
+#[ignore = "daily"]
+fn a_renewed_walk_home_keeps_its_timeout() {
+    assert!(
+        with_built_test_world(&[], build, |w, _| {
+            let mut w = w.clone();
+            let mut test_level = crate::health::TestLevel::new(3);
+            let mut events = Vec::new();
             let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some([24, 0, 0]));
-            let mut goal = BruteStrollHome { next_ok: 0 };
-            assert!(goal.can_use(&mut m, &mut cx), "the first try finds a path");
-            m.ai.pending_path = None;
-            assert!(
-                !goal.can_use(&mut m, &mut cx),
-                "no second search in the same 80 ticks"
-            );
-            assert_eq!(goal.next_ok, w.game_time + 80);
+            let mut goal = IdleMovement::new([(IdleBehaviour::StrollToHome(0.6), 1)]);
+            let mut walked = 0;
+            loop {
+                w.game_time = 1000 + walked;
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                if walked == 0 {
+                    assert!(goal.can_use(&mut m, &mut cx));
+                    goal.start(&mut m, &mut cx);
+                } else if !goal.can_continue(&mut m, &mut cx) {
+                    break;
+                }
+                goal.tick(&mut m, &mut cx);
+                m.age += 1;
+                walked += 1;
+                assert!(walked < 1000, "the walk never times out");
+            }
+            assert!((150..=252).contains(&walked), "{walked}");
         }),
         "vanilla data is missing"
     );

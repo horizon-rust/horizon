@@ -30,7 +30,7 @@ Allay.handleEntityEvent	port	crates/horizon-client-render/src/particles/placemen
 Allay.spawnHeartParticle	port	crates/horizon-client-render/src/particles/placement.rs::around_self	one heart's random placement
 Allay.VibrationUser.canReceiveVibration	port	crates/horizon-client/src/mobs/allay.rs::can_receive_vibration	no AI; the liked block only, within 1024 blocks in its dimension
 AllayAi.initCoreActivity	inline	crates/horizon-client/src/mobs/allay.rs::register	panic goal; the cooldown countdowns are plain ints
-AllayAi.initIdleActivity	inline	crates/horizon-client/src/mobs/allay.rs::register	fetch, deliver, stay close, stroll and look as goals instead of a brain
+AllayAi.initIdleActivity	inline	crates/horizon-client/src/mobs/allay.rs::register	fetch, deliver, stay close, an `IdleMovement` (fly, walk to the look target, do nothing) and look as goals instead of a brain; gap: minor: looks at players only, and may walk to any entity in sight
 AllayAi.hearNoteblock	port	crates/horizon-client/src/mobs/allay.rs::hear_noteblock	the note_block_play vibration: remembers the block and waits 600 ticks; a block it already likes restarts the wait
 AllayAi.getItemDepositPosition	port	crates/horizon-client/src/mobs/allay.rs::deposit
 AllayAi.shouldDepositItemsAtLikedNoteblock	inline	crates/horizon-client/src/mobs/allay.rs::deposit	cooldown test only; the note block's existence and distance are not rechecked
@@ -42,7 +42,7 @@ Armadillo.readAdditionalSaveData	inline	crates/horizon-client/src/entity_nbt/mob
 Armadillo.checkArmadilloSpawnRules	port	crates/horizon-client/src/mobs/spawn_rules.rs::check_spawn_rules
 Armadillo.brushOffScute	port	crates/horizon-client/src/game/mobs/creatures/mod.rs::Game::interact_armadillo	brush use; dispenser.rs dispense_brush does the same for a dispenser
 ArmadilloAi.initCoreActivity	inline	crates/horizon-client/src/mobs/armadillo.rs::register	float and panic goals; rolling out is in server_ai_step
-ArmadilloAi.initIdleActivity	inline	crates/horizon-client/src/mobs/armadillo.rs::register	gap: only look, stroll and random look; no AnimalMakeLove, FollowTemptation or BabyFollowAdult, so armadillos never seek a partner, follow food or have babies follow adults
+ArmadilloAi.initIdleActivity	inline	crates/horizon-client/src/mobs/armadillo.rs::register	Breed, Tempt 1.25, BabyFollowAdult, an `IdleMovement` (stroll, walk to the look target, do nothing), look at player 6, `BrainLookAround`
 ArmadilloAi.initScaredActivity	inline	crates/horizon-client/src/mobs/armadillo.rs::server_ai_step	the PANIC activity and ArmadilloBallUp
 Axolotl.<init>	port	crates/horizon-client/src/mobs/aquatic.rs::register	the Axolotl arm: smooth swimming move and look control, amphibious navigation, water malus 0
 Axolotl.removeWhenFarAway	port	crates/horizon-client/src/mobs/aquatic.rs::named_keeps_it	the same pair as AbstractFish's

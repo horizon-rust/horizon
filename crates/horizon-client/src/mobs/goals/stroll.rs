@@ -1,7 +1,6 @@
 //! `RandomStrollGoal` and its subclasses (`WaterAvoidingRandomStrollGoal`,
 //! `RandomSwimmingGoal`, `WaterAvoidingRandomFlyingGoal`,
-//! `Parrot.ParrotWanderGoal`) and `RandomStroll.fly` for an allay's brain
-//! behaviour.
+//! `Parrot.ParrotWanderGoal`).
 use super::*;
 
 /// RandomStrollGoal / WaterAvoidingRandomStrollGoal.
@@ -16,9 +15,6 @@ pub struct Stroll {
     pub swim: bool,
     /// WaterAvoidingRandomFlyingGoal: a hover spot, else an air or water pos.
     pub flying: bool,
-    /// `RandomStroll.fly` (`AllayAi`): an air or water spot within 10 by 7,
-    /// 2 below, with no hover spot tried first.
-    pub fly: bool,
     /// `Parrot.ParrotWanderGoal`: to a tree, else as `flying`.
     pub parrot: bool,
     /// `setFlags(MOVE, LOOK)`, which only `Guardian.registerGoals` adds.
@@ -44,7 +40,6 @@ impl Stroll {
             water_avoiding: None,
             swim: false,
             flying: false,
-            fly: false,
             parrot: false,
             look: false,
             force: false,
@@ -83,14 +78,6 @@ impl Stroll {
     pub fn flying(speed: f64) -> Self {
         Self {
             flying: true,
-            ..Self::new(speed)
-        }
-    }
-    /// `RandomStroll.fly(speed)`: `getTargetFlyPos`, an air or water spot
-    /// within 10 by 7 (`AirAndWaterRandomPos.getPos(body, 10, 7, -2, ...)`).
-    pub fn fly(speed: f64) -> Self {
-        Self {
-            fly: true,
             ..Self::new(speed)
         }
     }
@@ -189,10 +176,6 @@ impl Goal for Stroll {
                 p
             }
             None if self.flying => m.flying_stroll_pos(cx.w),
-            None if self.fly => {
-                let view = m.view_vector();
-                m.air_and_water_random_pos(cx.w, 10, 7, -2, view[0], view[2])
-            }
             None => m.default_random_pos(cx.w, 10, 7),
         };
         let Some(p) = pos else { return false };

@@ -1,0 +1,5 @@
+horizon-client-lib mobs::goals::idle_movement::tests::a_later_goal_runs_during_the_pauses lib daily resources
+horizon-client-lib mobs::goals::idle_movement::tests::a_pause_begun_during_the_walk_outlasts_it lib daily resources
+horizon-client-lib mobs::goals::idle_movement::tests::idle_brain_mobs_set_off_at_once lib daily resources
+horizon-client-lib mobs::piglin::brute_home_tests::a_renewed_walk_home_keeps_its_timeout lib daily resources
+horizon-client-lib mobs::goals::idle_movement::tests::a_walk_to_an_entity_times_out lib daily resources

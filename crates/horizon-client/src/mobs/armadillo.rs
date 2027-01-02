@@ -8,8 +8,8 @@
 use super::{
     Damage, DamageKind, Mob, MobEvent, MobWorld, Species, Who,
     goals::{
-        AnimalPanic, BrainLookAround, Breed, Cx, Float, Goal, LOOK, LookAtPlayer, MOVE, Stroll,
-        Tempt, goal_clone,
+        AnimalPanic, BrainLookAround, Breed, Cx, Float, Goal, IdleBehaviour, IdleMovement, LOOK,
+        LookAtPlayer, MOVE, Tempt, goal_clone,
     },
 };
 use horizon_core::{geometry::Vec3, random::RandomSource};
@@ -70,17 +70,22 @@ pub fn register(m: &mut Mob) {
     let tempt = Tempt::new(1.25, m.kind.food.clone(), false);
     g.add(4, Idle(ArmadilloTempt(tempt)));
     g.add(4, Idle(BabyFollowAdult::default()));
-    // `SetWalkTargetFromLookTarget.create(1.0, 3)` shares the idle movement
-    // RunOne with the plain stroll; ahead of it here, as the goal selector
-    // starts the first goal that may run.
     g.add(
         5,
-        Idle(WalkToLookTarget {
-            speed: 1.0,
-            target_block: None,
-        }),
+        IdleMovement::new([
+            (IdleBehaviour::stroll(1.0), 1),
+            (
+                IdleBehaviour::Walk(Box::new(WalkToLookTarget {
+                    speed: 1.0,
+                    target_block: None,
+                })),
+                1,
+            ),
+            (IdleBehaviour::DoNothing, 1),
+        ])
+        .waiting_for_walk()
+        .while_in(idle),
     );
-    g.add(5, Stroll::avoiding_water(1.0));
     g.add(6, LookAtPlayer::new(6.0));
     // ArmadilloAi: the brain's `RandomLookAround`, not the goal of that name.
     g.add(7, BrainLookAround::new((150, 250), 30.0, 0.0, 0.0));
