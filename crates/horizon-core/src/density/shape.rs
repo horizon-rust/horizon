@@ -3,6 +3,7 @@
 use super::*;
 
 /// What one compiled sampler computes, with the constants it computes it with.
+#[doc(hidden)]
 #[derive(Debug)]
 pub enum SamplerShape<'a> {
     Constant(f32),
@@ -93,11 +94,13 @@ pub enum SamplerShape<'a> {
     },
 }
 #[derive(Clone, Copy, Debug)]
+#[doc(hidden)]
 pub enum SplineChild {
     Constant(f32),
     Node(usize),
 }
 #[derive(Clone, Debug)]
+#[doc(hidden)]
 pub struct SplineNode {
     pub coordinate: usize,
     /// Location, value, derivative.

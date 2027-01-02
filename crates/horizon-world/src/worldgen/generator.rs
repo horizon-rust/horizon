@@ -211,6 +211,7 @@ pub struct ProtoChunk {
 /// The seed-independent resources, at the path the internals list names.
 pub mod data;
 pub use data::{GeneratorData, TectonicWorldgenSettings};
+#[doc(hidden)]
 pub mod gpu;
 #[cfg(test)]
 use data::{RING_CACHE_LIMIT, build_tags};

@@ -620,6 +620,7 @@ where
 }
 impl OverworldGenerator {
     /// What this level's terrain is made of, or why only the CPU can make it.
+    #[doc(hidden)]
     pub fn gpu_parts(&self) -> Result<Parts<'_>, String> {
         self.pipeline.gpu_parts()
     }
@@ -627,10 +628,12 @@ impl OverworldGenerator {
 impl GeneratorWorker {
     /// The structures that shape the chunk at `pos`, for a tile's inputs. None if only the CPU can
     /// make its terrain.
+    #[doc(hidden)]
     pub fn gpu_prepare(&mut self, pos: ChunkPos) -> Option<Prepared> {
         self.pipeline.gpu_prepare(&mut self.state, pos)
     }
     /// [`Self::generate_proto`] from what the GPU made of it.
+    #[doc(hidden)]
     pub fn gpu_proto(
         &mut self,
         tile: &Tile,
@@ -643,6 +646,7 @@ impl GeneratorWorker {
 }
 impl ProtoChunk {
     /// What of this new chunk's terrain, biomes or structures is not the same in `other`.
+    #[doc(hidden)]
     pub fn first_difference(&self, other: &Self) -> Option<String> {
         let pos = self.position();
         if other.position() != pos {
