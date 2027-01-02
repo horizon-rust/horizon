@@ -63,7 +63,7 @@ impl ProjectileWorld for ProjWorld<'_, '_> {
         self.w.world.below_world_y()
     }
     fn above_world_top(&self, y: f64) -> bool {
-        horizon_core::jmath::floor_i32(y) >= self.w.world.shape.max_y() + 30
+        crate::game::wind::above_the_top(self.w.world.shape, y)
     }
     fn clip(&self, from: Vec3, to: Vec3) -> Option<(Vec3, [i32; 3], [i32; 3])> {
         self.clip_with_border_flag(from, to).0

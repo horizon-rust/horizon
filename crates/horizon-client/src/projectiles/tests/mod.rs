@@ -163,7 +163,10 @@ fn a_hurting_projectile_over_the_level_top_explodes_or_vanishes_by_kind() {
         );
     }
     // `AbstractHurtingProjectile` itself: no burst, no hit, the projectile gone.
-    for kind in [ProjectileKind::SmallFireball, ProjectileKind::DragonFireball] {
+    for kind in [
+        ProjectileKind::SmallFireball,
+        ProjectileKind::DragonFireball,
+    ] {
         let mut p = fired(kind.clone(), top);
         let (keep, hit) = p.tick(&world);
         assert!(!keep, "{kind:?} flew on above the top");
@@ -171,7 +174,10 @@ fn a_hurting_projectile_over_the_level_top_explodes_or_vanishes_by_kind() {
         assert_eq!(hit, Hit::None, "{kind:?} left a hit to explode");
     }
     // A block under the top is no height limit at all.
-    for kind in [ProjectileKind::LargeFireball { power: 1 }, ProjectileKind::SmallFireball] {
+    for kind in [
+        ProjectileKind::LargeFireball { power: 1 },
+        ProjectileKind::SmallFireball,
+    ] {
         let mut p = fired(kind.clone(), top - 1.0);
         assert!(p.tick(&world).0, "{kind:?} was removed under the top");
         assert!(!p.was_height_removed(), "{kind:?}");
