@@ -84,8 +84,6 @@ pub struct Kit {
     program: Program,
     proof: crate::ProgramProof,
     proven: bool,
-    /// Whether the driver's folder says how this program did.
-    settled: bool,
     queue: usize,
     shaders: Vec<Shader>,
     set_layout: vk::DescriptorSetLayout,
@@ -106,14 +104,17 @@ pub struct Kit {
 
 impl Kit {
     /// Compiles the program, which can take seconds the first time. It has no memory yet: see
-    /// [`Self::wake`].
-    pub fn open(gpu: &Arc<Gpu>, program: Program) -> Result<Self, Error> {
+    /// [`Self::wake`]. `proof` is the program's ([`Gpu::proof`]).
+    pub fn open(
+        gpu: &Arc<Gpu>,
+        program: Program,
+        proof: crate::ProgramProof,
+    ) -> Result<Self, Error> {
         gpu.available()?;
         let most = gpu.limits.max_per_stage_descriptor_storage_buffers;
         if program.bind.len() as u32 > most {
             return Err(format!("a shader of this device sees {most} buffers at most").into());
         }
-        let proof = gpu.proof(program.fingerprint());
         let proven = proof.start()?;
         // From here on `Drop` cleans up whatever was made; destroying null handles is allowed.
         let mut kit = Self {
@@ -121,7 +122,6 @@ impl Kit {
             program,
             proof,
             proven,
-            settled: proven,
             queue: gpu.queue(),
             shaders: Vec::new(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -137,13 +137,21 @@ impl Kit {
             awake: None,
             release: None,
         };
-        if let Err(why) = kit.make() {
-            // The try stays counted: a driver that never takes the program isn't asked at every start.
-            kit.settled = true;
-            return Err(why);
-        }
+        // A driver that never takes the program isn't asked at every start.
+        kit.trying(Self::make)?;
         gpu.save_pipelines();
         Ok(kit)
+    }
+    /// Does `work`, which the driver may fail or crash at: until the program is proven, that is a try, and
+    /// it stays counted unless the work ends well.
+    fn trying<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        if self.proven {
+            return work(self);
+        }
+        self.proof.begin()?;
+        let done = work(self);
+        self.proof.end(done.is_ok());
+        done
     }
     fn make(&mut self) -> Result<(), Error> {
         let device = &self.gpu.device;
@@ -233,14 +241,13 @@ impl Kit {
     }
 
     /// The same program again, with buffers and a queue of its own, to run beside this one. The two share the
-    /// program's proof, and opening the second is no new try at it, so dropping it takes none back.
+    /// program's proof, and what they do at the same time is one try.
     pub fn twin(&self) -> Result<Self, Error> {
         let mut kit = Self {
             gpu: self.gpu.clone(),
             program: self.program.clone(),
             proof: self.proof.clone(),
             proven: self.proven,
-            settled: true,
             queue: self.gpu.queue(),
             shaders: Vec::new(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -256,7 +263,7 @@ impl Kit {
             awake: None,
             release: None,
         };
-        kit.make()?;
+        kit.trying(Self::make)?;
         Ok(kit)
     }
 
@@ -274,13 +281,12 @@ impl Kit {
         self.proven
     }
     pub fn prove(&mut self) {
-        (self.proven, self.settled) = (true, true);
+        self.proven = true;
         self.proof.prove();
     }
     /// Says that a result was not the CPU's: the program can't be opened again. Who uses it stops the kits
     /// that are already open.
     pub fn refuse(&mut self) {
-        self.settled = true;
         self.proof.refuse();
     }
 
@@ -333,10 +339,7 @@ impl Kit {
             // SAFETY: the set is in no command buffer that still runs, and the buffer is live.
             unsafe { gpu.device.update_descriptor_sets(&write, &[]) };
         }
-        let filled = self.fill(&buffers);
-        // As in `run`.
-        self.settled |= filled.is_err();
-        filled?;
+        self.trying(|kit| kit.fill(&buffers))?;
         self.awake = Some(Awake {
             buffers,
             frames: frames.clone(),
@@ -497,25 +500,23 @@ impl Kit {
             return Err("too many timestamps for the query pool".into());
         }
         self.active_clocks = 0;
-        let mut done = self.steps(frame, used);
-        if done.is_ok() && times != 0 && self.clock != vk::QueryPool::null() {
-            // SAFETY: the run that wrote them was waited for.
-            let read = unsafe {
-                self.gpu.device.get_query_pool_results(
-                    self.clock,
-                    0,
-                    &mut self.clocks[..times],
-                    vk::QueryResultFlags::TYPE_64,
-                )
-            };
-            match read {
-                Ok(()) => self.active_clocks = times,
-                Err(why) => done = Err(why.into()),
-            }
-        }
         // An error counts as a failed try.
-        self.settled |= done.is_err();
-        done
+        self.trying(|kit| {
+            let sizes = kit.steps(frame, used)?;
+            if times != 0 && kit.clock != vk::QueryPool::null() {
+                // SAFETY: the run that wrote them was waited for.
+                unsafe {
+                    kit.gpu.device.get_query_pool_results(
+                        kit.clock,
+                        0,
+                        &mut kit.clocks[..times],
+                        vk::QueryResultFlags::TYPE_64,
+                    )
+                }?;
+                kit.active_clocks = times;
+            }
+            Ok(sizes)
+        })
     }
     /// [`Self::run`] with other steps over the same shaders and buffers, for a smaller job. They may
     /// not have more [`Step::Time`]s than the program's own.
@@ -595,9 +596,6 @@ fn find<'a>(buffers: &'a HashMap<&'static str, Buffer>, name: &str) -> Result<&'
 }
 impl Drop for Kit {
     fn drop(&mut self) {
-        if !self.settled {
-            self.proof.forget();
-        }
         let device = &self.gpu.device;
         if self.gpu.abandoned.load(Relaxed) {
             return;

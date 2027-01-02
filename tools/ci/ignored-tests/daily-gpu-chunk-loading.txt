@@ -1,5 +1,6 @@
-# GPU chunk loading: the terrain program's proof, which levels it takes, and the order its jobs run in.
+# GPU chunk loading: the terrain program's proof and the terrain it was proven against, which levels it takes, and the order its jobs run in.
 horizon-gpu-terrain program::tests::a_data_pack_that_changes_one_number_has_to_prove_its_terrain_anew lib daily resources
 horizon-gpu-terrain program::tests::a_climate_that_changes_with_height_is_the_cpu_s lib daily resources
 horizon-gpu-terrain program::tests::a_legacy_level_with_aquifers_or_ore_veins_is_the_cpu_s lib daily resources
 horizon-client-render streaming::tests::queued_chunks_go_first_only_while_the_gpu_makes_them lib daily resources
+horizon-world worldgen::generator::gpu::tests::the_reference_chunks_are_the_ones_the_gpu_is_proven_against lib daily resources

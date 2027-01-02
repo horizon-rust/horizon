@@ -22,7 +22,7 @@ use horizon_world::{
     registry::BlockStateId,
     worldgen::{
         aquifer::AquiferField,
-        generator::gpu::{Biomes, Level, Parts},
+        generator::gpu::{Biomes, Level, Parts, TERRAIN},
         material_condition::MaterialRule,
         router::RouterField,
     },
@@ -556,6 +556,7 @@ pub fn terrain(parts: &Parts<'_>) -> Result<Terrain, Error> {
                 .settings()
                 .into_iter()
                 .chain(world.settings())
+                .chain(TERRAIN.iter().flat_map(|n| n.to_le_bytes()))
                 .collect(),
             frames: 1,
         },

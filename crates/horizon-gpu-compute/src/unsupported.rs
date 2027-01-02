@@ -10,6 +10,9 @@ impl Gpu {
     pub fn name(&self) -> &str {
         match self.0 {}
     }
+    pub fn proof(&self, _program: &Program) -> crate::ProgramProof {
+        match self.0 {}
+    }
 }
 pub struct Frame(Infallible);
 impl Frame {
@@ -19,7 +22,11 @@ impl Frame {
 }
 pub struct Kit(Infallible);
 impl Kit {
-    pub fn open(_gpu: &Arc<Gpu>, _program: Program) -> Result<Self, Error> {
+    pub fn open(
+        _gpu: &Arc<Gpu>,
+        _program: Program,
+        _proof: crate::ProgramProof,
+    ) -> Result<Self, Error> {
         Err("this system has no Vulkan".into())
     }
     pub fn proof(&self) -> &crate::ProgramProof {
