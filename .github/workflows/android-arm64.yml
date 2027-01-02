@@ -74,7 +74,7 @@ jobs:
           # horizon-client selects winit's NativeActivity backend for all the selected packages.
           cargo check --locked --target aarch64-linux-android --no-default-features \
             -p horizon-threads -p horizon-system -p horizon-client-input -p horizon-client-render \
-            -p horizon-client
+            -p horizon-client -p horizon-android -p horizon-android-setup
       - name: Limit the Android build before the daily cache save
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.cache-hit != 'true'
         run: python3 tools/ci/platform_cache.py bound --target aarch64-linux-android

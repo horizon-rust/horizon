@@ -232,7 +232,13 @@ impl Launcher {
             .and_then(|id| self.instances.list.iter().find(|i| &i.id == id))
             .cloned();
         let kind = d.java.kind;
-        let aside = crate::pad_nav::viewport_scope(self.instance_aside(editing.as_ref(), kind, cx));
+        // The phone's one game needs no choice of kind. Narrow, the choices go above the form.
+        let narrow = self.narrow();
+        let choices =
+            editing.is_none() && (!crate::touch_page::wanted() || self.instances.removed.is_some());
+        let aside = (!narrow || choices).then(|| {
+            crate::pad_nav::viewport_scope(self.instance_aside(editing.as_ref(), kind, cx))
+        });
         let main = self.instance_main(editing.as_ref(), kind, cx);
         let close = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
             if !busy {
@@ -250,10 +256,10 @@ impl Launcher {
             .opacity(shown)
             .flex()
             .w_full()
-            .max_w(px(1180.))
             .h_full()
-            .max_h(px(820.))
-            .child(aside)
+            .when(narrow, |d| d.flex_col())
+            .when(!narrow, |d| d.max_w(px(1180.)).max_h(px(820.)))
+            .children(aside)
             .child(main);
         let card = crate::a11y::dialog(
             "instance-card",
@@ -274,7 +280,8 @@ impl Launcher {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(24.))
+                .when(narrow, |d| d.pt(px(28.)))
+                .when(!narrow, |d| d.p(px(24.)))
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
@@ -603,6 +610,25 @@ impl Launcher {
                     cx.notify();
                 }))
             });
+        if self.narrow() {
+            return div()
+                .id("instance-aside")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(8.))
+                .w_full()
+                .max_h(gpui::relative(0.45))
+                .p(px(16.))
+                .overflow_y_scroll()
+                .children(
+                    (!crate::touch_page::wanted())
+                        .then_some(cards)
+                        .into_iter()
+                        .flatten(),
+                )
+                .children(restore);
+        }
         div()
             .id("instance-aside")
             .flex()
@@ -697,6 +723,7 @@ impl Launcher {
     /// launcher's instances, which the Modpacks tab lists).
     fn new_entry(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let narrow = self.narrow();
         let accent = ui::look().accent;
         let card = |id: &'static str, icon: &'static str, title: &str, note: &str, on: bool| {
             let id = SharedString::from(id);
@@ -706,7 +733,7 @@ impl Launcher {
                         .id(id.clone())
                         .relative()
                         .flex()
-                        .flex_1()
+                        .when(!narrow, |d| d.flex_1())
                         .min_w_0()
                         .items_center()
                         .gap(px(12.))
@@ -761,6 +788,7 @@ impl Launcher {
         };
         div()
             .flex()
+            .when(self.narrow(), |d| d.flex_col())
             .gap(px(10.))
             .child(card(
                 "entry-custom",
@@ -851,6 +879,8 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
+        let narrow = self.narrow();
+        let side = if narrow { 18. } else { 36. };
         let Some(d) = self.instances.dialog.as_ref() else {
             return div();
         };
@@ -873,8 +903,8 @@ impl Launcher {
             .items_start()
             .justify_between()
             .gap(px(16.))
-            .px(px(36.))
-            .pt(px(32.))
+            .px(px(side))
+            .pt(px(if narrow { 20. } else { 32. }))
             .pb(px(20.))
             .child(
                 div()
@@ -921,8 +951,8 @@ impl Launcher {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap(px(36.))
-            .px(px(36.))
+            .gap(px(if narrow { 24. } else { 36. }))
+            .px(px(side))
             .pb(px(32.))
             .overflow_y_scroll();
         if let Some(i) = editing {
@@ -934,19 +964,29 @@ impl Launcher {
         // the foot's Create are on screen at laptop size without scrolling.
         let name = self
             .field(Field::InstanceName, tr("My instance"), 340., cx)
-            .flex_1()
+            .when(!narrow, |d| d.flex_1())
+            .when(narrow, |d| d.w_full())
             .min_w_0();
         let group = self
             .field(Field::InstanceGroup, tr("No group"), 340., cx)
-            .flex_1()
+            .when(!narrow, |d| d.flex_1())
+            .when(narrow, |d| d.w_full())
             .min_w_0();
         body = body.child(section(
             tr("Name and group").into(),
             None,
-            div().flex().gap(px(10.)).child(name).child(group),
+            div()
+                .flex()
+                .when(narrow, |d| d.flex_col())
+                .gap(px(10.))
+                .child(name)
+                .child(group),
         ));
         if kind == NewKind::Horizon {
-            body = body.child(self.horizon_versions(cx));
+            // The phone has the one version its app came with.
+            if !crate::touch_page::wanted() {
+                body = body.child(self.horizon_versions(cx));
+            }
             if editing.is_none() {
                 body = body.child(self.start_from(copy, cx));
             }
@@ -982,7 +1022,9 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
+        let narrow = self.narrow();
         let place = match editing {
+            _ if narrow => String::new(),
             Some(i) => short(&i.home),
             None => trf(
                 "Makes a folder in {path}",
@@ -1061,8 +1103,8 @@ impl Launcher {
             .items_center()
             .justify_between()
             .gap(px(12.))
-            .px(px(36.))
-            .py(px(20.))
+            .px(px(if narrow { 18. } else { 36. }))
+            .py(px(if narrow { 14. } else { 20. }))
             .rounded_br(px(radius::MODAL))
             .bg(white(0.03))
             // Why Create failed takes the folder's place, by the buttons.

@@ -641,11 +641,16 @@ pub fn load_installed(
             .chain(horizon_mod_package::find(
                 &game_dir.join(horizon_mod_package::mod_list::DIR),
             ))
-            .chain(std::env::current_exe().ok().into_iter().flat_map(|exe| {
-                horizon_mod_package::find(
-                    &exe.with_file_name(horizon_mod_package::mod_list::NATIVE_DIR),
-                )
-            }))
+            .chain(
+                horizon_mod_package::program::program()
+                    .ok()
+                    .into_iter()
+                    .flat_map(|exe| {
+                        horizon_mod_package::find(
+                            &exe.with_file_name(horizon_mod_package::mod_list::NATIVE_DIR),
+                        )
+                    }),
+            )
             .chain(dev.iter().cloned())
             .filter_map(|path| match reads.get(&path) {
                 Some(Ok(package)) if package.is_native() => Some(package.clone()),
@@ -715,7 +720,7 @@ pub fn load_installed(
             ..Loaded::default()
         },
         Ok(_) => {
-            let std = std::env::current_exe()
+            let std = horizon_mod_package::program::program()
                 .ok()
                 .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());
             load_available_std(

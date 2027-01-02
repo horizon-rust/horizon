@@ -10,7 +10,18 @@ pub const FLAG: &str = "--developer-single-player";
 pub const NOTICE: &str = "Offline developer session: single-player only; no account features.";
 
 fn opted_in() -> bool {
-    std::env::var_os(ENV).as_deref() == Some(std::ffi::OsStr::new("1"))
+    let asked = std::env::var_os(ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
+    asked
+        && may_opt_in(
+            cfg!(target_os = "android"),
+            crate::account::client_id().is_some(),
+        )
+}
+
+/// The app always asks for it: a build of it that can sign players in, as an official one, never
+/// plays without an account that owns the game.
+fn may_opt_in(app: bool, signs_in: bool) -> bool {
+    !(app && signs_in)
 }
 
 pub fn enabled(tag: &str) -> bool {
@@ -157,6 +168,14 @@ fn selected_when_opted_in(opted_in: bool, resolve: impl FnOnce() -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_that_can_sign_in_never_plays_without_an_account() {
+        assert!(!may_opt_in(true, true));
+        assert!(may_opt_in(true, false));
+        assert!(may_opt_in(false, true));
+    }
+
     #[test]
     fn selected_checks_the_opt_in_before_resolving_the_instance() {
         let mut resolved = false;

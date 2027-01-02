@@ -651,7 +651,57 @@ pub(super) fn after_first_frame(window: &mut Window, work: impl FnOnce() + Send 
     });
 }
 
-fn run_launcher() {
+#[cfg(not(target_os = "android"))]
+fn application() -> gpui::Application {
+    gpui_platform::application()
+}
+
+/// `LauncherActivity`'s thread (docs/android.md). The activity has set the environment.
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: horizon_gpui_android::AndroidApp) {
+    *ANDROID.lock().expect("the app's one start") = Some(app);
+    horizon_launcher::android::opens(open_game);
+    run();
+}
+
+#[cfg(target_os = "android")]
+static ANDROID: std::sync::Mutex<Option<horizon_gpui_android::AndroidApp>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "android")]
+fn application() -> gpui::Application {
+    let app = ANDROID.lock().expect("the app's one start").take();
+    horizon_gpui_android::application(app.expect("started once"), |(width, height), density| {
+        // The dialogs are 640 high and the pages want 400 beside that at least: a phone on its
+        // side, and a narrow one, show everything a little smaller.
+        let fits = (height / 480.).min(width / 380.);
+        density.min(fits).max(density * 0.6)
+    })
+}
+
+/// Opens the game's activity on `folder`, with the library of the native build in `built`.
+#[cfg(target_os = "android")]
+fn open_game(folder: &std::path::Path, built: Option<&std::path::Path>) -> Result<(), String> {
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    horizon_gpui_android::activity(|env, activity| {
+        let folder = env.new_string(text(folder))?;
+        let built = env.new_string(built.map(text).unwrap_or_default())?;
+        env.call_method(
+            activity,
+            "play",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[(&folder).into(), (&built).into()],
+        )?
+        .v()
+    })
+    .ok_or_else(|| tr("Android could not open the game.").into())
+}
+
+/// What a program is asked by its arguments, before any window; an Android app has none.
+/// Whether another launcher started this one in its place.
+#[cfg(not(target_os = "android"))]
+fn before_a_window() -> bool {
     // Before any other thread reads the environment, and before this launch can
     // start children of its own.
     let restarted = restarted_launch();
@@ -687,6 +737,12 @@ fn run_launcher() {
         };
         std::process::exit(code);
     }
+    restarted
+}
+
+fn run_launcher() {
+    #[cfg(not(target_os = "android"))]
+    let restarted = before_a_window();
     // A broken location must still open a window: startup() falls back to the default
     // folders and records the error, which Settings shows with Retry and Use the default folder.
     // It keeps the migration lease for the life of the process.
@@ -709,14 +765,22 @@ fn run_launcher() {
     let setup_window = horizon_launcher::installer::window_mode();
     #[cfg(not(windows))]
     let setup_window: Option<horizon_launcher::setup_args::Mode> = None;
+    #[cfg(not(target_os = "android"))]
     let mut _launcher_lock: Option<std::fs::File> = None;
     // This launch's pending-survivor claim, held locked for its life while it
     // watches for the lock: the lock is the proof the claim is a live launcher.
+    #[cfg(not(target_os = "android"))]
     let mut _pending_claim: Option<std::fs::File> = None;
     if setup_window.is_none() {
+        #[cfg(not(target_os = "android"))]
         if let Some(code) = cli::run() {
             std::process::exit(code);
         }
+        #[cfg(target_os = "android")]
+        horizon_launcher::launcher_log::outcome(
+            "Finding the app's game",
+            horizon_launcher::android::start().is_ok(),
+        );
         // No subcommand, even with global flags: this is a desktop launch. CLI operations
         // opt in separately so reading the log never appends to it.
         horizon_launcher::launcher_log::start();
@@ -735,7 +799,8 @@ fn run_launcher() {
         // it instead of taking the free lock and opening a second window
         // beside it; if the lock was free all along, the claim is cleared
         // again as the lock is taken. A benchmark child measures its
-        // own window and never joins the gate.
+        // own window and never joins the gate. Android runs an app once.
+        #[cfg(not(target_os = "android"))]
         if !perf::Bench::wanted() {
             let lock_path = backend::data_dir().join("launcher.lock");
             if restarted || cli::new_window_requested() {
@@ -782,9 +847,11 @@ fn run_launcher() {
     crate::gamescope::set_scale();
     // The GPU's texture limit, which caps the pictures made from disk (`picture_cache`).
     horizon_launcher::pictures::probe_gpu_limit();
+    #[cfg(not(target_os = "android"))]
     let focus_request_path = backend::data_dir().join("launcher.focus");
+    #[cfg(not(target_os = "android"))]
     let focus_ack_path = backend::data_dir().join("launcher.focus-ack");
-    gpui_platform::application()
+    application()
         .with_assets(blocks::Assets)
         // `move`: the closure owns `setup_window`; `run` wants it to outlive this frame.
         .run(move |cx: &mut App| {
@@ -835,6 +902,7 @@ fn run_launcher() {
                 },
                 |window, cx| {
                     let shell = cx.new(|cx| crate::window_root::Shell::new(window, cx));
+                    #[cfg(not(target_os = "android"))]
                     attend_focus_requests(
                         cx,
                         window.window_handle(),

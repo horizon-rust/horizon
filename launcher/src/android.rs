@@ -212,6 +212,7 @@ pub(crate) fn setup() -> Result<Command, String> {
         .arg(files()?)
         .arg("--apk")
         .arg(variable(APK)?)
+        .args(["--java-from", horizon_addresses::ANDROID_JAVA])
         // The Java runtime leaves the C++ library to the app; setup adds the runtime's own.
         .env("LD_LIBRARY_PATH", &programs)
         .env_remove("JAVA_HOME");

@@ -631,7 +631,9 @@ impl Game<'_> {
         range: &serde_json::Value,
     ) -> Option<Option<(usize, f64, [f64; 3])>> {
         let eye = v3(self.eye_position()?);
-        let look = v3(super::view_vector(self.yaw, self.pitch));
+        let look = v3(self
+            .touch_aim()
+            .unwrap_or_else(|| super::view_vector(self.yaw, self.pitch)));
         let reach = attack_reach(range, self.creative);
         let boxes: Vec<_> = self.pickable_mobs().map(|(i, m)| (i, m.bounds())).collect();
         let hit =
@@ -1421,6 +1423,10 @@ impl Game<'_> {
     /// block or a portal); anyone else over a block they may build at, or act on with
     /// the adventure `can_break`/`can_place_on` predicates.
     pub(super) fn block_outline_allowed(&self, hit: &super::Hit) -> bool {
+        // With taps there is no crosshair: a block is aimed at only under a finger.
+        if self.touch_hides_crosshair() && self.touch_aim().is_none() {
+            return false;
+        }
         if self.spectator() {
             self.block_interactable_for_spectator(hit)
         } else {

@@ -50,6 +50,8 @@ impl Launcher {
     }
 
     pub(crate) fn drain(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        self.phone_tick(cx);
         let mut changed = self.before_messages(cx);
         while let Ok(msg) = self.rx.try_recv() {
             self.handle_message(msg, window, cx);
@@ -835,6 +837,10 @@ impl Launcher {
             horizon_launcher::launcher_log::info("Game stopped by player");
         } else {
             horizon_launcher::launcher_log::outcome("Game exit", error.is_none());
+            #[cfg(target_os = "android")]
+            if error.is_some() {
+                self.phone_crash();
+            }
         }
         let leases_refused = matches!(error, Some(ExitError::LeasesRefused(_)));
         let status = client.and_then(|client| {

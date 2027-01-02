@@ -469,6 +469,10 @@ impl Launcher {
             return;
         };
         self.client_error = None;
+        #[cfg(target_os = "android")]
+        if !self.may_download() {
+            return;
+        }
         if self.prepare_version(tag.clone(), backend::MinecraftFrom::Install) {
             self.play_when_prepared = Some((tag, instance));
         } else if !self.preparing && self.prepare_error.is_none() {

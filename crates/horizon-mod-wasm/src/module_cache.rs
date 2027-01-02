@@ -635,7 +635,12 @@ fn check_permissions(metadata: &fs::Metadata) -> io::Result<()> {
 mod tests;
 
 pub(crate) fn production_command(input: &Path, key: &str) -> std::process::Command {
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+    // An Android app can't start its own game again: a program beside its libraries compiles.
+    #[cfg(target_os = "android")]
+    let program = std::env::var_os("HORIZON_ANDROID_COMPILER").unwrap_or_default();
+    #[cfg(not(target_os = "android"))]
+    let program = std::env::current_exe().unwrap_or_default();
+    let mut command = std::process::Command::new(program);
     command
         .env_clear()
         .arg("--compile-wasm-module")

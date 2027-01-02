@@ -41,6 +41,7 @@ pub use horizon_client_debug::{
     debug_widgets,
 };
 pub use horizon_client_perf::{client_perf, perf_net, perf_overlay, profiler_chart, server_perf};
+pub use horizon_client_render::android_gamepad;
 pub use horizon_client_render::{
     assets, atlas_sources, audio, auth, autotune, ban_notice, bidi, biome, block_edit,
     block_entities, block_entity_anim, block_entity_render, block_sprites, block_states,
@@ -252,6 +253,8 @@ pub use horizon_client_input::key_names;
 pub use horizon_client_input::keybinds;
 pub use horizon_client_input::keymapping;
 pub use horizon_client_input::mouse;
+pub use horizon_client_input::tilt;
+pub use horizon_client_input::typing;
 pub use horizon_client_input::window;
 pub use horizon_command as command;
 pub use horizon_items::blocks;

@@ -45,6 +45,19 @@ const MARGIN: f32 = 14.;
 /// The rail's width at rest (icons) and open (icons and names), while the pointer is on it.
 pub const RAIL: f32 = 80.;
 pub const RAIL_OPEN: f32 = 248.;
+/// Under this window width the launcher is laid out for a phone held upright: the pages in a bar
+/// along the bottom, and the rail a drawer that opens over the page.
+pub const NARROW: f32 = 640.;
+
+/// The rail's room beside the page in a window `w` wide.
+pub fn rail_room(w: f32) -> f32 {
+    if w < NARROW {
+        0.
+    } else {
+        RAIL
+    }
+}
+
 /// What drifting particles (Taiga's snow, Hypr Neon's streaks, leaves, petals) keep clear of in a
 /// window of `w` by `h`: the title and top bars, the rail, and the text. Home's hero text sits in
 /// the left column and its tabs below it, so the sky drifts through the top right between them;
@@ -53,7 +66,7 @@ pub fn keep_clear(w: f32, h: f32, home: bool) -> rain::Keep {
     const TOP: f32 = 32. + MARGIN + theme::TOPBAR;
     const HERO: f32 = 400.;
     const HERO_WIDTH: f32 = 640.;
-    let left = RAIL;
+    let left = rail_room(w);
     let body = if home { HERO } else { TOP };
     rain::Keep([
         [0., 0., w, TOP],
@@ -79,6 +92,8 @@ const DISCORD_HOVER: u32 = 0x4752C4;
 #[derive(Default)]
 pub struct Rail {
     pub hovered: bool,
+    /// A narrow window's drawer is open.
+    pub drawer: bool,
     open: bool,
     since: Option<Instant>,
     from: f32,
@@ -456,11 +471,21 @@ impl Launcher {
         let t = self.theme;
         let soft = self.look.accent_soft;
         self.load_packs();
-        let pinned = self.row_menu.open.is_some();
+        let narrow = self.window_width < NARROW;
+        let pinned = self.row_menu.open.is_some() || narrow && self.rail.drawer;
+        if narrow {
+            // Only its button opens the drawer, not a finger where it was.
+            self.rail.hovered = false;
+        }
         let p = self.rail.progress(window, pinned);
-        let open = p > 0.5;
+        // The drawer slides in whole; beside the page the rail only widens.
+        let open = narrow || p > 0.5;
         // Names and lines fade in over the second half of the opening, as the width arrives.
-        let label = ((p - 0.35) / 0.65).clamp(0., 1.);
+        let label = if narrow {
+            1.
+        } else {
+            ((p - 0.35) / 0.65).clamp(0., 1.)
+        };
         let fade = move |d: Div| d.min_w_0().overflow_hidden().opacity(label);
 
         // A rail button: an icon, its name beside it once the rail opens.
@@ -844,13 +869,18 @@ impl Launcher {
                 ),
         );
 
-        let width = RAIL + (RAIL_OPEN - RAIL) * p;
+        let width = if narrow {
+            RAIL_OPEN
+        } else {
+            RAIL + (RAIL_OPEN - RAIL) * p
+        };
         // Flush with the window's left edge in the top bar's solid colour, so the two make one
         // frame around the page and the column runs on unbroken under the bar.
         div()
             .relative()
             .bg(crate::glass::frame_fill())
             .id("rail")
+            .when(narrow, |d| d.left(px(-RAIL_OPEN * (1. - p))))
             .flex()
             .flex_col()
             .flex_none()
@@ -968,6 +998,9 @@ impl Launcher {
     /// Launcher settings live in the rail.
     pub(super) fn glass_topbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        if self.window_width < NARROW {
+            return self.phone_topbar(cx);
+        }
         let has_smp = self.official_smp_address().is_some();
         let compact = self.window_width < crate::glass_home::COMPACT;
         // Near the window's smallest width (960) the page tabs need all the room: the player is
@@ -1080,7 +1113,8 @@ impl Launcher {
             .children(self.glass_account_menu(cx));
 
         // Signing in with Microsoft, while nobody is: the mockup's button.
-        let sign_in = self.accounts.selected().is_none().then(|| {
+        let signs_in = crate::touch_page::signs_in();
+        let sign_in = (signs_in && self.accounts.selected().is_none()).then(|| {
             crate::a11y::control(
                 "topbar-sign-in",
                 keyboard(
@@ -1215,7 +1249,8 @@ impl Launcher {
             gpui::Role::Button,
             tr("Search…"),
         );
-        let smp_pill = self.glass_smp_topbar_pill(cx);
+        let plays_online = !crate::touch_page::wanted();
+        let smp_pill = plays_online.then(|| self.glass_smp_topbar_pill(cx));
         // The build log isn't a top-bar button: it pushed the pages off the bar during a build.
         // It opens from the build card and from each mod's menu.
         // Flush across the window's top in the rail's solid colour, so the two read as one frame
@@ -1238,12 +1273,213 @@ impl Launcher {
                     .flex_none()
                     .items_center()
                     .gap(px(8.))
-                    .children(smp_pill)
+                    .children(smp_pill.flatten())
                     .children(sponsor)
                     .child(search)
                     .child(account)
                     .children(sign_in),
             )
+    }
+
+    /// The top of a phone's screen: the drawer or the way back, the page's name, and search.
+    /// Home says whose it is itself.
+    fn phone_topbar(&self, cx: &mut Context<Self>) -> Div {
+        let section = self.settings_open_name();
+        let title = section.or_else(|| {
+            let mut pages = Page::ALL.into_iter();
+            let (_, name, _) = pages.find(|(page, ..)| *page == self.page)?;
+            (self.page != Page::Play).then_some(name)
+        });
+        let project = self.page == Page::Mods && self.mods.browse.open.is_some();
+        let lead = if section.is_some() || project {
+            ui::icon_button(
+                "topbar-back",
+                tr("Back"),
+                "arrow-left-01",
+                44.,
+                20.,
+                radius::CONTROL,
+                false,
+                &self.theme,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if !this.settings_escape() {
+                    this.mods_escape();
+                }
+                cx.notify();
+            }))
+        } else {
+            self.drawer_button(cx)
+        };
+        let search = ui::icon_button(
+            "topbar-search",
+            tr("Search…"),
+            "search-01",
+            44.,
+            19.,
+            radius::CONTROL,
+            false,
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.palette_toggle(window, cx);
+            cx.notify();
+        }));
+        div()
+            .bg(crate::glass::frame_fill())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(56.))
+            .px(px(8.))
+            .child(lead)
+            .child(
+                ui::text(20., FontWeight::SEMIBOLD, ink::FULL)
+                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .children(title.map(tr)),
+            )
+            .children(self.toast_in_topbar())
+            .child(search)
+    }
+
+    /// Opens a narrow window's drawer: the instances, and the links under them.
+    fn drawer_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        ui::icon_button(
+            "drawer",
+            tr("Instances"),
+            "menu",
+            44.,
+            20.,
+            radius::CONTROL,
+            self.rail.drawer,
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.rail.drawer = !this.rail.drawer;
+            cx.notify();
+        }))
+    }
+
+    /// Behind a narrow window's open drawer: the page dimmed, and a press on it closes the drawer.
+    pub(super) fn drawer_shade(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let p = self.rail.at.clamp(0., 1.);
+        (self.window_width < NARROW && (self.rail.drawer || p > 0.)).then(|| {
+            div()
+                .id("drawer-shade")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(ui::scrim().opacity(0.55 * p))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.rail.drawer = false;
+                    cx.notify();
+                }))
+        })
+    }
+
+    /// A narrow window's pages, along its bottom: the lit pill slides to the open one.
+    pub(super) fn bottom_bar(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        const ID: &str = "bottom-bar";
+        if self.window_width >= NARROW {
+            return None;
+        }
+        let settings = (Page::Settings, "Settings", "sliders");
+        let pages: Vec<_> = Page::in_top_bar(self.wardrobe_shown())
+            .chain([settings])
+            .collect();
+        let at = pages.iter().position(|(page, ..)| *page == self.page);
+        // More names than these don't fit beside each other: only the open page keeps its own.
+        let crowded = pages.len() > 5;
+        let origin = ui::PillOrigin::default();
+        let mut bar = div()
+            .id(ID)
+            .relative()
+            .flex()
+            .w_full()
+            .gap(px(4.))
+            .child(ui::pill_origin(&origin));
+        let accent = ui::look();
+        let pill = ui::sliding_pill(ID, at.unwrap_or(0), || {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .rounded(px(radius::ROW))
+                .bg(ui::color(accent.accent).opacity(0.22))
+        });
+        bar = bar.children(pill);
+        for (i, (page, label, _)) in pages.into_iter().enumerate() {
+            let on = at == Some(i);
+            let icon = match page {
+                Page::Play => "home",
+                Page::Mods => "puzzle",
+                Page::Servers => "computer-terminal-01",
+                Page::Wardrobe => "user",
+                Page::Shop => "favourite",
+                Page::Versions => "package-01",
+                Page::Settings => "sliders-horizontal",
+            };
+            let tint = if on {
+                ui::color(accent.accent_soft)
+            } else {
+                white(ink::QUIET)
+            };
+            let tab = div()
+                .id(SharedString::from(format!("{ID}-{i}")))
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(3.))
+                .h(px(52.))
+                .rounded(px(radius::ROW))
+                .cursor_pointer()
+                .active(|s| s.bg(white(fill::ROW_HOVER)))
+                .when(crowded && on, |d| d.flex_none().px(px(12.)))
+                .when(crowded && !on, |d| d.tooltip(ui::tip(tr(label))))
+                .child(ui::pill_probe(ID, i, origin.clone()))
+                .child(ui::icon(icon, 21., tint).relative())
+                .children((on || !crowded).then(|| {
+                    ui::text(
+                        11.5,
+                        FontWeight::MEDIUM,
+                        if on { ink::FULL } else { ink::QUIET },
+                    )
+                    .relative()
+                    .truncate()
+                    .child(tr(label))
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.rail.drawer = false;
+                    this.settings_open = None;
+                    this.go(page);
+                    cx.notify();
+                }));
+            bar = bar.child(crate::a11y::control(
+                format!("{ID}-{i}"),
+                keyboard(tab, &self.theme),
+                gpui::Role::Button,
+                tr(label),
+            ));
+        }
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .bg(crate::glass::frame_fill())
+                .px(px(12.))
+                .py(px(6.))
+                .child(bar),
+        )
     }
 
     /// The menu under the player (`Switch player`): everyone who can play, then Manage accounts.
@@ -1457,25 +1693,29 @@ impl Launcher {
                         cx.notify();
                     },
                 )),
-            )
-            .child(
-                item("launch", "sliders-horizontal", launch_label.into()).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        pick(this, &launch);
-                        this.open_instance_sheet(launch.clone(), glass_sheet::SheetTab::Launch);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                item("shortcut", "link-01", shortcut_label.into()).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.row_menu.open = None;
-                        this.toggle_shortcut(shortcut.id.clone(), shortcut.name.clone());
-                        cx.notify();
-                    },
-                )),
             );
+        // A phone starts the game one way, and has no desktop.
+        if !crate::touch_page::wanted() {
+            menu = menu
+                .child(
+                    item("launch", "sliders-horizontal", launch_label.into()).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            pick(this, &launch);
+                            this.open_instance_sheet(launch.clone(), glass_sheet::SheetTab::Launch);
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    item("shortcut", "link-01", shortcut_label.into()).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.row_menu.open = None;
+                            this.toggle_shortcut(shortcut.id.clone(), shortcut.name.clone());
+                            cx.notify();
+                        },
+                    )),
+                );
+        }
         // Horizon's own instance can be removed once another instance exists; none while a game runs.
         let can_delete = (instance.kind != InstanceKind::Default || self.instances.list.len() > 1)
             && !self.game_running()

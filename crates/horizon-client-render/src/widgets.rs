@@ -28,11 +28,14 @@ pub enum Cursor {
 thread_local! {
     /// `GuiGraphicsExtractor.requestCursor`: the last request since [`take_cursor`].
     static CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
+    /// Whether that request was a button's ([`widget_cursor`]).
+    static ON_BUTTON: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `GuiGraphicsExtractor.requestCursor`: the last request of a frame wins.
 pub fn request_cursor(cursor: Cursor) {
     CURSOR.set(cursor);
+    ON_BUTTON.set(false);
 }
 
 /// `AbstractWidget.handleCursor`: a hovered widget asks for the pointing
@@ -44,6 +47,7 @@ pub fn widget_cursor(hovered: bool, active: bool) {
         } else {
             Cursor::NotAllowed
         });
+        ON_BUTTON.set(true);
     }
 }
 /// `AbstractSliderButton.handleCursor`: a dragged slider resizes, a hovered
@@ -72,6 +76,12 @@ pub fn text_cursor(hovered: bool, editable: bool) {
     }
 }
 
+/// Whether the pointer is on a button this frame, not on a slider or anything else that a drag
+/// moves. Ask before [`take_cursor`], which forgets it.
+pub fn on_button() -> bool {
+    ON_BUTTON.get()
+}
+
 /// The cursor the frame has asked for so far.
 pub fn requested_cursor() -> Cursor {
     CURSOR.get()
@@ -80,6 +90,7 @@ pub fn requested_cursor() -> Cursor {
 /// The cursor the frame asked for, and back to the arrow for the next one
 /// (the window shows the arrow unless a widget asks).
 pub fn take_cursor() -> Cursor {
+    ON_BUTTON.set(false);
     CURSOR.replace(Cursor::Arrow)
 }
 

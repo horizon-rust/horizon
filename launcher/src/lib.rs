@@ -69,6 +69,7 @@ pub mod sources;
 pub mod tailscale;
 pub mod telemetry;
 pub mod themes;
+pub mod tombstone;
 pub mod uninstall_aside;
 pub mod update_handoff;
 pub mod update_recovery;

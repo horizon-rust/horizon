@@ -27,17 +27,20 @@ impl Launcher {
             .home_tab_list(cx)
             .into_iter()
             .filter(|(tab, _)| *tab != HomeTab::Overview)
+            // Android's game plays alone.
+            .filter(|(tab, _)| *tab != HomeTab::Multiplayer || !crate::touch_page::wanted())
             .collect();
         let open = open_tab(tabs.iter().map(|(tab, _)| *tab), self.home_tab);
         // Icons beside the names only where every tab still has the room for both.
         let icons = self.window_width >= crate::glass_home::SIDE_BY_SIDE + 160.;
+        let narrow = self.narrow();
         let active = tabs.iter().position(|(tab, _)| *tab == open).unwrap_or(0);
         let items: Vec<_> = tabs
             .into_iter()
             .map(|(tab, count)| {
                 let (name, icon) = match tab {
                     HomeTab::Overview => (tr("Overview"), "dashboard-square-01"),
-                    HomeTab::Mods => (tr("Installed mods"), "puzzle"),
+                    HomeTab::Mods => (tr(if narrow { "Mods" } else { "Installed mods" }), "puzzle"),
                     HomeTab::Packs => (tr("Resource packs"), "image-01"),
                     HomeTab::Shaders => (tr("Shaders"), "flash"),
                     HomeTab::Worlds => (tr("Worlds"), "earth"),
@@ -50,8 +53,9 @@ impl Launcher {
                 ui::pill_tab(format!("home-tab-{tab:?}"), name, on, 38., &t)
                     // Each grows from its own width, so long names keep their room.
                     .flex_auto()
-                    .min_w_0()
-                    .px(px(8.))
+                    // Too many for a phone's width: whole names in a strip that scrolls.
+                    .when(narrow, |d| d.flex_none().px(px(14.)))
+                    .when(!narrow, |d| d.min_w_0().px(px(8.)))
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .children(icons.then(|| ui::icon(icon, 16., ink_of).relative()))
@@ -80,14 +84,18 @@ impl Launcher {
         let row = div()
             .flex()
             .items_center()
-            .w_full()
-            .min_w_0()
+            .when(!narrow, |d| d.w_full().min_w_0())
             .gap(px(2.))
             .px(px(8.))
             .pt(px(8.))
             .pb(px(4.))
             .child(crate::glass::measure(self.home_strip.clone()));
-        let strip = ui::pill_strip("home-tabs", active, 38., 8., row, items).w_full();
+        let strip = ui::pill_strip("home-tabs", active, 38., 8., row, items);
+        let strip = if narrow {
+            strip.flex_none()
+        } else {
+            strip.w_full()
+        };
         let body: Option<AnyElement> = match open {
             // The glass look has no Overview: its pieces live in their own tabs, Versions has the
             // patch notes, and what Play needs sits above the tabs.
@@ -115,15 +123,20 @@ impl Launcher {
             // `mt-12` under the head, of which Home's own gap gives 28.
             .mt(px(20.))
             .child(crate::glass::tabbed())
-            .child(
+            .child(crate::pad_nav::viewport_scope(
                 div()
+                    .id("home-tab-strip")
                     .relative()
                     .flex()
                     .w_full()
                     .min_w_0()
-                    .overflow_hidden()
+                    .when(narrow, |d| {
+                        d.overflow_x_scroll()
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                    })
+                    .when(!narrow, |d| d.overflow_hidden())
                     .child(strip),
-            )
+            ))
             .child(
                 div().relative().p(px(8.)).child(
                     div()

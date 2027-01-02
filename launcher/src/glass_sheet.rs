@@ -37,6 +37,11 @@ impl SheetTab {
         SheetTab::ALL
             .into_iter()
             .filter(|t| *t != SheetTab::Launch || instance.java.is_some())
+            // The phone has one version of the game, and no shell to run commands in.
+            .filter(|t| {
+                !matches!(t, SheetTab::Installation | SheetTab::Hooks)
+                    || !crate::touch_page::wanted()
+            })
     }
 
     /// Its name, icon and the line under its name.
@@ -239,6 +244,7 @@ impl Launcher {
     /// The sheet, while the instance dialog edits an instance.
     pub(super) fn instance_sheet(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let t = self.theme;
+        let narrow = self.narrow();
         let d = self.instances.dialog.as_ref()?;
         let (busy, error, kind, discarding) = (d.busy, d.error.clone(), d.java.kind, d.discarding);
         let id = d.editing.clone()?;
@@ -331,10 +337,16 @@ impl Launcher {
         // The settings list's entries, on a plate of their own as Settings draws them.
         let changes = self.sheet_changes();
         let cats = crate::glass::plate(radius::PANEL)
+            .id("sheet-cats")
             .flex()
-            .flex_col()
             .flex_none()
-            .w(px(CATS))
+            // On a phone the list is a strip over the section.
+            .when(narrow, |d| {
+                d.w_full()
+                    .overflow_x_scroll()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+            })
+            .when(!narrow, |d| d.flex_col().w(px(CATS)))
             .gap(px(4.))
             .p(px(6.))
             .children(SheetTab::shown(&editing).map(|each| {
@@ -379,7 +391,8 @@ impl Launcher {
             .px(px(20.))
             .pb(px(20.))
             .overflow_y_scroll()
-            .child(
+            .when(narrow, |d| d.pt(px(4.)).px(px(8.)))
+            .children((!narrow).then(|| {
                 div()
                     .flex()
                     .flex_col()
@@ -393,8 +406,8 @@ impl Launcher {
                             .text_color(white(ink::FULL))
                             .child(tr(label).to_string()),
                     )
-                    .child(ui::text(13., FontWeight::NORMAL, ink::NOTE).child(tr(about))),
-            );
+                    .child(ui::text(13., FontWeight::NORMAL, ink::NOTE).child(tr(about)))
+            }));
         let not_selected = || {
             ui::empty().child(tr(
                 "Pick this instance on Home to change how it launches and to export it.",
@@ -407,15 +420,21 @@ impl Launcher {
                     .w_full();
                 let group_field = self
                     .field(Field::InstanceGroup, tr("For example Survival"), 300., cx)
-                    .w(px(230.));
+                    .map(|d| if narrow { d.w_full() } else { d.w(px(230.)) });
                 pane = pane
                     .child(
                         div()
                             .flex()
-                            .items_end()
+                            .when(narrow, |d| d.flex_col())
+                            .when(!narrow, |d| {
+                                d.items_end().child(self.glass_instance_icon(&editing, 56.))
+                            })
                             .gap(px(14.))
-                            .child(self.glass_instance_icon(&editing, 56.))
-                            .child(section(tr("Name").into(), None, name).flex_1().min_w_0())
+                            .child(
+                                section(tr("Name").into(), None, name)
+                                    .when(!narrow, |d| d.flex_1())
+                                    .min_w_0(),
+                            )
                             .child(section(tr("Group (optional)").into(), None, group_field)),
                     )
                     .child(self.icon_choice(Some(&editing), kind, cx))
@@ -514,9 +533,9 @@ impl Launcher {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(short(&editing.home)),
+                    .children((!narrow).then(|| short(&editing.home))),
             })
-            .child(
+            .children((!narrow).then(|| {
                 ui::quiet_icon(
                     "sheet-foot-folder",
                     Some("folder-01"),
@@ -527,8 +546,8 @@ impl Launcher {
                 .on_click(move |_, _, cx| {
                     let _ = std::fs::create_dir_all(&home);
                     crate::glass_toast::open(cx, &home);
-                }),
-            )
+                })
+            }))
             .child(buttons.flex_none());
 
         // Centred over the page, as Settings is: the same plate, size and frosted dimming.
@@ -539,20 +558,26 @@ impl Launcher {
             .flex()
             .flex_col()
             .w_full()
-            .max_w(px(WIDTH))
             .h_full()
-            .max_h(px(HEIGHT))
+            .when(!narrow, |d| d.max_w(px(WIDTH)).max_h(px(HEIGHT)))
             .child(head)
             .child(
                 div()
                     .flex()
+                    .when(narrow, |d| d.flex_col())
                     .flex_1()
                     .min_h_0()
                     .gap(px(12.))
                     .p(px(12.))
                     .child(cats)
                     // Its own bar: a long tab (Installation's two pickers open) shows that it scrolls.
-                    .child(self.sheet_scroll.wrap(pane, &self.theme).flex_1().min_w_0()),
+                    .child(
+                        self.sheet_scroll
+                            .wrap(pane, &self.theme)
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0(),
+                    ),
             )
             .child(foot);
         let sheet = crate::a11y::dialog("instance-sheet", sheet, tr("Edit instance"))
@@ -571,7 +596,9 @@ impl Launcher {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(24.))
+                // On a phone a sheet over all but the top of the screen.
+                .when(narrow, |d| d.pt(px(28.)))
+                .when(!narrow, |d| d.p(px(24.)))
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .when(!self.settings.performance(), |d| {
@@ -724,7 +751,7 @@ impl Launcher {
                 ),
             ));
         }
-        if own {
+        if own && !crate::touch_page::wanted() {
             let has = self.has_shortcut(&id);
             rows = rows.child(ui::setting_row(
                 tr("Desktop shortcut"),

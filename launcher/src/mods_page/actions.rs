@@ -649,6 +649,16 @@ impl Launcher {
         }
     }
 
+    /// The way back on a phone: closes the open project's page.
+    pub(crate) fn mods_escape(&mut self) -> bool {
+        let open = self.narrow() && self.page == Page::Mods && self.mods.browse.open.is_some();
+        if open {
+            self.mods_close_project();
+            self.switches += 1;
+        }
+        open
+    }
+
     /// Opens a kind's tab: its first source, its own filters, a new search.
     pub(crate) fn mods_set_kind(&mut self, kind: PackKind) {
         if self.mods.set_kind(kind) {

@@ -227,6 +227,10 @@ impl Launcher {
             picker: glass_home::PickerState::default(),
             accent_strip: false,
             look_sliders: Default::default(),
+            touch: Default::default(),
+            settings_open: None,
+            #[cfg(target_os = "android")]
+            phone: Default::default(),
             hue_area: std::rc::Rc::new(std::cell::Cell::new(None)),
             hue_dragging: false,
             language_menu: false,
@@ -612,6 +616,7 @@ impl Launcher {
         // The glass look's Settings is a dialog over the page: opening or closing it keeps the
         // page under it as it was (its scroll, no fade).
         let dialog = self.theme.glass
+            && !self.narrow()
             && (page == Page::Settings || (self.page == Page::Settings && page == self.behind));
         if page != Page::Settings {
             self.behind = page;
@@ -630,6 +635,7 @@ impl Launcher {
                 self.mods.reset_lists();
             }
         }
+        self.rail.drawer = false;
         self.picker.open = false;
         self.language_menu = false;
         self.mods.browse.sort_menu = false;
@@ -684,7 +690,11 @@ impl Launcher {
     pub(crate) fn open_settings_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_query.set(String::new());
         self.go(Page::Settings);
-        if self.theme.glass {
+        if self.theme.glass && self.narrow() {
+            self.settings_open = Some(glass_settings::UPDATES_SECTION);
+            self.content_scroll.handle.set_offset(Default::default());
+            cx.notify();
+        } else if self.theme.glass {
             self.settings_pane
                 .scroll_to_top_of_item(glass_settings::UPDATES_SECTION);
             cx.notify();
@@ -699,7 +709,7 @@ impl Launcher {
                         cx.on_next_frame(window, |this, _, cx| {
                             if this.theme.glass
                                 && this.page == Page::Settings
-                                && this.settings_section(glass_settings::SECTION_COUNT)
+                                && this.settings_section(glass_settings::section_count())
                                     != this.settings_marked
                             {
                                 cx.notify();

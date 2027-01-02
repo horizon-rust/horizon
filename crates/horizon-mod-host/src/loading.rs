@@ -139,7 +139,7 @@ pub fn main_with(
         eprintln!("Horizon: {error}");
         std::process::exit(1);
     }
-    let exe = std::env::current_exe();
+    let exe = horizon_mod_package::program::program();
     let native: Result<_, Box<dyn std::error::Error + Send + Sync>> = exe
         .as_ref()
         .map_err(|e| e.to_string().into())

@@ -4,8 +4,8 @@
 //! the game reads [`poll`] and [`take_changes`] once per frame, beside its own reader.
 //!
 //! One pad at a time: the one the platform calls current.
-use super::{GlyphStyle, PadState, Seen};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use super::{GlyphStyle, PadState, Pulse, Seen};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// A controller that came or went since the last [`take_changes`].
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +35,23 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     seen: None,
     changes: Vec::new(),
 });
+
+/// Plays a pulse on the platform's controller, or with `false` on the device in the player's hands.
+pub type Vibrate = fn(Pulse, bool);
+
+static VIBRATE: OnceLock<Vibrate> = OnceLock::new();
+
+/// How the platform vibrates, for systems the game's own output has no way to. The first call counts.
+pub fn on_vibrate(play: Vibrate) {
+    let _ = VIBRATE.set(play);
+}
+
+/// Plays `pulse`; nothing where the platform has no [`on_vibrate`].
+pub fn vibrate(pulse: Pulse, on_pad: bool) {
+    if let Some(play) = VIBRATE.get() {
+        play(pulse, on_pad);
+    }
+}
 
 /// A lock a panic elsewhere never makes unusable: the state stays consistent between calls.
 fn feed() -> MutexGuard<'static, Feed> {

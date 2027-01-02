@@ -1,0 +1,20 @@
+[package]
+name = "horizon-android"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The game as the native library of the Android app (android/app): android_main"
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Without `controllers`: gilrs, SDL and hidapi can't reach a pad on Android; src/controllers.rs does.
+horizon-client = { path = "../../../crates/horizon-client", default-features = false, features = ["audio", "horizon-extras"] }
+horizon-game = { path = "../../../crates/horizon-game", default-features = false, features = ["audio", "horizon-extras"] }
+horizon-mod-host = { path = "../../../crates/horizon-mod-host", default-features = false }
+jni = "0.21"
+
+[lints]
+workspace = true

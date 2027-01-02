@@ -244,6 +244,8 @@ impl Launcher {
             })
             .collect();
         let viewing = self.collection.view.is_some();
+        let narrow = self.narrow();
+        let side = px(if narrow { 18. } else { 28. });
         // The body scrolls inside the card, so the answers stay at its foot however short the
         // window and however long what would be sent.
         let body = div()
@@ -252,8 +254,8 @@ impl Launcher {
             .flex_col()
             .min_h_0()
             .gap(px(12.))
-            .px(px(28.))
-            .pt(px(28.))
+            .px(side)
+            .pt(side)
             .pb(px(20.))
             .overflow_y_scroll()
             .child(caps(tr("Data collection")).text_color(t.muted))
@@ -293,8 +295,10 @@ impl Launcher {
             .flex_none()
             .justify_end()
             .gap(px(12.))
-            .px(px(28.))
-            .pb(px(28.))
+            .px(side)
+            // Apart from the list, which goes on under it.
+            .when(narrow, |d| d.pt(px(12.)).border_t_1().border_color(t.rule))
+            .pb(side)
             .child(
                 button("ask-none", "Turn everything off", Kind::Secondary, &t).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -343,8 +347,8 @@ impl Launcher {
             .flex()
             .flex_col()
             .items_center()
-            .px(px(32.))
-            .py(px(24.))
+            .when(narrow, |d| d.px(px(12.)).pt(Self::sheet_top()).pb(px(12.)))
+            .when(!narrow, |d| d.px(px(32.)).py(px(24.)))
             .bg(t.page.opacity(0.92))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .occlude()

@@ -61,6 +61,16 @@ pub(super) enum HomeMenu {
 }
 
 impl Launcher {
+    /// Whether the window is a phone's, held upright ([`frame::NARROW`]).
+    pub(super) fn narrow(&self) -> bool {
+        self.window_width < frame::NARROW
+    }
+
+    /// Where a phone's sheet starts: under the top bar, which it would otherwise cut through.
+    pub(super) fn sheet_top() -> Pixels {
+        px(theme::TOPBAR + 8.)
+    }
+
     /// The head: what Home shows above its tabs. `tag`: the Horizon version it plays (empty for a
     /// Java instance); `prepared`: whether that version's files are ready.
     pub(super) fn glass_home_head(
@@ -102,12 +112,14 @@ impl Launcher {
             .relative()
             .flex()
             .flex_none()
+            .when(self.narrow(), |d| d.w_full())
             .items_center()
             .gap(px(ACTION_GAP))
             .child(self.play_group(tag, prepared || java.is_some(), cx))
-            .children(self.version_chip(cx))
+            // On a phone Play takes the width; the version is in the instance's settings.
+            .children((!self.narrow()).then(|| self.version_chip(cx)).flatten())
             .children(settings(self, cx))
-            .children(folder)
+            .children(folder.filter(|_| !self.narrow()))
             .child(live_room(&self.rooms, ACTION_BUTTONS_ROOM));
         // The invite code stays on the buttons' row while it fits there at its narrowest, and
         // only then goes under them, as wide as the buttons.
@@ -130,13 +142,18 @@ impl Launcher {
         .mt(px(32.))
         .gap(px(ACTION_GAP))
         .child(buttons)
-        .child(self.glass_join_friend(tag, slot, cx))
+        // Android's game plays alone.
+        .when(!crate::touch_page::wanted(), |d| {
+            d.child(self.glass_join_friend(tag, slot, cx))
+        })
         .child(live_room(&self.rooms, ACTIONS_ROOM));
         div()
             .flex()
             .flex_col()
             .min_w_0()
-            .pt(px(64. - crate::glass::CONTENT_INSET))
+            .pt(px(
+                if self.narrow() { 36. } else { 64. } - crate::glass::CONTENT_INSET
+            ))
             .child(motion::enter(
                 ElementId::named_usize("home-title", self.switches),
                 1,
@@ -306,8 +323,8 @@ impl Launcher {
                     .truncate()
                     .font_family(horizon_theme::glass::DISPLAY_FONT)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(44.))
-                    .line_height(px(48.))
+                    .text_size(px(if self.narrow() { 34. } else { 44. }))
+                    .line_height(px(if self.narrow() { 40. } else { 48. }))
                     .text_color(white(ink::FULL))
                     // A long name is cut at the header's width: the whole of it on hover.
                     .when(cut, |d| d.tooltip(ui::tip(instance.name.clone())))
@@ -370,6 +387,12 @@ impl Launcher {
             },
             (None, None) => String::new(),
         };
+        // A phone says only that one line.
+        if self.narrow() {
+            return ui::tabular(ui::text(15., FontWeight::NORMAL, ink::BODY))
+                .mt(px(10.))
+                .child(line);
+        }
         let total = self.total_played_text();
         let link = |id: &'static str, label: String| {
             div()
@@ -666,6 +689,7 @@ impl Launcher {
             } else {
                 160.
             }))
+            .when(self.narrow(), |d| d.w_full())
             .h(px(TALL))
             .cut_straight()
             .rounded(px(radius::LARGE));
@@ -893,7 +917,10 @@ impl Launcher {
         // Play and its menu are each pressed on their own, so each takes the focus; the group,
         // which presses nothing, doesn't.
         let more = keyboard(more, &t);
-        let mut wrap = div().relative().child(group.child(more));
+        let mut wrap = div()
+            .relative()
+            .when(self.narrow(), |d| d.flex_1())
+            .child(group.child(more));
         // Don't attach the preparation's Stop to an unrelated download's
         // progress, or replace a build's own Stop.
         if prepare_stop == Some(PrepareStop::Separate) {
@@ -946,7 +973,8 @@ impl Launcher {
             let id = self
                 .selected_instance()
                 .map(|i| (i.id.clone(), i.name.clone()));
-            if let Some((id, _)) = &id {
+            // A phone has no desktop and no terminal.
+            if let Some((id, _)) = id.as_ref().filter(|_| !crate::touch_page::wanted()) {
                 let has = self.has_shortcut(id);
                 items.push((
                     "play-shortcut",
