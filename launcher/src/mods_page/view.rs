@@ -158,7 +158,7 @@ impl Launcher {
 
     pub(crate) fn mods_page(&mut self, cx: &mut Context<Self>) -> Div {
         self.mods_load();
-        if !self.mods.asked {
+        if !self.mods.library && !self.mods.asked {
             self.mods_search(0);
         }
         self.glass_mods_page(cx)
@@ -313,7 +313,7 @@ impl Launcher {
         out
     }
 
-    pub(super) fn mods_installed_list(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn installed_packs(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
         let kind = self.mods.kind;
         // Each project's own icon (Modrinth's, asked for once), at the row's size.
@@ -351,37 +351,14 @@ impl Launcher {
         let entries: Vec<&installed::Entry> = entries_with_deps.iter().map(|(e, _)| *e).collect();
         let dep_statuses: Vec<installed::DependencyStatus> =
             entries_with_deps.into_iter().map(|(_, s)| s).collect();
-        let native_entries = if kind == PackKind::Mod {
-            self.native_files()
-        } else {
-            Vec::new()
-        };
-        if entries.is_empty() && native_entries.is_empty() {
+        if entries.is_empty() {
             return None;
         }
-        let mods_list = (kind == PackKind::Mod).then(|| java::mods_list(&self.mods.home()));
         let busy = self.mods.busy.is_some();
-        let native =
-            native_status::asks_for_build(&native_entries) || self.tracked_asks_for_build(&entries);
-        let left_out = if native {
-            self.native_left_out()
-        } else {
-            Vec::new()
-        };
-        let instance = self.selected_instance().map(|i| i.name.clone());
         let row = |i: usize| {
-            if i >= entries.len() {
-                return self.native_mod_row(
-                    &native_entries[i - entries.len()],
-                    mods_list.as_deref(),
-                    busy,
-                    cx,
-                );
-            }
             let e = entries[i];
             let dep_status = &dep_statuses[i];
             let key = (e.source, e.project.clone());
-            let is_native = native_status::is_native_file(&e.file);
             // Many buttons take a second line rather than the mod's name.
             let mut right = div()
                 .flex()
@@ -456,74 +433,6 @@ impl Launcher {
                 this.mods_remove_click(id.clone());
                 cx.notify();
             }));
-            let on = (e.kind == PackKind::Mod && e.source == SourceId::Horizon).then(|| {
-                horizon::mod_id(e).is_some_and(|id| match mods_list.as_deref() {
-                    Some(list) => java::is_enabled_in(list, id),
-                    None => java::is_enabled(&self.mods.home(), id),
-                })
-            });
-            if let Some(on) = on {
-                let entry = e.clone();
-                right = right.child(
-                    div()
-                        .id(SharedString::from(format!("mods-switch-{}", e.project)))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .cursor_pointer()
-                        // Each row's switch needs its own id: a knob's slide is tracked by id
-                        // alone, so one shared name would slide every row's knob for another
-                        // row's change, leaving on knobs on the left and the off knob on the
-                        // right (#21308).
-                        .child(switch(format!("mods-switch-knob-{}", e.project), on, &t))
-                        .child(text(theme::LABEL).text_color(t.ink_soft).child(if on {
-                            tr("On")
-                        } else {
-                            tr("Off")
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.mods_switch(&entry);
-                            cx.notify();
-                        })),
-                );
-            }
-            if is_native {
-                right = right.child(parts::badge(tr("NATIVE"), t.muted, &t));
-            }
-            if is_native && self.settings.native_mods_allowed_at.is_none() {
-                let entry = e.clone();
-                right = right
-                    .child(parts::badge(tr("Needs permission"), t.muted, &t))
-                    .child(
-                        button(
-                            SharedString::from(format!("native-permission-{}", e.project)),
-                            "Allow native mods",
-                            Kind::Secondary,
-                            &t,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.pending_consent = Some(PendingConsent::Toggle(entry.clone()));
-                                cx.notify();
-                            },
-                        )),
-                    );
-            }
-            if is_native {
-                let folder = self.mods.home().join(native_mods::INSTALLED);
-                right = right.child(
-                    button(
-                        SharedString::from(format!("mods-folder-{}", e.project)),
-                        "Open folder",
-                        Kind::Ghost,
-                        &t,
-                    )
-                    .on_click(move |_, _, cx| {
-                        let _ = std::fs::create_dir_all(&folder);
-                        crate::glass_toast::open(cx, &folder);
-                    }),
-                );
-            }
             if !dep_status.missing_deps.is_empty() {
                 right = right.child(parts::badge(tr("Missing dependency"), t.warn, &t));
             }
@@ -590,11 +499,6 @@ impl Launcher {
                         &[("mods", &dep_status.required_by.join(", "))],
                     ))
                 }))
-                .children(instance.as_ref().filter(|_| is_native).map(|name| {
-                    div()
-                        .text_color(t.ink)
-                        .child(trf("Installed in {instance}", &[("instance", name)]))
-                }))
                 .children(e.skipped.iter().map(|s| {
                     div()
                         .text_color(t.ink_soft)
@@ -640,9 +544,7 @@ impl Launcher {
             &self.mods.installed_list,
             &self.content_scroll.handle,
             &entries,
-            &native_entries,
             self.mods.confirm_remove.as_deref(),
-            self.github.confirm_remove.as_deref(),
             row,
         );
         Some(
@@ -657,12 +559,6 @@ impl Launcher {
                         .justify_between()
                         .child(caps(tr("Installed")).text_color(t.muted))
                         .children(update_all),
-                )
-                .children(native.then(|| self.native_build(cx)).flatten())
-                .children(
-                    left_out
-                        .iter()
-                        .map(|left| div().text_color(t.warn).child(left.label())),
                 )
                 .child(list),
         )

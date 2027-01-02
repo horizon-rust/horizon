@@ -234,7 +234,7 @@ impl InstanceMods {
         Some(files)
     }
 
-    fn invalidate(&mut self) {
+    pub(super) fn invalidate(&mut self) {
         self.fresh = false;
         self.failed = None;
         // An explicit invalidation (the player toggled a mod, an install ended) reads at once,
@@ -274,7 +274,6 @@ impl InstanceMods {
         self.force_read = false;
         self.fingerprint_since = None;
         self.settle_wake = None;
-        self.cull.reset();
         self.pending_names.clear();
         self.fingerprint.clone()
     }
@@ -284,7 +283,19 @@ impl InstanceMods {
         self.reading = false;
         if self.home.as_deref() == Some(home) {
             self.pending_names.clear();
-            self.cull.reset();
+            // A switch made during this scan already changed both the file and the
+            // displayed row. Keep that state until its follow-up scan arrives.
+            if self.force_read || self.fingerprint != fingerprint {
+                return;
+            }
+            if !self
+                .list
+                .iter()
+                .map(|r| &r.file)
+                .eq(list.iter().map(|r| &r.file))
+            {
+                self.cull.reset();
+            }
             let (selected, changed) = selection_after_read(&self.selected, &self.list, &list);
             if changed || selected.is_empty() {
                 self.confirm_remove_selected = false;
@@ -293,7 +304,7 @@ impl InstanceMods {
             self.list = list;
             self.failed = None;
             self.read_once = true;
-            self.fresh = self.fingerprint == fingerprint;
+            self.fresh = true;
         }
     }
 
@@ -302,7 +313,8 @@ impl InstanceMods {
     /// notice. A read a newer fingerprint has overtaken is just dropped.
     fn fail_read(&mut self, home: &Path, fingerprint: &str, error: String) -> Option<String> {
         self.reading = false;
-        if self.home.as_deref() == Some(home) && self.fingerprint == fingerprint {
+        if self.home.as_deref() == Some(home) && !self.force_read && self.fingerprint == fingerprint
+        {
             self.pending_names.clear();
             self.fresh = false;
             self.failed = Some(error.clone());
@@ -581,6 +593,9 @@ impl Launcher {
                 ..InstanceMods::default()
             };
         }
+        if self.mods.saving_switches(&home) {
+            return;
+        }
         let busy = self.mods.busy.is_some();
         if m.was_busy && !busy {
             m.invalidate();
@@ -834,21 +849,9 @@ impl Launcher {
     }
 
     pub(super) fn switch_mod(&mut self, row: &ModRow) {
-        // A row kept up while the folder is read again may be stale: a registry mod's switch
-        // flips what is on disk, which could be the other way from what the row shows. It
-        // waits for the read.
-        if !self.instance_mods.fresh {
-            return;
+        if let Some(entry) = &row.entry {
+            self.mods_switch(entry, !row.on);
         }
-        self.mods.message = None;
-        // Every row without a native package of its own was installed by the browser.
-        let Some(e) = &row.entry else {
-            return;
-        };
-        self.mods_switch(e);
-        self.mark_switched(!row.on, |r| r.file == row.file);
-        self.say_switch();
-        self.instance_mods.invalidate();
     }
 }
 

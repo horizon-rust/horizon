@@ -41,6 +41,30 @@ impl Launcher {
                 }
             })
         };
+        if self.github.open {
+            return div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(12.))
+                .child(
+                    ui::quiet("github-back", tr("Back"), 36., &t).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.github.open = false;
+                            this.content_scroll = Scrollbar::default();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(self.github_panel(cx).w_full().p(px(12.)));
+        }
+        let github = ui::quiet("manage-github", tr("Add from GitHub"), 36., &t).on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.github.open = true;
+                this.content_scroll = Scrollbar::default();
+                cx.notify();
+            }),
+        );
         let m = &self.instance_mods;
         let count = m.list.len();
         let mut body = div().flex().flex_col();
@@ -82,6 +106,8 @@ impl Launcher {
                                 )
                                 .on_click(add_mods(cx)),
                             )
+                            .flex_wrap()
+                            .child(github)
                             .child(open_folder("instance-mods-folder", true)),
                     ),
             );
@@ -196,6 +222,7 @@ impl Launcher {
                     .children(update_all)
                     .children(remove_missing)
                     .child(open_folder("instance-mods-folder", false))
+                    .child(github)
                     .child(
                         ui::quiet_icon(
                             "instance-mods-find",
@@ -293,22 +320,33 @@ impl Launcher {
             rows.iter().map(glass_home_detail::mod_key),
         );
         let picked = glass_home_detail::mod_key(&rows[at]);
-        let pane = self.mod_pane(&rows[at], busy, cx);
+        let inline = self.inline_details();
+        let expanded = inline && self.manage_picked.as_ref() == Some(&picked);
+        let mut pane = (!inline || expanded).then(|| self.mod_pane(&rows[at], busy, cx));
         let list = cull.column(
             &scroll,
             rows.len(),
             0.,
             |_| false,
             |i| {
-                self.glass_mod_row(
+                let row = self.glass_mod_row(
                     rows[i].clone(),
                     &picked,
                     &left_out,
                     native_snapshot.as_ref(),
                     busy,
                     cx,
-                )
-                .into_any_element()
+                );
+                if expanded && i == at {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(row)
+                        .children(pane.take())
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
             },
         );
         let list = crate::a11y::list(
@@ -316,7 +354,10 @@ impl Launcher {
             div().id("mods-list").flex().flex_col().w_full().child(list),
             tr("Installed mods"),
         );
-        body.child(self.manage_split(list, pane))
+        match pane.filter(|_| !inline) {
+            Some(pane) => body.child(self.manage_split(list, pane)),
+            None => body.child(list),
+        }
     }
 
     fn glass_mod_row(
@@ -330,7 +371,8 @@ impl Launcher {
     ) -> Stateful<Div> {
         let t = self.theme;
         let key = glass_home_detail::mod_key(&row);
-        let selected = &key == picked;
+        let selected = &key == picked
+            && (!self.inline_details() || self.manage_picked.as_ref() == Some(picked));
         let hovered = self.list_hover.as_ref() == Some(&key);
         let hover = self.list_hover_listener(key.clone(), cx);
         // `PixelIcon` at 36, round at `round(36 · 0.26)`; the lists' plain tile without one.
@@ -875,6 +917,8 @@ fn installed_project(entry: &installed::Entry) -> Project {
 /// Find mods: the Mods page, to add some to this instance.
 fn find_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
     Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.mods.browse.open = None;
+        this.mods_set_kind(browser::Kind::Mod);
         this.go(Page::Mods);
         cx.notify();
     }))

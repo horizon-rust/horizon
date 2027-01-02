@@ -152,14 +152,23 @@ impl Launcher {
                 .map(|(pack, _)| glass_home_detail::pack_key(pack)),
         );
         let picked = glass_home_detail::pack_key(&packs[at].0);
-        let pane = self.pack_pane(&packs[at].0, packs[at].1.clone(), cx);
+        let inline = self.inline_details();
+        let expanded = inline && self.manage_picked.as_ref() == Some(&picked);
+        let mut pane =
+            (!inline || expanded).then(|| self.pack_pane(&packs[at].0, packs[at].1.clone(), cx));
         let mut list = div().id("packs-list").flex().flex_col().w_full();
-        for (pack, icon) in packs {
+        for (index, (pack, icon)) in packs.into_iter().enumerate() {
             let row = self.glass_pack_row(pack, icon, &picked, cx);
             list = list.child(row);
+            if expanded && index == at {
+                list = list.children(pane.take());
+            }
         }
         let list = crate::a11y::list("packs-list", list, tr("Packs"));
-        Some(body.child(self.manage_split(list, pane)))
+        Some(match pane {
+            Some(pane) => body.child(self.manage_split(list, pane)),
+            None => body.child(list),
+        })
     }
 
     fn glass_pack_row(
@@ -171,7 +180,8 @@ impl Launcher {
     ) -> Stateful<Div> {
         let t = self.theme;
         let key = glass_home_detail::pack_key(&pack);
-        let selected = &key == picked;
+        let selected = &key == picked
+            && (!self.inline_details() || self.manage_picked.as_ref() == Some(picked));
         let hovered = self.list_hover.as_ref() == Some(&key);
         let running = self.game_running();
         let hover = self.list_hover_listener(key.clone(), cx);

@@ -259,6 +259,9 @@ impl Launcher {
     /// of the Horizon the instance plays; `back_up` is what the player agreed to about
     /// the worlds saved with mods the build switches off.
     pub(super) fn build_native_on(&mut self, base: Option<String>, back_up: BackUp) {
+        if self.waiting_for_switches() {
+            return;
+        }
         if let Some(instance) = self.selected_instance().cloned() {
             self.build_native_for(instance, base, back_up);
         }

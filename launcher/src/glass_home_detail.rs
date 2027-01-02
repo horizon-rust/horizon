@@ -84,6 +84,11 @@ fn actions() -> Div {
 }
 
 impl Launcher {
+    /// Below this width the sidebar, status, switch and pane crowd out the row title.
+    pub(super) fn inline_details(&self) -> bool {
+        self.window_width < 1024.
+    }
+
     /// The list with the pane beside it, which stays in view as the list scrolls.
     pub(super) fn manage_split(&mut self, list: impl IntoElement, pane: Div) -> Div {
         let width = if self.narrow() { WIDTH_NARROW } else { WIDTH };
@@ -106,7 +111,11 @@ impl Launcher {
 
     /// Picks the row the pane shows; a removal asked about on another row is forgotten.
     pub(super) fn manage_pick(&mut self, key: SharedString) {
-        self.manage_picked = Some(key);
+        self.manage_picked = if self.inline_details() && self.manage_picked.as_ref() == Some(&key) {
+            None
+        } else {
+            Some(key)
+        };
         self.mods.route_open = None;
         self.game_packs.confirm_remove = None;
     }

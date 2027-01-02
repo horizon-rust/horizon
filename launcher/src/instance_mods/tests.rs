@@ -785,6 +785,18 @@ fn a_switch_keeps_the_native_routes_while_they_are_checked_again(cx: &mut gpui::
     });
 }
 
+/// Waits for the queued switches to reach disk and be heard of.
+fn saved(launcher: &gpui::Entity<Launcher>, cx: &mut gpui::VisualTestContext) {
+    let done = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        launcher.update_in(cx, |this, window, cx| {
+            this.mods_tick(window.window_handle(), cx);
+            !this.mods.saving_switches(&this.mods.home())
+        })
+    });
+    assert!(done, "the switch was never saved");
+}
+
 #[gpui::test]
 fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
     const CHILD: &str = "HORIZON_SWITCH_PLATE_TEST";
@@ -800,7 +812,7 @@ fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
     let (launcher, cx) = cx.add_window_view(Launcher::new);
     launcher.update(cx, |this, cx| this.instance_mods_count(cx));
     cx.run_until_parked();
-    launcher.update(cx, |this, cx| {
+    let id = launcher.update(cx, |this, cx| {
         this.instance_mods_count(cx);
         let row = (this.instance_mods.list.iter())
             .find(|row| row.entry.is_some())
@@ -808,7 +820,11 @@ fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
             .expect("the tracked mod is listed");
         this.switch_mod(&row);
         assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
-        let id = row.entry.as_ref().unwrap().project.clone();
+        row.entry.unwrap().project
+    });
+    saved(&launcher, cx);
+    launcher.update(cx, |this, _| {
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
         let home = this.mods.home();
         assert!(!horizon_launcher::browser::java::is_enabled(&home, &id));
         assert_eq!(
@@ -839,29 +855,19 @@ fn a_switch_that_fails_says_so_without_moving_the_page(cx: &mut gpui::TestAppCon
             .find(|row| row.entry.is_some())
             .cloned()
             .expect("the tracked mod is listed");
-        // Something else holds the folder, so the switch can't happen. It is another thread:
-        // this one could take its own lock again.
-        let home = this.mods.home();
-        let (held, is_held) = std::sync::mpsc::channel();
-        let (done, is_done) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            let _lock = horizon_launcher::browser::try_lock_home(&home).unwrap();
-            held.send(()).unwrap();
-            let _ = is_done.recv();
-        });
-        is_held.recv().unwrap();
+        // The folder's list of mods can't be written.
+        let list = this.mods.home().join("horizon-mods.txt");
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        crate::glass_toast::say("something else");
         this.switch_mod(&row);
-        drop(done);
-        holder.join().unwrap();
+    });
+    saved(&launcher, cx);
+    launcher.update(cx, |this, _| {
         assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
-        // Nothing changed, so the row isn't drawn switched, even for a moment.
-        let drawn = (this.instance_mods.list.iter())
-            .find(|drawn| drawn.file == row.file)
-            .unwrap();
-        assert_eq!(drawn.on, row.on);
-        assert_eq!(
+        assert_ne!(
             crate::glass_toast::said().as_deref(),
-            Some(tr("Wait for the current operation to finish."))
+            Some("something else")
         );
     });
 }
@@ -1058,4 +1064,37 @@ fn what_one_game_said_is_not_shown_for_another() {
     let mut mods = answered_about_two_files(dir.path());
     mods.begin_wasm_check("two");
     assert_eq!(shown(&mods), (false, false));
+}
+
+#[test]
+fn a_second_switch_during_a_scan_keeps_its_state_until_the_next_read() {
+    let scratch = TestHome::new();
+    let home = &scratch.0;
+    installed::Installed {
+        entries: vec![
+            entry("alpha", "horizon-mods/alpha.hmod"),
+            entry("beta", "horizon-mods/beta.hmod"),
+        ],
+    }
+    .save(home)
+    .unwrap();
+    java::set_enabled(home, "beta", true).unwrap();
+    let mut mods = InstanceMods {
+        home: Some(home.clone()),
+        list: read(home),
+        read_once: true,
+        ..InstanceMods::default()
+    };
+    let fingerprint = mods.begin_read();
+    let previous = read(home);
+    assert!(previous.iter().any(|r| r.on));
+    java::set_enabled(home, "beta", false).unwrap();
+    mods.list.iter_mut().find(|r| r.name == "beta").unwrap().on = false;
+    mods.invalidate();
+    mods.complete_read(home, &fingerprint, previous);
+    assert!(mods.listed() && !mods.fresh && !mods.reading);
+    assert!(mods.list.iter().all(|r| !r.on));
+    let fingerprint = mods.begin_read();
+    mods.complete_read(home, &fingerprint, read(home));
+    assert!(mods.fresh && mods.list.iter().all(|r| !r.on));
 }

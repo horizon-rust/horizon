@@ -1,18 +1,6 @@
-//! The Mods page in the glass look: the mockup's `ModsView`. The page's tabs on the right of its
-//! title, then two glass cards: the search and the list of what it found (icon, name, author,
-//! summary, then downloads for the registry's and how it runs for Modrinth's, a tick on what the
-//! instance has), and the picked project's card (its
-//! icon, name, line, summary, what it may do, downloads, and Install in or Remove from the
-//! instance).
-//!
-//! The page is by kind (mods, modpacks, resource packs, shader packs, data packs); each kind
-//! searches its own source. Resource packs, shader packs and data packs can switch between
-//! Horizon and Modrinth. A Java instance's supported files come from Modrinth. Kept in the mockup's
-//! patterns: Show everything, the filters, which instance or world installs go to (under the
-//! search); the
-//! project's page, its rating and why it runs or not (in the project's card); adding a native mod
-//! from GitHub, the instance's installed list and its native build, imported modpacks and the
-//! install's progress (cards under the two).
+//! The search list and selected project share a row. Pack management is a separate
+//! view so an empty result set never moves unrelated controls under the pointer.
+//! Installed mods, native builds and GitHub sources live in Mods → Manage.
 
 use super::*;
 use crate::glass_ui::{self as ui, white};
@@ -66,6 +54,49 @@ impl Launcher {
             );
         }
 
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .children(self.mods_busy_plate());
+        let kind = self.mods.kind;
+        if kind != PackKind::Mod {
+            let packs = kind == PackKind::Modpack;
+            let label = if packs { "Your modpacks" } else { "Installed" };
+            let this = cx.entity().downgrade();
+            let switch = ui::segments(
+                "pack-views",
+                &[(false, "Browse"), (true, label)],
+                self.mods.library,
+                &self.theme,
+                move |library, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.mods.library != library {
+                            this.mods.library = library;
+                            this.mods.confirm_remove = None;
+                            this.mods.browse.sort_menu = false;
+                            this.mods.world_picker_open = false;
+                            this.mods_sticky.reset();
+                            this.content_scroll = Scrollbar::default();
+                            cx.notify();
+                        }
+                    });
+                },
+            );
+            page = page.child(div().flex().child(switch));
+            if self.mods.library {
+                let body = if packs {
+                    self.imported_packs(cx)
+                } else {
+                    self.installed_packs(cx)
+                        .unwrap_or_else(|| ui::empty().child(tr("No packs installed yet.")))
+                };
+                return page.child(crate::glass::plate(radius::PANEL).p(px(20.)).child(body));
+            }
+        }
+        let loading = self.mods.error.is_none()
+            && self.mods.results.is_empty()
+            && (self.mods.searching || !self.mods.searched);
         let source_controls = self.mods_source_switch(cx).map(|switch| {
             div()
                 .flex()
@@ -121,10 +152,30 @@ impl Launcher {
             .min_w_0()
             .p(px(8.))
             .child(toolbar)
-            .child(self.glass_mods_list(cx));
+            .child(if loading {
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .child(ui::card_note(tr("Searching…")))
+                    .child(placeholder_rows(7))
+            } else {
+                self.glass_mods_list(cx)
+            });
         // The card stays in view as the list scrolls (`lg:sticky lg:top-0`, `sticky.rs`).
         let detail = (!self.narrow())
-            .then(|| self.glass_mod_detail(&instance, cx))
+            .then(|| {
+                if loading {
+                    Some(
+                        crate::glass::plate(radius::PANEL)
+                            .p(px(20.))
+                            .child(placeholder_detail()),
+                    )
+                } else {
+                    self.glass_mod_detail(&instance, cx)
+                }
+            })
             .flatten();
         let detail = detail.map(|d| {
             let down = self.mods_sticky.offset(&self.content_scroll.handle);
@@ -142,41 +193,9 @@ impl Launcher {
             .child(list)
             .children(detail);
 
-        // What the mockup doesn't have, as cards under the two.
-        let card = |inner: Div| crate::glass::plate(radius::PANEL).p(px(20.)).child(inner);
-        // Progress and why something failed go over the list, where they are seen.
-        let status = self.mods_busy_plate();
-        let mut more: Vec<Div> = Vec::new();
-        if self.mods.kind == PackKind::Modpack {
-            more.push(card(self.imported_packs(cx)));
-        }
-        if self.mods.kind == PackKind::Mod {
-            more.push(card(self.github_panel(cx)));
-        }
-        more.extend(self.mods_installed_list(cx).map(card));
-        div()
-            .flex()
-            .flex_col()
-            .children((!status.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .mb(px(10.))
-                    .children(status)
-            }))
-            .child(cards)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .mt(px(10.))
-                    .children(more),
-            )
+        page.child(cards)
     }
 
-    /// The sort picker matches the search field's height and opens above the results.
     fn glass_mods_sort(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let sorts = self.mods_sorts();
@@ -325,9 +344,7 @@ impl Launcher {
         }
         let shown = m.shown();
         if shown.is_empty() {
-            let line = if m.searching || !m.searched {
-                tr("Searching…").to_string()
-            } else if !m.results.is_empty() {
+            let line = if !m.results.is_empty() {
                 tr("Nothing found that runs in Horizon. Show everything lists the rest.")
                     .to_string()
             } else if !m.text.text().trim().is_empty() {
@@ -1057,4 +1074,70 @@ fn kind_name(kind: PackKind) -> &'static str {
         PackKind::Shader => "Shader pack",
         PackKind::DataPack => "Data pack",
     }
+}
+
+/// Static, non-interactive rows keep the search controls in place during the first fetch.
+fn placeholder_rows(count: usize) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .children((0..count).map(|_| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .h(px(56.))
+                .child(div().size(px(40.)).rounded(px(8.)).bg(white(0.06)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(gpui::relative(0.45))
+                                .h(px(12.))
+                                .rounded_full()
+                                .bg(white(0.08)),
+                        )
+                        .child(
+                            div()
+                                .w(gpui::relative(0.75))
+                                .h(px(9.))
+                                .rounded_full()
+                                .bg(white(0.05)),
+                        ),
+                )
+        }))
+}
+
+/// Match the icon, title, action and description of a project before it is selectable.
+fn placeholder_detail() -> Div {
+    let bar = |width| {
+        div()
+            .w(gpui::relative(width))
+            .rounded_full()
+            .h(px(12.))
+            .bg(white(0.07))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(div().size(px(64.)).rounded(px(12.)).bg(white(0.08)))
+        .child(bar(0.75).h(px(22.)))
+        .child(bar(0.5))
+        .child(
+            div()
+                .w_full()
+                .h(px(44.))
+                .rounded(px(radius::CONTROL))
+                .my(px(12.))
+                .bg(white(0.08)),
+        )
+        .child(bar(0.96))
+        .child(bar(0.86))
+        .child(bar(0.65))
 }

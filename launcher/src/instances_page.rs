@@ -138,6 +138,7 @@ impl Launcher {
     pub(super) fn select_instance(&mut self, instance: &Instance) {
         self.picker.open = false;
         self.picker.builds.select(&instance.id);
+        self.github.open = false;
         // A native build's warning names the mods of the instance it was opened for.
         self.pending_consent = None;
         self.settings.instance =
