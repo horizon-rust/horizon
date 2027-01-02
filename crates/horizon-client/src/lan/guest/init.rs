@@ -206,6 +206,7 @@ impl Guest {
             spawn: None,
             respawn_elsewhere: None,
             awaiting_teleport: None,
+            changing_dimension: false,
             teleport_barrier_ping: None,
             use_on_waits: VecDeque::new(),
             use_on_waiting: None,

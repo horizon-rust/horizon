@@ -431,6 +431,9 @@ pub struct Guest {
     /// Pending ClientboundPlayerPositionPacket id; movement is ignored until
     /// the client accepts it (ServerGamePacketListenerImpl.awaitingPositionFromClient).
     pub awaiting_teleport: Option<(i32, [f64; 3])>,
+    /// ServerPlayer.isChangingDimension stays set across landing and teleport resends
+    /// until the connection confirms its current destination.
+    pub changing_dimension: bool,
     /// The first tick-end `Ping` sent strictly *after* the currently awaited
     /// `Clientbound::PlayerPosition` packet. Over FIFO TCP, clients process `Ping` in
     /// order after `PlayerPosition`; until `record.seen() >= Some(barrier)`, the teleport

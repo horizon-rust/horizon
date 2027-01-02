@@ -218,7 +218,7 @@ impl Hub {
             self.guests.update(i, |g| {
                 g.first_good = g.position;
                 g.known_moves = g.received_moves;
-                // ServerPlayer.tickClientLoadTimeout: target selection and hasClientLoaded
+                // ServerGamePacketListenerImpl.tickClientLoadTimeout: target selection and hasClientLoaded
                 // agree once the timer expires, even without a load confirmation.
                 if g.load_timeout > 0 {
                     g.load_timeout -= 1;
@@ -417,6 +417,7 @@ impl Hub {
                         self.guests.update(i, |g| {
                             g.position = at;
                             g.awaiting_teleport = None;
+                            g.changing_dimension = false;
                             g.teleport_barrier_ping = None;
                             // The prediction's replay starts again where the client now is.
                             if recording {

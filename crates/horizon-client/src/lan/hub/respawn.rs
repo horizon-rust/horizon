@@ -121,6 +121,7 @@ impl Hub {
             // reports it loaded. A previous landing hold does not survive respawn.
             g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
             g.loading = true;
+            g.changing_dimension = false;
             g.landing = false;
             g.tp_held = false;
             // The new player hovers over nothing until its chunks come (a respawn out of the End
@@ -403,6 +404,10 @@ impl Hub {
         self.guests.update(i, |g| {
             // Out of the old level with its chunks (ChunkMap.removeEntity).
             super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
+            // ServerPlayer.teleport: only a connection crossing levels needs to confirm.
+            if g.participates_online() && g.dimension != self.config.dimension {
+                g.changing_dimension = true;
+            }
             g.dimension = self.config.dimension.as_str().into();
             g.level_entered = self.ticks;
             g.credits_pending = false;

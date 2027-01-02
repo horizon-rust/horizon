@@ -1583,6 +1583,7 @@ impl PlayerMotion {
             invulnerable_time: hit.invulnerable_time,
             creative_source: hit.creative_source,
             client_loaded: self.client_loaded,
+            changing_dimension: self.changing_dimension,
             rules,
             source,
             weapon: hit.armor_weapon.as_ref(),
@@ -1717,9 +1718,9 @@ pub(crate) struct Environment<'a> {
     /// The hit is a creative player's (`DamageSource.isCreativePlayer`,
     /// arismoko/horizon#916): it passes the invulnerability below.
     pub(crate) creative_source: bool,
-    /// The player's client has loaded the world since its last respawn or
-    /// level change (`ServerGamePacketListenerImpl.hasClientLoaded`).
+    /// ServerGamePacketListenerImpl.hasClientLoaded and ServerPlayer.isChangingDimension.
     pub(crate) client_loaded: bool,
+    pub(crate) changing_dimension: bool,
     pub(crate) rules: HealthRules,
     pub(crate) source: DamageSource<'a, ()>,
     /// `DamageSource.getWeaponItem` with the registry of its
@@ -2241,7 +2242,7 @@ impl ImmunityWorld for Environment<'_> {
         })
     }
     fn changing_dimension(&mut self) -> io::Result<bool> {
-        Ok(false)
+        Ok(self.changing_dimension)
     }
     fn ender_pearl(&mut self) -> io::Result<bool> {
         Ok(self.source.is_type("minecraft:ender_pearl"))

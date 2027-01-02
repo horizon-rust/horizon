@@ -1,5 +1,5 @@
 //! A client that never says it has loaded (`ServerboundPlayerLoadedPacket`): `hasClientLoaded` is false for its first
-//! 60 ticks (`ServerPlayer.tickClientLoadTimeout`), in which nothing hurts it (`ServerPlayer.isInvulnerableTo`).
+//! 60 ticks (`ServerGamePacketListenerImpl.tickClientLoadTimeout`), in which nothing hurts it (`ServerPlayer.isInvulnerableTo`).
 //! After them everything reaches it as any other player. Needs prepared resources (`HORIZON_TEST_RESOURCES`).
 use crate::game::creatures::SpawnSite;
 use crate::game::lan_mobs::view_tests::{game_of, rec};

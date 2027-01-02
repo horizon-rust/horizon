@@ -229,7 +229,7 @@ fn loading_blocks_movement_and_attacks_until_the_load_timeout_expires() {
     }
 }
 
-/// `ServerPlayer.tickClientLoadTimeout`: 60 ticks after a join a client that never said it loaded is
+/// `ServerGamePacketListenerImpl.tickClientLoadTimeout`: 60 ticks after a join a client that never said it loaded is
 /// a loaded player to everything that asks (`hasClientLoaded`), until then it isn't. One that says so
 /// is at once.
 #[test]
