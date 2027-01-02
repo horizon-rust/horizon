@@ -96,6 +96,9 @@
         "type:RiderPositionEvent.passenger",
         "type:RiderPositionEvent.position",
         "type:RiderPositionEvent.vehicle"
+      ],
+      "calls": [
+        "Hooks::rider_position"
       ]
     }
   ]
