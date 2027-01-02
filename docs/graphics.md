@@ -7,8 +7,7 @@
 On Windows, **Advanced → Renderer → Graphics API** offers **Vulkan (DXGI)** as an
 experimental presentation route. Vulkan still renders the frame; DXGI presents it, which
 may help HDR or presentation on some hybrid-GPU systems. The choice takes effect next
-start and is saved in `options.txt` as `preferDXGIPresent`. If DXGI setup fails, Horizon
-falls back to native Vulkan; F3 reports the resolved route.
+start and is saved in `options.txt` as `preferDXGIPresent`. F3 reports the resolved route.
 
 Horizon's graphics settings are one screen, and **Options → Video Settings...** opens it, as Sodium's video screen replaces vanilla's: it holds every row of vanilla's Video Settings (with vanilla's names and values, kept in `options.txt` under vanilla's keys), Horizon's own graphics settings, the extras that change the picture (fullbright, dynamic lights, hiding block-break particles) and the shader packs. Each setting is in one place: FOV stays on the Options screen and View Bobbing and FOV Effects in Accessibility, where vanilla has them; vanilla's Graphics API button is Advanced's Graphics API. `horizon-ctl options video-vanilla` still shows vanilla's own Video Settings layout, which no menu opens.
 

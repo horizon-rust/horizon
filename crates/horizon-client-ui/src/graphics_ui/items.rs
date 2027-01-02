@@ -128,10 +128,12 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
             // shortcut: workers is the one field the screen sets past parse's range; another
             // such field needs the same.
             let workers = s.horizon.workers;
+            let prefer_dxgi_present = s.horizon.prefer_dxgi_present;
             s.horizon = parsed;
             if key != "workers" {
                 s.horizon.workers = workers;
             }
+            s.horizon.prefer_dxgi_present = prefer_dxgi_present;
         }
     }
     if let Some(h) = graphics_key_item(key) {
