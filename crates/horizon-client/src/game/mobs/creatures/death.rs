@@ -38,6 +38,13 @@ impl Game<'_> {
     /// `LivingEntity.die` inside the hurt, for the villager `id` that a zombie just killed:
     /// what the hit does next, such as a blast's push, must not reach the zombie villager.
     pub(in crate::game) fn settle_zombie_kill(&mut self, id: u32) {
+        // In a guest's turn (`/damage`) a kill credited to the host would go to the guest:
+        // that death waits for the next tick's deaths, as any other does.
+        let credit = self.last_hurt_by_player.get(&id).copied();
+        let host = credit.and_then(|credit| self.resolve_player_credit(credit)) == Some(None);
+        if host && self.lan_acting.is_some() {
+            return;
+        }
         let killer = (self.mobs.iter().find(|m| m.id == id)).and_then(killing_mob);
         if killer.is_some_and(|killer| self.zombie_kills_villager(killer, id).is_some()) {
             self.mob_dies_now(id);
@@ -107,7 +114,7 @@ impl Game<'_> {
             }
         }
         // `LivingEntity.die`: `sourceEntity.killedEntity` is false for a villager that a
-        // zombie turned. Nobody hears that death, and it drops nothing.
+        // zombie turned. Nobody hears that death, and it leaves no loot or wither rose.
         if let Some(killer) = killing_mob(m)
             && self.zombie_killed(killer, m.id)
         {
@@ -187,6 +194,7 @@ impl Game<'_> {
             pos,
             source,
         );
+        self.create_wither_rose(m);
         self.finish_mob_death(m, &mut dying, source);
     }
     /// `AbstractCubeMob.remove`: split only as the dead body is removed.

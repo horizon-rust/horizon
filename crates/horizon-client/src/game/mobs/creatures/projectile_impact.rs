@@ -706,6 +706,7 @@ impl Game<'_> {
                         false
                     };
                     self.settle_creaking_hurt(id);
+                    self.settle_zombie_kill(id);
                     if hurt {
                         // The hurt's teleport (`teleportSomewhere`,
                         // `hitByShulkerBullet`) comes before the levitation.

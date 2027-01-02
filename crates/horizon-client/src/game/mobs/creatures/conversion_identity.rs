@@ -396,8 +396,8 @@ mod tests {
         });
     }
 
-    /// A bite turns its villager at once, a shot with the villager's next death pass. Mods
-    /// hear `living_death` once for each, and one that cancels it stops the turning too.
+    /// A bite and a shot turn their villager at once. Mods hear `living_death` once for
+    /// each, and one that cancels it stops the turning too.
     #[test]
     #[ignore = "daily"]
     fn mods_hear_the_death_of_a_villager_that_a_zombie_turns() {
@@ -456,8 +456,7 @@ mod tests {
                 let victim = game.mobs.iter_mut().find(|m| m.id == 502).unwrap();
                 victim.health = 0.0;
                 victim.last_damage = Some((shot, 0));
-                let victim = victim.clone();
-                game.mob_died(&victim);
+                game.settle_zombie_kill(502);
                 assert_eq!(turned(game), 2, "the shot");
                 assert!(game.mob_hits_mob(SPARED, 1000.0, Damage::mob(500, [0.0; 3])));
                 assert_eq!(turned(game), 2, "the canceled death");

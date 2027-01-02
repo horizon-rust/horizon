@@ -76,9 +76,12 @@ impl Game<'_> {
         let killer = &self.mobs[k];
         let scream = (!killer.silent).then_some(killer.position);
         // The villager is gone without dying: no drops, no death animation.
+        let hurt = std::mem::take(&mut self.mobs[v].outbox);
         let old = self.mobs[v].clone();
         self.mobs[v].removed = true;
         self.mobs[v].health = 0.0;
+        // The death sound: a removed body never plays what its hurt queued.
+        let _ = self.handle_mob_events(hurt);
         let at = [old.position.x, old.position.y, old.position.z];
         let Some(id) = self.spawn_converted(&old, "minecraft:zombie_villager", at) else {
             return true;

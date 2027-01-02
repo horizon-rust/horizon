@@ -15,6 +15,10 @@ SHOTS = [('arrow', 'zombie', 'arrow', 'damage:9d,Motion:[-1.5d,0d,0d]'),
          ('punch arrow', 'zombie', 'arrow', 'damage:9d,Motion:[-1.5d,0d,0d],'
           'weapon:{id:"bow",count:1,components:{enchantments:{punch:5}}}'),
          ('burning arrow', 'zombie', 'arrow', 'damage:9d,Fire:200s,Motion:[-1.5d,0d,0d]'),
+         ('shulker bullet', 'zombie', 'shulker_bullet', 'Steps:5,TXD:-1d,TYD:0d,TZD:0d,Motion:[-0.6d,0d,0d]'),
+         ('splash potion', 'drowned', 'splash_potion', 'Motion:[-0.8d,0d,0d],Item:{id:"splash_potion",count:1,'
+          'components:{potion_contents:{custom_effects:[{id:"instant_damage",amplifier:3,duration:1},'
+          '{id:"levitation",duration:300}]}}}'),
          ('arrow of a skeleton', 'skeleton', 'arrow', 'damage:9d,Motion:[-1.5d,0d,0d]')]
 KILLERS = ('zombie', 'husk', 'drowned', 'zombie_villager', 'zombified_piglin', 'skeleton')
 TYPES = ('mob_attack', 'thorns', 'indirect_magic')
@@ -52,12 +56,12 @@ def cases(cmd, setup):
         ops += setup(*clear, f'/difficulty {difficulty}')
         lanes = []
         for n, (name, kind, shot, fields) in enumerate(SHOTS, 1):
-            x, z = x0 + 8 + 30 * (n % 2), z0 - 2 + 6 * n
+            x, z = x0 + 8 + 30 * (n % 2), z0 - 2 + 5 * n
             owner = '{}:[I;77,0,0,{}]'.format('owner' if shot == 'tnt' else 'Owner', n)
             ops += setup(villager(n, x, z, 'Health:10f' if 'blast' in name else 'Health:1f'),
                          f'/summon {kind} {x + 9}.5 {y} {z}.5 {{UUID:[I;77,0,0,{n}],NoAI:1b,Silent:1b,{HAT}}}',
                          f'/summon {shot} {x + 2}.5 {y}.{0 if shot == "tnt" else 9} {z}.5 {{{owner},{fields}}}')
-            lanes.append((n, x, z, *(() if shot == 'fireball' else ('Fire',))))
+            lanes.append((n, x, z, *(() if shot == 'fireball' else ('Fire', 'active_effects'))))
         ops.append({'op': 'tick', 'n': 8})
         for lane in lanes:
             ops += look(*lane)
@@ -70,9 +74,12 @@ def cases(cmd, setup):
         ops.append({'op': 'tick', 'n': 2})
         ops += look(n, x, z)
     # The player who hurt it gets the kill. A zombie that hurt it first does not turn it.
+    # A wither keeps the credit of a kill without aggro, and a turned villager leaves no rose.
     hits = {30: ('1 player_attack by @s', '100 mob_attack by {0}'), 31: ('1 mob_attack by {0}', '100 fall'),
-            32: ('100 mob_attack',)}
-    ops += setup(*clear, '/scoreboard players set @s turned_kills 0')
+            32: ('100 mob_attack',),
+            33: ('1 mob_attack by 0000004f-0000-0000-0000-000000000000', '100 mob_attack_no_aggro by {0}')}
+    ops += setup(*clear, '/scoreboard players set @s turned_kills 0',
+                 f'/summon wither {x0 + 50}.5 {y} {z0 + 30}.5 {{UUID:[I;79,0,0,0],NoAI:1b,Silent:1b}}')
     for n, blows in hits.items():
         x, z = x0 + 8, z0 + 2 + 7 * (n - 29)
         ops += setup(villager(n, x, z, 'Health:20f'), f'/summon zombie {x + 9}.5 {y} {z}.5 {{UUID:[I;77,0,0,{n}],NoAI:1b,{HAT}}}')

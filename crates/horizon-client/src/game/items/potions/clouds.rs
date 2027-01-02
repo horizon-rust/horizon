@@ -710,6 +710,7 @@ impl Game<'_> {
                                 if owner == Some(Who::Player) {
                                     self.award_shot_stats(guest, dealt);
                                 }
+                                self.settle_zombie_kill(mob);
                             } else {
                                 m.heal(&self.loop_context, amount(4));
                             }
