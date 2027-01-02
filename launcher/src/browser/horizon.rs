@@ -1633,6 +1633,10 @@ impl<'a> InstallPlanner<'a> {
         let (Some(newest), true) = (first, self.downloads.is_some()) else {
             return Ok(first);
         };
+        #[cfg(target_os = "android")]
+        if !crate::android::builds() {
+            return Err(tr("This version of the app can't build native mods.").into());
+        }
         // The app's game has no published SDK to compare a mod with, so its compile on the phone
         // tells; a mod that fails there is left out of the build.
         if cfg!(target_os = "android") && build.is_none_or(|build| build.sdk_id().is_none()) {

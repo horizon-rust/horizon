@@ -27,9 +27,6 @@ impl Launcher {
         let work = if self.preparing {
             let done = home::download_progress().map(|(d, n)| d as f32 / n.max(1) as f32);
             Some((tr("Getting the game ready").to_string(), part(done)))
-        } else if let Some(step) = &self.native_step {
-            let done = self.native_progress.as_ref().and_then(|p| p.fraction);
-            Some((step.clone(), part(done)))
         } else {
             None
         };

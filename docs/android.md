@@ -22,7 +22,7 @@ lives as long as the game does; the launcher watches that one as it watches any 
      installs), checked against the SHA-256 in `main.rs`;
    - runs `horizon-prepare` with it, the same preparation as on a desktop, then deletes Java and the downloads.
      A stopped setup keeps the files it finished.
-   Setup and mod builds go on when the player leaves the app (`Working`, a foreground service with a notification).
+   Setup goes on when the player leaves the app (`Working`, a foreground service with a notification).
 2. **The game** (`GameActivity` and `libhorizon_android.so`): the native Rust client on Vulkan, or OpenGL ES. No Java
    runs in it.
 
@@ -30,21 +30,8 @@ PojavLauncher runs the Java game itself through a desktop OpenGL layer. Here Jav
 
 ## Mods
 
-- **WebAssembly mods** are compiled by the setup program (`HORIZON_ANDROID_COMPILER`).
-- **Native mods** are compiled on the phone by the launcher's own [`native-build`](native-mods.md), against the *mod kit* in the
-  APK: the game as libraries, which `tools/prebuilt_game.py build OUT --phone aarch64-linux-android` makes. Rust has no
-  compiler that runs on Android, so the launcher downloads the one for Linux with musl and starts it through musl's loader
-  (`launcher/src/rust_toolchain/android.rs`; the kit's second folder, `OUT-tools`, has the loader and what a link needs).
-  The first build downloads about 310 MB, and builds take about 3.5 GB of the phone in all. It needs Android 12: older
-  ones end the compiler for system calls they do not know. There is no C compiler, so a mod
-  with C in it, or in a crate it needs, does not build (one of 120 tried in December 2026). The kit also has the game's source,
-  which mods that change the engine are applied to. The result is a folder like a version's; its `horizon-client` is the library
-  that `GameActivity` loads instead of the APK's game.
-- `tools/prebuilt_android/` has the parts of `prebuilt_game.py` that are for phones only, and says why proc macros are
-  built twice.
-- `libhorizon_thread_keys.so` stands in front of Android's libc for the libraries of such a game: more thread-local values
-  than Android has keys for (`thread_keys.rs`), and mimalloc (`malloc.rs`), as Android's allocator holds at most 256 MB of
-  blocks of one size and a game with many mods ended at that.
+- **Packs and WebAssembly mods** work. The setup program compiles the latter (`HORIZON_ANDROID_COMPILER`).
+- **Native mods** don't work in the app yet: they are compiled for one game, and the phone has nothing to compile them with.
 
 ## Controls
 
@@ -73,8 +60,7 @@ android/build.sh x86_64          # for the emulator
 ```
 
 It needs a JDK 17 or newer, but no Gradle, Android Studio or Minecraft files. `HORIZON_ANDROID_GAME` takes an already built
-`libhorizon_android.so`, for work on the app alone. `HORIZON_ANDROID_KIT` takes the mod kit; without it the app has no
-native mods. `adb install -r target/android/horizon.apk`
+`libhorizon_android.so`, for work on the app alone. `adb install -r target/android/horizon.apk`
 installs it, or open the APK on the phone. Updates need the same signing key: `HORIZON_ANDROID_KEYSTORE`.
 
 | Part | Where |
@@ -93,12 +79,10 @@ resources, its instance's folder and `home/`. **Uninstalling the app deletes the
 
 ## Limits
 
-- **No sign-in, so no multiplayer.** A build that signs players in needs its own Microsoft client ID, approved by Mojang
-  ([forking.md](forking.md#microsoft-sign-in-in-a-fork)). Until then the app starts the game with
-  `--developer-single-player` and asks the player to confirm that they own Minecraft: Java Edition. Don't distribute it
-  without the sign-in and its ownership check.
+- **Sign-in needs a client ID.** `HORIZON_MSA_CLIENT_ID` at build time makes an app that signs players in: like the desktop
+  launcher, it starts the game only for an account that owns Minecraft: Java Edition. A fork needs an ID of its own,
+  approved by Mojang ([forking.md](forking.md#microsoft-sign-in-in-a-fork)). Without one the app plays single-player worlds
+  only (`--developer-single-player`) and asks the player to confirm that they own the game. Don't distribute such a build.
 - **It targets API 28,** because newer targets may not run a downloaded program (the Java runtime). It installs by hand,
   not from Google Play.
-- **Native mods aren't compared with the game before they are built,** as the launcher does with a release's published SDK:
-  the app's game has none. The compile on the phone tells, and a mod that fails it is left out of the build.
 - **No hosted servers, Java instances or game versions to choose:** the game is part of the app and updates with it.

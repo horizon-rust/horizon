@@ -1,6 +1,5 @@
 //! The launcher's commands as a program, beside its window (the library of this package), for what
-//! the desktop's window starts itself again for: a compiler's place in a build of native mods, and
-//! the process that stands for a running game. Everything it does is the desktop launcher's code;
+//! the desktop's window starts itself again for: the process that stands for a running game. Everything it does is the desktop launcher's code;
 //! this file only names the pieces `main.rs` there puts together.
 //!
 //! LGPL-3.0-or-later like the launcher, and a program of its own: the game doesn't link it.
@@ -31,7 +30,7 @@ mod startup {
     pub(super) fn cleanup_updates() {}
 }
 
-/// A Stop button may end this process alone. The compilers it started end with it.
+/// A Stop button may end this process alone. What it started ends with it.
 fn stop_together() {
     extern "C" fn stop(_: libc::c_int) {
         // SAFETY: kill may be called in a handler, and 0 is this process's own group, made below.
@@ -48,10 +47,6 @@ fn stop_together() {
 }
 
 fn main() {
-    // Cargo starts this program in the compiler's place while it builds mods with crates.
-    if let Some(code) = horizon_launcher::native_mods::internals_rustc_wrapper() {
-        std::process::exit(code);
-    }
     #[cfg(target_os = "android")]
     if let Some(code) = horizon_launcher::android::play() {
         std::process::exit(code);

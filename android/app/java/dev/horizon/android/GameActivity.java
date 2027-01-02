@@ -27,14 +27,9 @@ public final class GameActivity extends NativeActivity {
     /** The folder with the instance's resources, game and home (launcher/src/android.rs). */
     static final String FILES = "dev.horizon.android.FILES";
 
-    /** The folder of a game built with native mods; without it, the APK's plays. */
-    static final String BUILT = "dev.horizon.android.BUILT";
-    private static final String BUILT_LIBRARY = "horizon-client";
-
     /** The touch controls' settings, which the launcher keeps beside the game's folders. */
     private static final String TOUCH = "horizon-touch.json";
 
-    private ClassLoader builtLoader;
     private Typing typing;
     private Gyro gyro;
     private boolean front;
@@ -61,18 +56,7 @@ public final class GameActivity extends NativeActivity {
                 Files.copy(touch.toPath(), new File(instance != null ? instance : files.getPath(),
                         "game/" + TOUCH).toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
-            String built = getIntent().getStringExtra(BUILT);
-            File program = program(files);
-            if (built != null) {
-                File own = new File(built, program.getName());
-                for (File file : program.getParentFile().listFiles()) {
-                    Files.copy(file.toPath(), new File(built, file.getName()).toPath(),
-                            StandardCopyOption.REPLACE_EXISTING);
-                }
-                program = own;
-                builtLoader = new BuiltLoader(built);
-            }
-            Os.setenv("HORIZON_ANDROID_PROGRAM", program.getPath(), true);
+            Os.setenv("HORIZON_ANDROID_PROGRAM", program(files).getPath(), true);
             Os.setenv("HORIZON_ANDROID_COMPILER",
                     getApplicationInfo().nativeLibraryDir + "/libhorizon_setup.so", true);
             File set = new File(instance != null ? instance : files.getPath(), "environment");
@@ -183,28 +167,6 @@ public final class GameActivity extends NativeActivity {
         Vibrator motor = pad != null ? pad.getVibrator() : getSystemService(Vibrator.class);
         if (motor != null && motor.hasVibrator()) {
             motor.vibrate(VibrationEffect.createOneShot(millis, level));
-        }
-    }
-
-    /** NativeActivity asks its class loader where its library is, and lets it load from there. */
-    @Override
-    public ClassLoader getClassLoader() {
-        return builtLoader != null ? builtLoader : super.getClassLoader();
-    }
-
-    private final class BuiltLoader extends dalvik.system.PathClassLoader {
-        private final String folder;
-
-        BuiltLoader(String folder) {
-            super("", folder + ":" + getApplicationInfo().nativeLibraryDir,
-                    GameActivity.super.getClassLoader());
-            this.folder = folder;
-        }
-
-        @Override
-        public String findLibrary(String name) {
-            return name.equals("horizon_android") ? folder + "/" + BUILT_LIBRARY
-                    : super.findLibrary(name);
         }
     }
 

@@ -94,6 +94,11 @@ pub(super) fn wanted() -> bool {
     cfg!(target_os = "android") || std::env::var_os("HORIZON_LAUNCHER_TOUCH").is_some()
 }
 
+/// Whether the launcher offers the Microsoft sign-in: a phone's only when this build can.
+pub(super) fn signs_in() -> bool {
+    !wanted() || horizon_launcher::account::client_id().is_some()
+}
+
 /// The sliders: the settings' own, and the two of the control being edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Knob {

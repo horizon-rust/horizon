@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">Horizon</string>
     <string name="import_with">Add to Horizon</string>
-    <string name="notifications">Downloads and builds</string>
+    <string name="notifications">Downloads</string>
 </resources>

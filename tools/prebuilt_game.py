@@ -3,7 +3,7 @@
 native trait mods against it with rustc alone, in seconds, without the game's source or a game build.
 
     python3 tools/prebuilt_game.py check-staged          # type-check the staged Linux client without linking
-    python3 tools/prebuilt_game.py build OUT [--server | --phone TARGET]   # build and collect the folder, write horizon-prebuilt.json
+    python3 tools/prebuilt_game.py build OUT [--server]   # build and collect the folder, write horizon-prebuilt.json
     python3 tools/prebuilt_game.py smoke OUT              # build the starter mod and the game executable against OUT only
     python3 tools/prebuilt_game.py start OUT              # start smoke's executable, as installed, as far as no game data allows
     python3 tools/prebuilt_game.py exports OUT            # each DLL's exported names, toward Windows' limit
@@ -41,8 +41,6 @@ ROOT = Path(__file__).resolve().parent.parent
 PROFILE = "release"
 # Staging makes internals public, so an item its source expects to be dead code no longer is.
 SDK_LINTS = "-D warnings -A unfulfilled-lint-expectations"
-# The Android targets that tools/prebuilt_android builds for.
-PHONES = ("aarch64-linux-android", "x86_64-linux-android")
 # What rustc writes for a dylib or proc macro on each OS, plus metadata and the MinGW import libraries.
 SUFFIXES = (".rmeta", ".so", ".dll", ".dll.a", ".dylib")
 IDENTITY = "horizon-prebuilt.json"
@@ -602,34 +600,19 @@ def check_staged() -> None:
              "RUSTFLAGS": f"-Zthreads=8 {SDK_LINTS}"})
 
 
-def phone_builder():
-    """tools/prebuilt_android, loaded for a phone's build alone: a workflow runs this file without it."""
-    if __package__:
-        from . import prebuilt_android
-    else:
-        import prebuilt_android
-    return prebuilt_android
-
-
-def build(out: Path, server: bool, phone: str | None = None) -> None:
-    """`phone`: the Android target to build for instead of this computer (tools/prebuilt_android)."""
+def build(out: Path, server: bool) -> None:
     layout = package_format(ROOT)
     # Resolved here: the staging and build steps run from the staged copy.
     target_dir = prebuilt_target()
-    if phone:
-        prebuilt_android = phone_builder()
-        # One for each phone: cargo would not build the macros again for another one's compiler.
-        target_dir = target_dir.with_name(f"prebuilt-{phone}")
-    staged = stage(target_dir, prepare=prebuilt_android.prepare(dylib_crate_types) if phone else dylib_crate_types)
-    host = phone or rustc_host()
-    parts_crate = prebuilt_android.GAME if phone else OFFICIAL
+    staged = stage(target_dir, prepare=dylib_crate_types)
+    host = rustc_host()
 
     # One std for the game, every mod and the executable: the game links std dynamically, as mods will.
     rustflags = "-C prefer-dynamic --emit=metadata"
     # On macOS this also gives both dylibs an @rpath install name instead of an absolute build path.
     if sys.platform == "darwin":
         rustflags += " -C rpath"
-    features = prebuilt_android.features(GAME) if phone else cargo_features(server, sys.platform)
+    features = cargo_features(server, sys.platform)
     # Linux's executable RUNPATH doesn't cover transitive dependencies: every shipped dylib must
     # find its sibling dylibs (e.g. horizon-mod-wasm, horizon-simd) beside it. macOS's @rpath
     # install names use the executable's rpath.
@@ -642,20 +625,15 @@ def build(out: Path, server: bool, phone: str | None = None) -> None:
             environment[flags_variable + host.replace("-", "_")] = "-DSDL_USE_BUILTIN_OPENGL_DEFINITIONS"
     # --timings writes target/prebuilt/cargo-timings/, outside the package; the workflow uploads it on its own.
     common = [*(["--timings"] if os.environ.get(TIMINGS) else []), "--target", host, "--profile", PROFILE,
-              "--message-format", "json-render-diagnostics",
-              # A phone build has no release to wait for it: one unit of the game takes most of an hour.
-              *([] if phone else one_unit((staged / "Cargo.toml").read_text(encoding="utf-8")))]
+              "--message-format", "json-render-diagnostics", *one_unit((staged / "Cargo.toml").read_text(encoding="utf-8"))]
     flags = " ".join([rustflags, *rpath])
-    if phone:
-        environment |= prebuilt_android.environment(phone, target_dir / "phone-host")
-        flags = " ".join([flags, *prebuilt_android.LINK_FLAGS])
     if server:
         # The dedicated server's game is horizon-client's, with no Horizon part (docs/layers.md, "What players get").
         command = ["cargo", "rustc", "--locked", "-p", GAME, "--lib", "--crate-type", "dylib", *common, *features]
     else:
         # The client's executable registers Horizon's official parts, as the release's does. They build in the game
         # library's own build, so features resolve once and every crate they share with it compiles once.
-        command = ["cargo", "build", "--locked", "-p", GAME, "-p", parts_crate, "--lib", *common, *features]
+        command = ["cargo", "build", "--locked", "-p", GAME, "-p", OFFICIAL, "--lib", *common, *features]
         # The release profile's thin LTO never reaches the dylib build: a dylib root builds every crate as plain
         # objects. horizon-official, an rlib root, would make the crates only it uses bitcode only, which rustc
         # refuses with prefer-dynamic on Windows and the executable's plain link can't use anywhere.
@@ -672,7 +650,7 @@ def build(out: Path, server: bool, phone: str | None = None) -> None:
         *features,
     ], cwd=staged))
     # The official parts' own crates link into the executable only: the SDK ships the game's.
-    official = set() if server else api_closure(metadata, (parts_crate,)) - api_closure(metadata, (GAME,))
+    official = set() if server else api_closure(metadata, (OFFICIAL,)) - api_closure(metadata, (GAME,))
     shipped = [message for message in artifacts if message.get("package_id") not in official]
     scripts = [
         message for message in shipped
@@ -685,9 +663,6 @@ def build(out: Path, server: bool, phone: str | None = None) -> None:
     macros = out / "host"
     macros.mkdir()
     copied = copy_artifacts(shipped, deps, macros, target_dir / host)
-    if phone:
-        for macro in macros.iterdir():
-            prebuilt_android.stamp(macro, target_dir / "phone-host" / macro.name, macro)
     eligible = facade_crates(deps, runtime_crates(metadata, GAME))
     assert_externs(out, eligible)
     native = out / NATIVE
@@ -721,8 +696,7 @@ def build(out: Path, server: bool, phone: str | None = None) -> None:
         output = build_dir / "run" / "stdout"
     link_args = executable_link_args(output)
     parts = None if server else official_link(artifacts, target_dir / host, target_dir / "official-link")
-    route = prebuilt_android.game_library(phone, out, parts, target_dir / PROFILE / "deps", environment) if phone else api_route(out, link_args, parts)
-    sliced = slices(metadata, copied, route)
+    sliced = slices(metadata, copied, api_route(out, link_args, parts))
     files = {str(path.relative_to(out).as_posix()): sha256(path) for path in sorted(out.rglob("*")) if path.is_file()}
     identity = {
         "package_format": layout,
@@ -847,8 +821,7 @@ def check(out: Path) -> None:
     if lacking:
         sys.exit(f"prebuilt slices lack required members: {lacking}")
     mark = holder_mark()
-    # Android's activity loads the library itself, so no holder ever runs it.
-    if identity.get("target") not in PHONES and mark not in (out / RUNTIME / EXECUTABLE).read_bytes():
+    if mark not in (out / RUNTIME / EXECUTABLE).read_bytes():
         sys.exit(f"{RUNTIME}/{EXECUTABLE} does not carry the holder marker {mark.decode()}")
 
 
@@ -1417,7 +1390,6 @@ def main() -> None:
     build_parser = commands.add_parser("build")
     build_parser.add_argument("out", type=Path)
     build_parser.add_argument("--server", action="store_true", help="the dedicated server's features")
-    build_parser.add_argument("--phone", choices=PHONES, help="build for Android")
     smoke_parser = commands.add_parser("smoke")
     smoke_parser.add_argument("out", type=Path)
     start_parser = commands.add_parser("start")
@@ -1456,11 +1428,7 @@ def main() -> None:
     if args.command == "check-staged":
         check_staged()
     elif args.command == "build":
-        build(args.out.resolve(), args.server, args.phone)
-        if args.phone:
-            tools = args.out.resolve().with_name(args.out.name + "-tools")
-            shutil.rmtree(tools, ignore_errors=True)
-            phone_builder().build_tools(args.phone, args.out.resolve(), tools)
+        build(args.out.resolve(), args.server)
     elif args.command == "exports":
         exports(args.out.resolve())
     elif args.command == "start":

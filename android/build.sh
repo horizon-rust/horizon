@@ -3,8 +3,8 @@
 #   android/build.sh [arm64-v8a|x86_64]     x86_64 is for the emulator
 # HORIZON_ANDROID_GAME takes an already built libhorizon_android.so instead of building the game,
 # for work on the app alone: it must be from this game version.
-# HORIZON_ANDROID_KIT takes the mod kit, OUT of `tools/prebuilt_game.py build OUT --phone TARGET`:
-# with it the app builds native mods. It must be from this commit.
+# HORIZON_MSA_CLIENT_ID makes a build that signs players in (docs/forking.md): it then plays only for
+# an account that owns the game.
 # Needs ANDROID_HOME (build-tools, a platform, an ndk), a JDK 17 or newer, and the Rust target.
 # HORIZON_ANDROID_KEYSTORE signs with your own key (alias "horizon", password in
 # HORIZON_ANDROID_KEYSTORE_PASSWORD); without it, a debug key made once in ~/.android.
@@ -72,22 +72,8 @@ cp "$parity"/*.java "$stage/apk/assets/setup/$parity/"
 # What the game's WebAssembly mods share.
 cargo run --locked -p cargo-horizon-mod -- wasm-std "$stage/apk/assets/horizon-wasm-std.wasm"
 
-# The game's commit: the kit's, which must be the game's too.
+# The game's commit.
 git rev-parse HEAD > "$stage/apk/assets/revision.txt"
-kit=${HORIZON_ANDROID_KIT:-}
-if [ -n "$kit" ]; then
-    # Unpacked by launcher/src/android.rs, which has no more than `xz -9`'s memory for it.
-    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"])' \
-        "$kit/horizon-prebuilt.json" > "$stage/apk/assets/revision.txt"
-    mkdir "$stage/kit"
-    ln -s "$kit" "$stage/kit/sdk"
-    ln -s "$kit-tools" "$stage/kit/tools"
-    # The game's own source, which engine mods change (`developer-source.tar` of the launcher).
-    git archive --format=tar -o "$stage/kit/source.tar" "$(cat "$stage/apk/assets/revision.txt")" \
-        -- . ':!launcher' ':!docs/*.png' ':!docs/images' ':!docs/screenshots' ':!mods/horizon/src' \
-        ':!.github' ':!packaging' ':!tools/port_map' ':!tools/lang_review'
-    tar -C "$stage/kit" -chf - sdk tools source.tar | xz -9 -T2 > "$stage/apk/assets/mod-kit.tar.xz"
-fi
 
 cp -R android/app/res/. "$stage/res/"
 "$tools/aapt2" compile --dir "$stage/res" -o "$stage/res.zip"
