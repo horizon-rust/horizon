@@ -184,16 +184,13 @@ impl Game<'_> {
         let Some(name) = horizon_client::keybinds::key_name(key) else {
             return;
         };
-        let was_held =
-            self.native_input.virtual_keys.raw(&key) || self.physical_keys.contains(&key);
-        let new_for_source = self.native_input.virtual_keys.press(key, source);
-        if !was_held && new_for_source {
-            let screen_open = self.mod_mappings_screen_open();
-            let held = glfw_modifiers(self.modifiers);
-            self.native_input
-                .mappings
-                .hold_without_click(name, screen_open, held);
-        }
+        // Screen entry released the mappings even if physical Shift is still down.
+        self.native_input.virtual_keys.press(key, source);
+        let screen_open = self.mod_mappings_screen_open();
+        let held = glfw_modifiers(self.modifiers);
+        self.native_input
+            .mappings
+            .hold_without_click(name, screen_open, held);
     }
     /// Releases all mod key mappings and clears any tracked pad/touch holds.
     pub(in crate::game) fn release_all_mod_mappings(&mut self) {
@@ -266,6 +263,110 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use crate::game::Screen;
+
+    fn with_sneak_mapping(test: impl FnOnce(&mut super::Game<'_>)) {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.title = None;
+            game.screen = Screen::Playing;
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::ZERO,
+                )
+                .unwrap(),
+            );
+            game.was_playing = true;
+            game.native_input
+                .mappings
+                .bind([horizon_client::keymapping::ModBinding {
+                    owner: "test",
+                    id: "shift",
+                    input: "key.keyboard.left.shift".into(),
+                    modifiers: 0,
+                    context: horizon_client::keymapping::MappingContext::InGame,
+                }]);
+            test(game);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn toggle_crouch_mirrors_taps_until_the_next_press() {
+        with_sneak_mapping(|game| {
+            use horizon_client::held::Source;
+            game.settings.toggle_crouch = true;
+            for source in [Source::Pad, Source::Touch] {
+                for active in [true, false] {
+                    game.pad_action_from("key.sneak", true, source).unwrap();
+                    game.pad_action_from("key.sneak", false, source).unwrap();
+                    assert_eq!(game.is_down("test", "shift"), active);
+                    assert_eq!(game.consume_click("test", "shift"), active);
+                }
+            }
+        });
+    }
+
+    fn with_latched_sneak(test: impl FnOnce(&mut super::Game<'_>)) {
+        with_sneak_mapping(|game| {
+            game.settings.toggle_crouch = false;
+            game.settings.controller.toggle_sneak = true;
+            game.pad_action("key.sneak", true).unwrap();
+            game.pad_action("key.sneak", false).unwrap();
+            assert!(game.is_down("test", "shift"));
+            assert!(game.consume_click("test", "shift"));
+            test(game);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn reload_shift_releases_the_pad_sneak_mapping() {
+        with_latched_sneak(|game| {
+            assert!(game.reload_overlay_key(super::KeyCode::ShiftLeft, true, false, false));
+            assert!(!game.is_down("test", "shift"));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn mod_sneak_releases_the_pad_sneak_mapping() {
+        with_latched_sneak(|game| {
+            game.set_mapping_down("key.sneak", true).unwrap();
+            assert!(!game.is_down("test", "shift"));
+            game.socket_key_input(super::KeyCode::ShiftLeft, "tap");
+            assert!(game.consume_click("test", "shift"));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn blocking_overlay_releases_the_pad_sneak_mapping() {
+        with_latched_sneak(|game| {
+            game.clear_held_inputs_for_overlay();
+            assert!(!game.is_down("test", "shift"));
+            game.socket_key_input(super::KeyCode::ShiftLeft, "tap");
+            assert!(game.consume_click("test", "shift"));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn closing_a_screen_restores_pad_sneak_without_clicking_over_held_shift() {
+        with_latched_sneak(|game| {
+            game.open_overlay_screen(&crate::game::cosmetics::emote_wheel::WHEEL);
+            game.track_toggle_screens();
+            game.physical_keys.insert(super::KeyCode::ShiftLeft);
+            game.close_overlay();
+            game.track_toggle_screens();
+            assert!(game.is_down("test", "shift"));
+            assert!(!game.consume_click("test", "shift"));
+            game.physical_keys.remove(&super::KeyCode::ShiftLeft);
+            game.socket_key_input(super::KeyCode::ShiftLeft, "up");
+            assert!(game.is_down("test", "shift"));
+            game.pad_action("key.sneak", true).unwrap();
+            assert!(!game.is_down("test", "shift"));
+        });
+    }
 
     #[test]
     #[ignore = "daily"]

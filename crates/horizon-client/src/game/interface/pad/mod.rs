@@ -966,16 +966,21 @@ impl Game<'_> {
                     self.keys.press(KeyCode::ShiftLeft, source);
                     self.keys.release(&KeyCode::ShiftLeft, Source::Keyboard);
                     self.native_input.sneak_toggle_source = Some(source);
-                    self.sync_virtual_mod_key(KeyCode::ShiftLeft, true, false, source);
-                } else if was && !now {
-                    let release_source = self
-                        .native_input
-                        .sneak_toggle_source
-                        .take()
-                        .unwrap_or(source);
-                    self.sync_virtual_mod_key(KeyCode::ShiftLeft, false, false, release_source);
+                    self.sync_sneak_mod_hold(source, true);
                 }
                 self.key_pressed(KeyCode::ShiftLeft, KeyCode::ShiftLeft)
+            }
+            Route::Sneak if self.settings.toggle_crouch => {
+                // iOS sends a press and release together for a toggle tap.
+                // Mirror the latched state, so lifting the finger doesn't end it.
+                let key = KeyCode::ShiftLeft;
+                let was = self.toggles.is_down(SNEAK);
+                self.mapped_key_with_mod_sync(key, down, false, key, source, false)?;
+                if !was && self.toggles.is_down(SNEAK) {
+                    self.native_input.sneak_toggle_source = Some(source);
+                    self.sync_sneak_mod_hold(source, true);
+                }
+                Ok(())
             }
             Route::Sneak if source == Source::Touch => {
                 self.touch_mapped_key(KeyCode::ShiftLeft, down)

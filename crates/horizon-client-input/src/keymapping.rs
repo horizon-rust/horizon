@@ -112,7 +112,7 @@ impl KeyState {
     }
     /// `shouldSetOnIngameFocus` for a keyboard-bound, bound key.
     pub fn should_set_on_ingame_focus(&self, needs_toggle: bool) -> bool {
-        self.keyboard && (self.toggle.is_none() || !needs_toggle)
+        self.keyboard && (self.toggle.is_none() || !self.needs_toggle(needs_toggle))
     }
     /// `release` (a screen opened): drops pending clicks and the held state.
     pub fn release(&mut self, needs_toggle: bool) {
@@ -136,6 +136,10 @@ impl KeyState {
     /// Clicks not yet consumed.
     pub fn pending_clicks(&self) -> i32 {
         self.click_count
+    }
+    /// A screen temporarily released this toggle and may restore it on close.
+    pub fn suspended_by_screen(&self) -> bool {
+        self.released_by_screen_when_down
     }
     /// `shouldRestoreStateOnScreenClosed` (clears the remembered release).
     pub fn should_restore_state_on_screen_closed(&mut self, needs_toggle: bool) -> bool {
