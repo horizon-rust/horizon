@@ -1034,7 +1034,11 @@ v+c=
             let status = child
                 .env(CHILD, "1")
                 .env("NO_PROXY", "direct.example")
-                .args(["--exact", std::thread::current().name().unwrap()])
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--include-ignored",
+                ])
                 .status()
                 .unwrap();
             assert!(status.success());
