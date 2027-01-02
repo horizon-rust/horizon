@@ -274,8 +274,13 @@ pub fn assemble(
         }
         if attempts > 0 {
             let element = pool.random_template(&mut random);
+            let bounding_box = element.bounding_box(start_position, start_rotation);
+            if !element.corners_allow(bounding_box, context) {
+                attempts += 1;
+                continue;
+            }
             pieces = vec![PoolPiece {
-                bounding_box: element.bounding_box(start_position, start_rotation),
+                bounding_box,
                 ground_level_delta: element.ground_level_delta(),
                 element,
                 position: start_position,
