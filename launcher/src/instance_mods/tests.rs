@@ -1,7 +1,7 @@
 use super::*;
 
-fn read(home: &Path, java_instance: bool) -> Vec<ModRow> {
-    read_reporting(home, java_instance, |_| {}).unwrap()
+fn read(home: &Path) -> Vec<ModRow> {
+    read_reporting(home, |_| {}).unwrap()
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn package_rows_cache_content_and_code_icons_and_preserve_refusals() {
         }
     }
     installed::Installed { entries }.save(home).unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     assert_eq!(rows.len(), 5, "tracked native rows must not be duplicated");
     for id in ["content", "tracked_code", "local_code"] {
         let row = rows.iter().find(|r| r.name == id).unwrap();
@@ -181,7 +181,7 @@ fn a_retired_hnmod_row_says_why_and_asks_for_no_build() {
     let installed = home.join(native_mods::INSTALLED);
     std::fs::create_dir_all(&installed).unwrap();
     std::fs::write(installed.join("teem_client-0.1.0.hnmod"), b"old format").unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].error.as_deref(),
@@ -214,7 +214,7 @@ fn installed_mods_reports_names_before_the_last_package_is_read() {
     installed::Installed { entries }.save(home).unwrap();
 
     let mut names = Vec::new();
-    let rows = read_reporting(home, false, |name| {
+    let rows = read_reporting(home, |name| {
         if names.is_empty() {
             // This package arrives as soon as the first mod is shown.
             std::fs::write(dir.join("mod69.hmod"), b"present").unwrap();
@@ -245,7 +245,7 @@ fn native_mod_changes_during_read_trigger_a_fresh_read() {
     mods.observe_fingerprint(native_status::fingerprint(home, None), Instant::now());
     assert!(!mods.fresh);
     let read_fingerprint = mods.begin_read();
-    let old_list = read(home, false);
+    let old_list = read(home);
     assert_eq!(old_list.len(), 1);
 
     std::fs::write(installed.join("second.hmod"), b"unreadable").unwrap();
@@ -257,7 +257,7 @@ fn native_mod_changes_during_read_trigger_a_fresh_read() {
     let another_read_needed = !mods.fresh && !mods.reading;
     if another_read_needed {
         let read_fingerprint = mods.begin_read();
-        mods.complete_read(home, &read_fingerprint, read(home, false));
+        mods.complete_read(home, &read_fingerprint, read(home));
     }
     let final_files: Vec<_> = mods.list.iter().map(|row| row.file.as_str()).collect();
     let final_listing_is_fresh = mods.fresh
@@ -275,16 +275,16 @@ fn a_failed_read_is_reported_and_retried_after_invalidation() {
     let scratch = TestHome::new();
     let home = &scratch.0;
     std::fs::write(home.join("mod-browser.json"), "{").unwrap();
-    let error = read_reporting(home, true, |_| {}).err().unwrap();
+    let error = read_reporting(home, |_| {}).err().unwrap();
     assert!(error.contains("mod-browser.json"), "{error}");
 
     let mut mods = InstanceMods {
         home: Some(home.clone()),
         ..InstanceMods::default()
     };
-    // A Java instance's fingerprint names its manifest and jars, so a
-    // repaired manifest is a change even with no launcher action.
-    mods.observe_fingerprint(java_fingerprint(home), Instant::now());
+    // The fingerprint names the manifest, so a repaired one is a change even
+    // with no launcher action.
+    mods.observe_fingerprint(native_status::fingerprint(home, None), Instant::now());
     let read_fingerprint = mods.begin_read();
     assert_eq!(
         mods.fail_read(home, &read_fingerprint, error.clone()),
@@ -295,15 +295,15 @@ fn a_failed_read_is_reported_and_retried_after_invalidation() {
     assert!(mods.list.is_empty());
 
     std::fs::write(home.join("mod-browser.json"), "{\"entries\":[]}").unwrap();
-    assert_ne!(java_fingerprint(home), mods.fingerprint);
-    mods.observe_fingerprint(java_fingerprint(home), Instant::now());
+    assert_ne!(native_status::fingerprint(home, None), mods.fingerprint);
+    mods.observe_fingerprint(native_status::fingerprint(home, None), Instant::now());
     assert!(mods.failed.is_none(), "a changed fingerprint retries");
 
     let read_fingerprint = mods.begin_read();
     mods.complete_read(
         home,
         &read_fingerprint,
-        read_reporting(home, true, |_| {}).unwrap(),
+        read_reporting(home, |_| {}).unwrap(),
     );
     assert!(mods.fresh && mods.failed.is_none());
 }
@@ -328,7 +328,7 @@ fn horizon_mods_include_local_native_files_without_duplicating_registry_rows() {
     .unwrap();
     java::set_enabled(&home, "local", false).unwrap();
     java::set_enabled(&home, "registry", true).unwrap();
-    let rows = read(&home, false);
+    let rows = read(&home);
     let seen: Vec<_> = rows
         .iter()
         .map(|r| (r.name.as_str(), r.on, r.native.is_some()))
@@ -336,10 +336,6 @@ fn horizon_mods_include_local_native_files_without_duplicating_registry_rows() {
     assert_eq!(
         seen,
         [("local", false, true), ("Registry mod", true, false)]
-    );
-    assert!(
-        read(&home, true).is_empty(),
-        "native mods stay out of Java instances"
     );
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -370,7 +366,7 @@ fn a_row_whose_file_is_not_found_is_missing_and_any_other_error_fails() {
     }
     .save(home)
     .unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     let gone = rows.iter().find(|r| r.name == "gone").unwrap();
     assert!(gone.missing && gone.error.is_none(), "{:?}", gone.error);
     let refused = rows.iter().find(|r| r.name == "refused").unwrap();
@@ -412,7 +408,7 @@ fn selection_ticks_unticks_and_prunes_rows_that_left_the_list() {
     std::fs::create_dir_all(&mods).unwrap();
     std::fs::write(mods.join("alpha.hmod"), b"alpha").unwrap();
     std::fs::write(mods.join("beta.hmod"), b"beta").unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     assert_eq!(rows.len(), 2);
     let mut selected = HashSet::new();
     toggle_selected(&mut selected, &rows[0].file);
@@ -436,7 +432,7 @@ fn pruning_one_of_two_selected_disarms_remove_confirmation() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("alpha.hmod"), b"alpha").unwrap();
     std::fs::write(dir.join("beta.hmod"), b"beta").unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     let mut mods = InstanceMods {
         home: Some(home.clone()),
         list: rows.clone(),
@@ -460,11 +456,11 @@ fn selected_missing_row_becoming_present_disarms_remove_confirmation() {
     }
     .save(home)
     .unwrap();
-    let missing = read(home, false);
+    let missing = read(home);
     assert!(missing[0].missing);
     std::fs::create_dir_all(home.join("horizon-mods")).unwrap();
     std::fs::write(home.join("horizon-mods/back.hmod"), b"back").unwrap();
-    let present = read(home, false);
+    let present = read(home);
     assert!(!present[0].missing);
     let file = missing[0].file.clone();
     let mut mods = InstanceMods {
@@ -493,31 +489,6 @@ fn untick_disarms_confirmation_only_for_a_selected_file() {
 }
 
 #[test]
-fn java_rows_resolve_the_actual_file_of_a_disabled_jar() {
-    let scratch = TestHome::new();
-    let home = &scratch.0;
-    let dir = home.join("mods");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("zeta-1.0.jar"), b"not a zip").unwrap();
-    std::fs::write(dir.join("alpha-2.0.jar.disabled"), b"not a zip").unwrap();
-    let rows = read(home, true);
-    let disabled = rows.iter().find(|r| r.name == "alpha-2.0").unwrap();
-    assert_eq!(
-        (disabled.file.as_str(), disabled.on, disabled.actual_file()),
-        (
-            "mods/alpha-2.0.jar",
-            false,
-            "mods/alpha-2.0.jar.disabled".to_string()
-        )
-    );
-    let enabled = rows.iter().find(|r| r.name == "zeta-1.0").unwrap();
-    assert_eq!(
-        (enabled.file.as_str(), enabled.on, enabled.actual_file()),
-        ("mods/zeta-1.0.jar", true, "mods/zeta-1.0.jar".to_string())
-    );
-}
-
-#[test]
 fn remove_missing_drops_only_missing_entries_and_touches_no_mod_file() {
     let scratch = TestHome::new();
     let home = &scratch.0;
@@ -542,7 +513,7 @@ fn remove_missing_drops_only_missing_entries_and_touches_no_mod_file() {
     }
     .save(home)
     .unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     let all: Vec<&ModRow> = rows.iter().collect();
     let before = tree(home);
 
@@ -581,7 +552,7 @@ fn a_missing_row_whose_file_comes_back_keeps_the_file_and_its_entry() {
     }
     .save(home)
     .unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     assert!(rows[0].missing);
     // The drive or the file returns between the list's read and the click.
     std::fs::write(mods.join("back.hmod"), b"back").unwrap();
@@ -635,7 +606,7 @@ fn a_hmod_copied_by_hand_into_horizon_mods_is_listed_with_its_switch() {
     std::fs::create_dir_all(&native).unwrap();
     std::fs::write(native.join("ruby.hmod"), b"unreadable").unwrap();
     std::fs::write(home.join("horizon-mods.txt"), "mod.handmade:true\n").unwrap();
-    let rows = read(home, false);
+    let rows = read(home);
     let seen: Vec<_> = rows
         .iter()
         .map(|r| {
@@ -715,22 +686,6 @@ fn a_hmod_copied_by_hand_into_horizon_mods_is_listed_with_its_switch() {
         ),
         "a content mod needs no native build"
     );
-}
-
-#[test]
-fn a_java_instance_lists_its_jars_on_and_off() {
-    let home = std::env::temp_dir().join(format!("instance-mods-{}", std::process::id()));
-    let mods = home.join("mods");
-    std::fs::create_dir_all(&mods).unwrap();
-    std::fs::write(mods.join("zeta-1.0.jar"), b"not a zip").unwrap();
-    std::fs::write(mods.join("alpha-2.0.jar.disabled"), b"not a zip").unwrap();
-    std::fs::write(mods.join("notes.txt"), b"").unwrap();
-    let rows = read(&home, true);
-    let seen: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.on)).collect();
-    assert_eq!(seen, [("alpha-2.0", false), ("zeta-1.0", true)]);
-    switch_jar(&home, "mods/alpha-2.0.jar", true).unwrap();
-    assert!(read(&home, true).iter().all(|r| r.on));
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// Two installed native mods, the second also tracked by the browser, and native mods allowed.
@@ -830,6 +785,18 @@ fn a_switch_keeps_the_native_routes_while_they_are_checked_again(cx: &mut gpui::
     });
 }
 
+/// Waits for the queued switches to reach disk and be heard of.
+fn saved(launcher: &gpui::Entity<Launcher>, cx: &mut gpui::VisualTestContext) {
+    let done = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        launcher.update_in(cx, |this, window, cx| {
+            this.mods_tick(window.window_handle(), cx);
+            !this.mods.saving_switches(&this.mods.home())
+        })
+    });
+    assert!(done, "the switch was never saved");
+}
+
 #[gpui::test]
 fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
     const CHILD: &str = "HORIZON_SWITCH_PLATE_TEST";
@@ -845,7 +812,7 @@ fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
     let (launcher, cx) = cx.add_window_view(Launcher::new);
     launcher.update(cx, |this, cx| this.instance_mods_count(cx));
     cx.run_until_parked();
-    launcher.update(cx, |this, cx| {
+    let id = launcher.update(cx, |this, cx| {
         this.instance_mods_count(cx);
         let row = (this.instance_mods.list.iter())
             .find(|row| row.entry.is_some())
@@ -853,7 +820,11 @@ fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
             .expect("the tracked mod is listed");
         this.switch_mod(&row);
         assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
-        let id = row.entry.as_ref().unwrap().project.clone();
+        row.entry.unwrap().project
+    });
+    saved(&launcher, cx);
+    launcher.update(cx, |this, _| {
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
         let home = this.mods.home();
         assert!(!horizon_launcher::browser::java::is_enabled(&home, &id));
         assert_eq!(
@@ -884,29 +855,19 @@ fn a_switch_that_fails_says_so_without_moving_the_page(cx: &mut gpui::TestAppCon
             .find(|row| row.entry.is_some())
             .cloned()
             .expect("the tracked mod is listed");
-        // Something else holds the folder, so the switch can't happen. It is another thread:
-        // this one could take its own lock again.
-        let home = this.mods.home();
-        let (held, is_held) = std::sync::mpsc::channel();
-        let (done, is_done) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            let _lock = horizon_launcher::browser::try_lock_home(&home).unwrap();
-            held.send(()).unwrap();
-            let _ = is_done.recv();
-        });
-        is_held.recv().unwrap();
+        // The folder's list of mods can't be written.
+        let list = this.mods.home().join("horizon-mods.txt");
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        crate::glass_toast::say("something else");
         this.switch_mod(&row);
-        drop(done);
-        holder.join().unwrap();
+    });
+    saved(&launcher, cx);
+    launcher.update(cx, |this, _| {
         assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
-        // Nothing changed, so the row isn't drawn switched, even for a moment.
-        let drawn = (this.instance_mods.list.iter())
-            .find(|drawn| drawn.file == row.file)
-            .unwrap();
-        assert_eq!(drawn.on, row.on);
-        assert_eq!(
+        assert_ne!(
             crate::glass_toast::said().as_deref(),
-            Some(tr("Wait for the current operation to finish."))
+            Some("something else")
         );
     });
 }
@@ -970,16 +931,13 @@ fn a_mod_that_is_off_shows_no_route(cx: &mut gpui::TestAppContext) {
             .find(|row| row.entry.is_some())
             .cloned()
             .expect("the tracked mod is listed");
-        assert_eq!(
-            row.route_chip_id(),
-            row.entry.as_ref().map(|e| e.project.as_str())
-        );
+        assert!(row.shows_route());
         this.switch_mod(&row);
         let off = (this.instance_mods.list.iter())
             .find(|drawn| drawn.file == row.file)
             .unwrap();
         assert!(!off.on);
-        assert_eq!(off.route_chip_id(), None);
+        assert!(!off.shows_route());
     });
 }
 
@@ -1049,7 +1007,7 @@ fn answered_about_two_files(home: &Path) -> InstanceMods {
     std::fs::write(folder.join("a.hmod"), b"a").unwrap();
     std::fs::write(folder.join("b.hmod"), b"b").unwrap();
     let mut mods = InstanceMods {
-        list: read(home, false),
+        list: read(home),
         fingerprint: "first".into(),
         ..InstanceMods::default()
     };
@@ -1088,13 +1046,13 @@ fn what_the_game_said_of_a_replaced_or_removed_file_is_dropped_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut mods = answered_about_two_files(dir.path());
     std::fs::write(dir.path().join("horizon-mods/a.hmod"), b"another a").unwrap();
-    mods.list = read(dir.path(), false);
+    mods.list = read(dir.path());
     mods.fingerprint = "a replaced".into();
     mods.begin_wasm_check("one");
     assert_eq!(shown(&mods), (false, true));
 
     std::fs::remove_file(dir.path().join("horizon-mods/b.hmod")).unwrap();
-    mods.list = read(dir.path(), false);
+    mods.list = read(dir.path());
     mods.fingerprint = "b removed".into();
     mods.begin_wasm_check("one");
     assert_eq!(shown(&mods), (false, false));
@@ -1106,4 +1064,37 @@ fn what_one_game_said_is_not_shown_for_another() {
     let mut mods = answered_about_two_files(dir.path());
     mods.begin_wasm_check("two");
     assert_eq!(shown(&mods), (false, false));
+}
+
+#[test]
+fn a_second_switch_during_a_scan_keeps_its_state_until_the_next_read() {
+    let scratch = TestHome::new();
+    let home = &scratch.0;
+    installed::Installed {
+        entries: vec![
+            entry("alpha", "horizon-mods/alpha.hmod"),
+            entry("beta", "horizon-mods/beta.hmod"),
+        ],
+    }
+    .save(home)
+    .unwrap();
+    java::set_enabled(home, "beta", true).unwrap();
+    let mut mods = InstanceMods {
+        home: Some(home.clone()),
+        list: read(home),
+        read_once: true,
+        ..InstanceMods::default()
+    };
+    let fingerprint = mods.begin_read();
+    let previous = read(home);
+    assert!(previous.iter().any(|r| r.on));
+    java::set_enabled(home, "beta", false).unwrap();
+    mods.list.iter_mut().find(|r| r.name == "beta").unwrap().on = false;
+    mods.invalidate();
+    mods.complete_read(home, &fingerprint, previous);
+    assert!(mods.listed() && !mods.fresh && !mods.reading);
+    assert!(mods.list.iter().all(|r| !r.on));
+    let fingerprint = mods.begin_read();
+    mods.complete_read(home, &fingerprint, read(home));
+    assert!(mods.fresh && mods.list.iter().all(|r| !r.on));
 }

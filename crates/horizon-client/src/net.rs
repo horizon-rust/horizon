@@ -43,7 +43,7 @@ pub(crate) use reason::JOINS_FRIENDS_IN_TEST;
 use reason::connecting_line;
 use reason::{
     connect_failed, connection_lost, continues_after_failed_join, join_friend, lan_target,
-    log_connecting, status, tr,
+    log_connect_failed, log_connecting, status, tr,
 };
 pub use reason::{
     friends_relay_setting, is_invite, joins_friends, json_text, keep_releases_in, load_language,

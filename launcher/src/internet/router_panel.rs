@@ -223,29 +223,9 @@ impl Launcher {
         ));
         let said = self.servers.open.as_deref().and_then(router_port::state);
         if let Some(line) = line(on, said) {
-            panel = panel.child(if t.glass {
-                crate::glass_ui::card_note(line)
-            } else {
-                text(theme::CAPTION).text_color(t.muted).child(line)
-            });
+            panel = panel.child(crate::glass_ui::card_note(line));
         }
         panel
-    }
-
-    /// The light Overview's router switch above its Tailscale panel.
-    pub(in super::super) fn router_and_internet_panel(
-        &mut self,
-        port: u16,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let router = self.router_port_panel(cx);
-        let internet = self.internet_panel(port, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .child(router)
-            .child(internet)
     }
 
     /// The glass page's router switch above its "Over the internet".

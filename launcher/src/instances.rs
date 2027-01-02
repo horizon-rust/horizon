@@ -265,36 +265,10 @@ pub struct Meta {
     /// What runs around the game: a pre-launch command, a wrapper, variables (`launch`).
     #[serde(skip_serializing_if = "Launch::is_empty")]
     pub launch: Launch,
-    /// Set for a Minecraft: Java Edition instance: it plays the real game, not Horizon.
+    /// Set by older launchers for a Minecraft: Java Edition instance. Such a record is not listed:
+    /// its folder and these choices stay as they are, never opened as a Horizon instance.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub java: Option<JavaGame>,
-    /// A Java instance's own settings while it plays Horizon, back when it plays Java again
-    /// ([`switch`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub java_kept: Option<JavaGame>,
-}
-
-/// A Minecraft: Java Edition instance: the real game of one version, with the Java it runs on
-/// (`crate::java` picks one when `home` is none).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JavaGame {
-    /// The Minecraft version, as Mojang names it (`1.21.4`).
-    pub minecraft: String,
-    /// A Java home to run it on instead of the automatic pick.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub home: Option<PathBuf>,
-    /// The most memory the game may use, in MiB (`-Xmx`); none: [`DEFAULT_MEMORY_MB`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_mb: Option<u32>,
-    /// Extra JVM arguments, split on whitespace.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub jvm_args: String,
-    /// The mod loader it plays with, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub loader: Option<crate::loaders::Loader>,
-    /// The game window's size, width then height; none: the game's own 854×480.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window: Option<(u32, u32)>,
+    pub java: Option<serde_json::Value>,
 }
 
 /// Equal includes same-day Nightlies whose publication times are unavailable.
@@ -307,26 +281,12 @@ pub(crate) fn held_order(on: &str, to: &str) -> std::cmp::Ordering {
 }
 
 impl Instance {
-    /// Its variables for the game started as `program` and the commands around it
+    /// Its variables for the game and the commands around it
     /// ([`crate::launch::instance_vars`]).
-    pub fn vars(&self, program: &std::ffi::OsStr) -> crate::launch::Vars {
-        let java = self.java.as_ref().map(|_| program);
-        crate::launch::instance_vars(&self.name, &self.id, &self.home, java)
+    pub fn vars(&self) -> crate::launch::Vars {
+        crate::launch::instance_vars(&self.name, &self.id, &self.home)
     }
 }
-
-impl JavaGame {
-    /// What the mod browser installs for: its Minecraft version and its loader.
-    pub fn target(&self) -> crate::browser::java_instance::Target {
-        crate::browser::java_instance::Target {
-            minecraft: self.minecraft.clone(),
-            loader: self.loader.as_ref().map(|l| l.kind.id().to_string()),
-        }
-    }
-}
-
-/// 4 GiB: enough for vanilla and most modpacks, as other launchers start with.
-pub const DEFAULT_MEMORY_MB: u32 = 4096;
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -464,8 +424,6 @@ pub struct Instance {
     pub last_played: Option<SystemTime>,
     /// What runs around the game (`launch::wrap`).
     pub launch: Launch,
-    /// The Minecraft: Java Edition it plays, for a Java instance.
-    pub java: Option<JavaGame>,
 }
 
 impl Instance {
@@ -482,21 +440,8 @@ impl Instance {
             }
     }
 
-    /// Ok when it plays Horizon; for a Java instance, which starts its own game
-    /// (`backend::java_game`), that Horizon's options don't apply to it.
-    fn horizon(&self) -> Result<(), String> {
-        match &self.java {
-            None => Ok(()),
-            Some(java) => Err(crate::i18n::trf(
-                "Horizon options require a Horizon instance. {name} plays Minecraft {version} (Java Edition).",
-                &[("name", &self.name), ("version", &java.minecraft)],
-            )),
-        }
-    }
-
     /// Both a deliberate pin and an automatic hold require this exact build.
     pub fn required_version(&self) -> Option<&str> {
-        self.java.is_none().then_some(())?;
         self.version.as_deref().or(self.held.on.as_deref())
     }
 
@@ -508,9 +453,9 @@ impl Instance {
         (!installed.iter().any(|t| t == pin)).then_some(pin)
     }
 
-    /// It takes Home's Horizon update offers: it pins no version and plays Horizon, not Java (#18394).
+    /// It takes Home's Horizon update offers: it pins no version.
     pub fn follows_horizon(&self) -> bool {
-        self.version.is_none() && self.java.is_none()
+        self.version.is_none()
     }
 
     /// The installed build this Horizon instance plays. A missing pin cannot fall back.
@@ -519,9 +464,6 @@ impl Instance {
         installed: &[String],
         selected: Option<&str>,
     ) -> Option<String> {
-        if self.java.is_some() {
-            return None;
-        }
         match self.required_version() {
             Some(pin) => installed.iter().find(|tag| *tag == pin).cloned(),
             None => nightly::latest_for(installed, selected),
@@ -549,7 +491,6 @@ impl Instance {
 
     /// The installed version it plays: an explicit CLI request, its pin, or Latest.
     pub fn resolve_version(&self, requested: Option<&str>) -> Result<String, String> {
-        self.horizon()?;
         if let Some(tag) = requested {
             let tag = backend::resolve_version(Some(tag))?;
             if crate::native_mods::checked_about(&tag)?.is_some()
@@ -801,6 +742,12 @@ fn list_with_packs(
     ports: Vec<modpacks::Listed>,
     packs: Vec<registry_pack::Installed>,
 ) -> Vec<Instance> {
+    let mut own = own;
+    own.retain(|slug| {
+        // The `horizon` folder's record is under the default's id.
+        let id = if slug == DEFAULT { OWN_HORIZON } else { slug };
+        store.instances.get(id).is_none_or(|m| m.java.is_none())
+    });
     // A copy can be played by folder but cannot replace Home if the last
     // selectable instance disappears while the default is hidden.
     let show_default = !store.default_hidden
@@ -1097,12 +1044,11 @@ fn instance_at(
     home: PathBuf,
     take: bool,
 ) -> Instance {
-    // Each shown field is taken from the saved meta on its own, so a meta
-    // the instance does not show (its kept Java settings) is never cloned
-    // whole, and the fallback name is copied only when no saved name wins.
+    // Each shown field is taken from the saved meta on its own, and the
+    // fallback name is copied only when no saved name wins.
     // With `take` the fields move out of the store; without it they clone and
     // the meta stays in the store whole.
-    let (name, icon, group, version, held, native_profile, played_secs, last_played, launch, java) =
+    let (name, icon, group, version, held, native_profile, played_secs, last_played, launch) =
         if take {
             let meta = store.instances.remove(&id).unwrap_or_default();
             (
@@ -1115,7 +1061,6 @@ fn instance_at(
                 meta.played_secs,
                 meta.last_played,
                 meta.launch,
-                meta.java,
             )
         } else {
             match store.instances.get(&id) {
@@ -1129,7 +1074,6 @@ fn instance_at(
                     meta.played_secs,
                     meta.last_played,
                     meta.launch.clone(),
-                    meta.java.clone(),
                 ),
                 None => (
                     None,
@@ -1141,7 +1085,6 @@ fn instance_at(
                     0,
                     None,
                     Launch::default(),
-                    None,
                 ),
             }
         };
@@ -1161,7 +1104,6 @@ fn instance_at(
             .and_then(|secs| i64::try_from(secs).ok()?.checked_mul(1000))
             .and_then(crate::worlds::played_at),
         launch,
-        java,
         id,
         kind,
         work,
@@ -1353,6 +1295,7 @@ fn ambiguous<'a>(query: &str, found: impl Iterator<Item = &'a Instance>) -> Stri
     )
 }
 
+#[cfg(test)]
 fn find_in(all: &[Instance], query: &str) -> Result<Instance, String> {
     let pos = position_in(all, query)?;
     Ok(all[pos].clone())
@@ -1650,7 +1593,7 @@ pub fn manual_install_target(id: String) -> Result<ManualInstallTarget, String> 
         let _lock = lock_store(&backend::data_dir())?;
         launch_instances()?
             .into_iter()
-            .find(|instance| instance.id == id && instance.java.is_none())
+            .find(|instance| instance.id == id)
             .map(|instance| ensure_identity(&instance.work))
             .and_then(|identity| identity.inspect_err(|e| eprintln!("{e}")).ok())
     };
@@ -1721,9 +1664,6 @@ fn use_version_in(
     let Some(instance) = instance else {
         return Ok(false);
     };
-    if instance.java.is_some() {
-        return Ok(true);
-    }
     if let Some(target) = target.filter(|_| instance.id != DEFAULT) {
         let file = instance.work.join(IDENTITY);
         if target.identity.is_none()
@@ -1984,13 +1924,7 @@ const PLAYER_FILES: &[&str] = &["options.txt", "horizon-player.txt"];
 /// Creates an instance named `name`: empty but for the player's options and offline name, or a
 /// copy of `from`'s game folder (its worlds, options and packs). Nothing of `from` changes.
 pub fn create(name: &str, from: Option<&Instance>) -> Result<Instance, String> {
-    create_in(
-        &backend::game_home(),
-        &backend::data_dir(),
-        name,
-        from,
-        None,
-    )
+    create_in(&backend::game_home(), &backend::data_dir(), name, from)
 }
 
 /// Creates a Horizon instance with its pin, a copy of the instance with id `from`. The version is
@@ -2008,25 +1942,12 @@ pub fn create_with_installation(
         &backend::data_dir(),
         name,
         from.as_ref(),
-        None,
         |meta| {
             validate_new_pin(pin.as_deref(), downloading)?;
             meta.version = pin;
             meta.held.native_follows = None;
             Ok(())
         },
-    )
-}
-
-/// Creates a Minecraft: Java Edition instance named `name` playing `minecraft` (a version id
-/// from Mojang's list), with an empty game folder: the real game keeps its own options.
-pub fn create_java(name: &str, minecraft: &str) -> Result<Instance, String> {
-    create_in(
-        &backend::game_home(),
-        &backend::data_dir(),
-        name,
-        None,
-        Some(minecraft),
     )
 }
 
@@ -2046,19 +1967,13 @@ fn name_of_removed(name: &str) -> String {
     )
 }
 
-/// `name_taken` for `instance copy-from`, whose flag for another name is `--as`.
-pub fn name_taken_with_flag(name: &str) -> String {
-    format!("{} (`--as NAME`)", name_taken(name))
-}
-
 fn create_in(
     game_home: &Path,
     data: &Path,
     name: &str,
     from: Option<&Instance>,
-    minecraft: Option<&str>,
 ) -> Result<Instance, String> {
-    create_checked_in(game_home, data, name, from, minecraft, |_| Ok(()))
+    create_checked_in(game_home, data, name, from, |_| Ok(()))
 }
 
 fn create_checked_in(
@@ -2066,7 +1981,6 @@ fn create_checked_in(
     data: &Path,
     name: &str,
     from: Option<&Instance>,
-    minecraft: Option<&str>,
     change: impl FnOnce(&mut Meta) -> Result<(), String>,
 ) -> Result<Instance, String> {
     let name = name.trim();
@@ -2126,17 +2040,10 @@ fn create_checked_in(
     if let Some(f) = from {
         meta.launch = f.launch.clone();
     }
-    meta.java = from.and_then(|f| f.java.clone()).or_else(|| {
-        minecraft.map(|v| JavaGame {
-            minecraft: v.to_string(),
-            ..JavaGame::default()
-        })
-    });
     change(meta)?;
     let dir = game_home.join(OWN).join(&slug);
     let made = match from {
         Some(from) => copy_home(&from.home, &dir),
-        None if minecraft.is_some() => fs::create_dir_all(&dir),
         None => fs::create_dir_all(&dir).and_then(|()| {
             for f in PLAYER_FILES {
                 let own = game_home.join(f);
@@ -2288,12 +2195,9 @@ pub fn pin_installed_version(query: &str, pin: Option<&str>) -> Result<Instance,
         &backend::data_dir(),
         query,
         position_in,
-        |instance, meta| {
+        |_, meta| {
             meta.version = pin
-                .map(|tag| {
-                    instance.horizon()?;
-                    backend::resolve_version(Some(tag))
-                })
+                .map(|tag| backend::resolve_version(Some(tag)))
                 .transpose()?;
             meta.held.native_follows = None;
             Ok(())
@@ -2490,7 +2394,6 @@ pub fn play_time(played: Duration) -> String {
 /// player's answers that hold everywhere follow it in: data collection and No AI as the
 /// launcher has them, and options.txt and the offline name when it has none yet.
 pub fn apply(cmd: &mut Command, instance: &Instance) -> Result<(), String> {
-    instance.horizon()?;
     match instance.kind {
         Kind::Default => return Ok(()),
         Kind::Own => {
@@ -2524,10 +2427,6 @@ fn follow_player(game_home: &Path, home: &Path) {
 }
 
 pub mod picker;
-
-#[path = "instances/switch.rs"]
-mod switch;
-pub use switch::{switch, unkept, Plays, Unkept};
 
 #[cfg(test)]
 #[path = "instances/tests.rs"]

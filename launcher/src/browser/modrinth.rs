@@ -465,8 +465,8 @@ fn named_page(found: Option<&Value>, query: &Query) -> SearchPage {
         .filter(|p| query.offset == 0 && is_kind(p, query.kind))
         .and_then(parse_project)
         .map(|mut project| {
-            // `parse_project` keeps only the versions Horizon's own support reads. A Java
-            // instance's is asked about too ([`super::java_instance::Target::mark`]).
+            // `parse_project` keeps only the versions Horizon's own support reads; the
+            // version filtered for is kept too.
             if let Some(v) = &query.filters.game_version {
                 let made_for = found.is_some_and(|p| strings(&p["game_versions"]).contains(v));
                 if made_for && !project.game_versions.contains(v) {
@@ -730,51 +730,6 @@ mod search_page_tests {
         assert!(named_page(None, &Query::new("#x", Kind::Mod))
             .projects
             .is_empty());
-    }
-
-    /// Its versions decide, not the project's lists: each may name what no one version has.
-    #[test]
-    fn a_named_project_says_whether_it_fits_a_java_instance() {
-        let target = super::super::java_instance::Target {
-            minecraft: "1.20.1".into(),
-            loader: Some("quilt".into()),
-        };
-        let blocked = |releases: &[(&str, &str)]| {
-            let p = json!({"id": "x", "title": "X", "project_type": "mod",
-                "loaders": releases.iter().map(|r| r.0).collect::<Vec<_>>(),
-                "game_versions": releases.iter().map(|r| r.1).collect::<Vec<_>>()});
-            let mut page = named_page(Some(&p), &target.query("#x", Kind::Mod));
-            target.mark(&mut page.projects, |_| {
-                Ok(releases
-                    .iter()
-                    .filter_map(|(loader, game)| {
-                        parse_version(&json!({"id": game, "version_number": game,
-                            "date_published": "2026-01-01T00:00:00Z",
-                            "loaders": [loader], "game_versions": [game],
-                            "files": [{"url": "https://cdn.modrinth.com/x.jar",
-                                "filename": "x.jar", "primary": true, "size": 1,
-                                "hashes": {"sha1": "0", "sha512": "0"}}]}))
-                    })
-                    .collect())
-            });
-            page.projects[0].blocked.clone()
-        };
-        assert_eq!(blocked(&[("fabric", "1.21.1"), ("fabric", "1.20.1")]), None);
-        for other in [
-            blocked(&[("fabric", "1.21.1")]),
-            blocked(&[("forge", "1.20.1")]),
-            blocked(&[("fabric", "1.21.1"), ("forge", "1.20.1")]),
-        ] {
-            assert_eq!(
-                other.as_deref(),
-                Some("X has no version for Minecraft 1.20.1 with quilt.")
-            );
-        }
-        // Versions that can't be read block nothing: installing says what is wrong.
-        let p = json!({"id": "x", "title": "X", "project_type": "mod", "loaders": ["forge"]});
-        let mut page = named_page(Some(&p), &target.query("#x", Kind::Mod));
-        target.mark(&mut page.projects, |_| Err("offline".into()));
-        assert_eq!(page.projects[0].blocked, None);
     }
 
     #[test]

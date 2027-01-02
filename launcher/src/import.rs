@@ -12,7 +12,7 @@
 //!
 //! Only what an instance holds is taken from a shared zip ([`crate::export::FILES`],
 //! [`crate::export::FOLDERS`], `saves/`), and every path is checked to stay inside its folder.
-use crate::browser::{download, installed, FileRef};
+use crate::browser::{download, FileRef};
 use crate::export::{FILES, FOLDERS};
 use crate::instances::{self, Instance};
 use crate::packs;
@@ -154,28 +154,14 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
 }
 
 /// Where an archive entry goes in the instance's folder, when it is one an instance holds and
-/// stays inside it. A Java instance (`java`) holds whatever its pack carries (`mods/`,
-/// `kubejs/`...), as long as it stays inside.
-fn target(home: &Path, relative: &str, java: bool) -> Option<PathBuf> {
+/// stays inside it.
+fn target(home: &Path, relative: &str) -> Option<PathBuf> {
     let path = Path::new(relative);
     if relative.is_empty()
         || relative.ends_with('/')
         || !path.components().all(|c| matches!(c, Component::Normal(_)))
     {
         return None;
-    }
-    // The browser's list of what it installed is the launcher's, never a pack's: it names the
-    // files Update and Remove delete.
-    if relative.eq_ignore_ascii_case(installed::MANIFEST)
-        || path
-            .iter()
-            .next()
-            .is_some_and(|s| s.eq_ignore_ascii_case("mod-browser"))
-    {
-        return None;
-    }
-    if java {
-        return Some(home.join(path));
     }
     let top = relative.split('/').next()?;
     let kept = FILES.contains(&relative)
@@ -206,32 +192,15 @@ pub fn import_into(
     if what(file)? != Dropped::Instance {
         return Err(format!("{} is not a shared instance.", name_of(file)));
     }
-    import_any(file, progress, create, false, MAX_IMPORT, download::fetch)
+    import_any(file, progress, create, MAX_IMPORT, download::fetch)
 }
 
-/// A `.mrpack`'s index.
-pub fn mrpack_index(file: &Path) -> Result<serde_json::Value, String> {
-    read_index(&mut open(file)?)
-}
-
-/// A `.mrpack`, with or without mod loaders, into the Java instance `create` makes
-/// (`crate::instances_mrpack`): every override and file it carries.
-pub fn import_mrpack_into(
-    file: &Path,
-    progress: &dyn Fn(&str, f32),
-    create: &dyn Fn(&str) -> Result<Instance, String>,
-) -> Result<Instance, String> {
-    mrpack_index(file)?;
-    import_any(file, progress, create, true, MAX_IMPORT, download::fetch)
-}
-
-/// [`import_into`] without asking what the file is, into a Java instance when `java`, with at most
+/// [`import_into`] without asking what the file is, with at most
 /// `limit` bytes unpacked from the archive.
 fn import_any(
     file: &Path,
     progress: &dyn Fn(&str, f32),
     create: &dyn Fn(&str) -> Result<Instance, String>,
-    java: bool,
     limit: u64,
     fetch: Fetch,
 ) -> Result<Instance, String> {
@@ -270,15 +239,7 @@ fn import_any(
         .find_map(|name| create(&name).ok())
         .ok_or_else(|| format!("Could not make an instance called {base}."))?;
     let home = instance.home.clone();
-    let filled = fill(
-        &mut zip,
-        index.as_ref(),
-        &home,
-        java,
-        progress,
-        limit,
-        fetch,
-    );
+    let filled = fill(&mut zip, index.as_ref(), &home, progress, limit, fetch);
     if let Err(e) = filled {
         let _ = fs::remove_dir_all(&home);
         return Err(e);
@@ -362,7 +323,6 @@ fn fill(
     zip: &mut Archive<fs::File>,
     index: Option<&serde_json::Value>,
     home: &Path,
-    java: bool,
     progress: &dyn Fn(&str, f32),
     limit: u64,
     fetch: Fetch,
@@ -404,7 +364,7 @@ fn fill(
             },
             None => name.clone(),
         };
-        let Some(to) = target(home, &relative, java) else {
+        let Some(to) = target(home, &relative) else {
             continue;
         };
         fs::create_dir_all(to.parent().expect("inside home")).map_err(|e| e.to_string())?;
@@ -436,7 +396,7 @@ fn fill(
             continue;
         }
         let relative = f["path"].as_str().unwrap_or_default();
-        let to = target(home, relative, java)
+        let to = target(home, relative)
             .ok_or_else(|| format!("{relative} isn't a place an instance keeps files."))?;
         let landed =
             fetch_listed(&f, &to, progress, fetch).map_err(|e| format!("{relative}: {e}"))?;

@@ -8,19 +8,6 @@ use horizon_launcher::backend::Appearance;
 #[cfg(not(target_os = "linux"))]
 pub const DRAWN: bool = cfg!(target_os = "windows");
 
-pub fn draws_brand(window: &Window) -> bool {
-    #[cfg(target_os = "linux")]
-    return matches!(
-        window.window_decorations(),
-        gpui::Decorations::Client { .. }
-    );
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = window;
-        DRAWN
-    }
-}
-
 pub fn options() -> TitlebarOptions {
     TitlebarOptions {
         title: Some("Horizon Launcher".into()),
@@ -44,10 +31,7 @@ pub fn render(theme: &Theme, _window: &Window) -> Option<Div> {
             .relative()
             .flex_none()
             .h(px(32.))
-            .when(theme.glass, |bar| {
-                bar.child(glass::backdrop(Kind::Glass, 0.))
-            })
-            .when(!theme.glass, |bar| bar.bg(theme.side))
+            .map(|bar| bar.child(glass::backdrop(Kind::Glass, 0.)))
             .text_color(theme.muted),
     )
 }
@@ -65,7 +49,7 @@ pub fn render(_theme: &Theme, _window: &Window) -> Option<Div> {
 #[cfg(target_os = "linux")]
 pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
     use crate::glass::{self, Kind};
-    use crate::{blocks, mark};
+    use crate::{mark, parts};
     use gpui::{div, prelude::*, px, Decorations, FontWeight, MouseButton};
 
     if matches!(window.window_decorations(), Decorations::Server) {
@@ -84,7 +68,7 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
         .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
         .child(mark(16., theme))
         .child(
-            blocks::pixel(13., FontWeight::MEDIUM)
+            parts::pixel(13., FontWeight::MEDIUM)
                 .child(horizon_launcher::i18n::tr("Horizon Launcher")),
         );
 
@@ -94,10 +78,7 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
         .flex_none()
         .items_center()
         .h(px(32.))
-        .when(theme.glass, |bar| {
-            bar.child(glass::backdrop(Kind::Glass, 0.))
-        })
-        .when(!theme.glass, |bar| bar.bg(theme.side))
+        .map(|bar| bar.child(glass::backdrop(Kind::Glass, 0.)))
         .text_color(theme.muted)
         .child(drag);
 
@@ -191,7 +172,7 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
                 .cursor_pointer()
                 .hover(move |style| style.bg(close_bg).text_color(close_hover))
                 .child(
-                    blocks::icon("close", 14., theme.ink_soft)
+                    parts::icon("close", 14., theme.ink_soft)
                         .group_hover("linux-window-close", move |style| {
                             style.text_color(close_hover)
                         }),
@@ -350,7 +331,7 @@ mod windows {
     use super::*;
     use crate::glass::{self, Kind};
     use crate::glass_ui::{color, hover_edge, white};
-    use crate::{blocks, mark};
+    use crate::{mark, parts};
     use gpui::{div, prelude::*, px, FontWeight, Hsla, SharedString, Stateful, WindowControlArea};
 
     const HEIGHT: f32 = 32.;
@@ -440,7 +421,7 @@ mod windows {
                 .child(square().left(px(1.)).top(px(4.))),
             Control::Maximize => icon.child(square().left(px(2.5)).top(px(2.5))),
             Control::Close => icon.child(
-                blocks::icon("close", 14., rest).group_hover(name, move |s| s.text_color(hover)),
+                parts::icon("close", 14., rest).group_hover(name, move |s| s.text_color(hover)),
             ),
         }
     }
@@ -507,7 +488,7 @@ mod windows {
             .window_control_area(WindowControlArea::Drag)
             .child(mark(16., theme))
             .child(
-                blocks::pixel(13., FontWeight::MEDIUM)
+                parts::pixel(13., FontWeight::MEDIUM)
                     .child(horizon_launcher::i18n::tr("Horizon Launcher")),
             );
         Some(
@@ -521,10 +502,7 @@ mod windows {
                 .when(!window.is_maximized(), |bar| {
                     bar.pt(px(RESIZE_INSET)).px(px(RESIZE_INSET))
                 })
-                .when(theme.glass, |bar| {
-                    bar.child(glass::backdrop(Kind::Glass, 0.))
-                })
-                .when(!theme.glass, |bar| bar.bg(theme.side))
+                .map(|bar| bar.child(glass::backdrop(Kind::Glass, 0.)))
                 .text_color(theme.muted)
                 .child(drag)
                 .child(

@@ -47,14 +47,6 @@ impl NativeRowSnapshot {
 }
 
 impl NativeStateMemo {
-    pub(super) fn preview(state: State, unbuilt: Vec<String>) -> Self {
-        Self {
-            state: Some(state),
-            unbuilt,
-            ..Self::default()
-        }
-    }
-
     /// The unbuilt ids to show, of the same read as [`Self::shown`].
     fn shown_unbuilt(&self) -> &[String] {
         match (&self.state, &self.before) {
@@ -223,33 +215,20 @@ struct Pal {
 
 impl Pal {
     fn of(t: &Theme) -> Self {
-        if t.glass {
-            Self {
-                ink: ui::white(1.),
-                muted: ui::white(0.6),
-                faint: ui::white(0.07),
-                accent: t.accent,
-                success: ui::live(),
-                warn: ui::warn(),
-                danger: ui::danger(),
-            }
-        } else {
-            Self {
-                ink: t.ink,
-                muted: t.muted,
-                faint: t.well,
-                accent: t.accent,
-                success: t.success,
-                warn: t.warn,
-                danger: t.danger,
-            }
+        Self {
+            ink: ui::white(1.),
+            muted: ui::white(0.6),
+            faint: ui::white(0.07),
+            accent: t.accent,
+            success: ui::live(),
+            warn: ui::warn(),
+            danger: ui::danger(),
         }
     }
 }
 
 /// What a native mod's chip and menu say about how it reaches the game.
 pub(super) struct RouteFacts {
-    glyph: &'static str,
     color: Hsla,
     pub(super) headline: SharedString,
     reason: String,
@@ -308,9 +287,6 @@ impl Launcher {
 
     /// The mods the selected instance's native build left out, as the build recorded them.
     pub(super) fn native_left_out(&self) -> Vec<native_mods::LeftOut> {
-        if self.mod_preview.active {
-            return self.mod_preview.left_out.clone();
-        }
         self.selected_instance()
             .and_then(|instance| self.version_of(instance))
             .and_then(|version| self.native_build_of(version))
@@ -371,10 +347,6 @@ impl Launcher {
         pal: Pal,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if let Some(check) = self.mod_preview.update.clone() {
-            let plays = "nightly-2026-11-10";
-            return Some(self.update_panel(check, plays, String::new(), false, pal, cx));
-        }
         if self.native_step.is_some() || self.settings.native_mods_allowed_at.is_none() {
             return None;
         }
@@ -595,9 +567,6 @@ impl Launcher {
         instance: &instances::Instance,
         cx: &mut Context<Self>,
     ) -> Option<State> {
-        if let Some(state) = self.mod_preview.state.filter(|_| self.mod_preview.active) {
-            return Some(state);
-        }
         let version = self.version_of(instance).cloned();
         let home = self.mods.home();
         let profile = Profile::Optimized;
@@ -702,23 +671,15 @@ impl Launcher {
     /// Whether the selected Horizon instance's native mods are being read: Play waits for them.
     pub(super) fn native_state_pending(&self, cx: &mut Context<Self>) -> bool {
         self.selected_instance()
-            .filter(|i| i.java.is_none())
             .is_some_and(|i| self.native_state_of(i, cx).is_none())
     }
 
     /// A bordered panel, as the build card and its warning sit on the page.
     pub(super) fn panel(&self) -> Div {
-        let t = self.theme;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(16.))
-            .when(t.glass, |d| {
-                d.rounded(px(horizon_theme::glass::radius::LARGE))
-                    .bg(ui::white(0.04))
-            })
-            .when(!t.glass, |d| d.bg(t.well))
+        div().flex().flex_col().gap(px(12.)).p(px(16.)).map(|d| {
+            d.rounded(px(horizon_theme::glass::radius::LARGE))
+                .bg(ui::white(0.04))
+        })
     }
 
     /// "Build mode", and what the build needs next with its Build button.
@@ -758,12 +719,12 @@ impl Launcher {
         if self.native_step.is_none() {
             // A failed build says so; its card below holds the way on.
             if failed {
-                right = right.child(blocks::badge(tr("Build failed"), pal.danger, &t));
+                right = right.child(parts::badge(tr("Build failed"), pal.danger, &t));
             } else if let Some(label) = needs {
-                right = right.child(blocks::badge(label, pal.warn, &t));
+                right = right.child(parts::badge(label, pal.warn, &t));
             } else if state == State::UpToDate && !asking {
                 // Not beside an open question about updating, where it would read as "no update".
-                right = right.child(blocks::badge(tr("Up to date"), pal.success, &t));
+                right = right.child(parts::badge(tr("Up to date"), pal.success, &t));
             }
         }
         if can_build && self.native_step.is_none() {
@@ -835,7 +796,7 @@ impl Launcher {
                             .flex()
                             .items_start()
                             .gap(px(10.))
-                            .child(blocks::icon("info-box", 16., tone).mt(px(2.)))
+                            .child(parts::icon("info-box", 16., tone).mt(px(2.)))
                             .child(text_in(13., pal.ink).flex_1().min_w_0().child(e.clone())),
                     )
                     .child(
@@ -863,6 +824,15 @@ impl Launcher {
                                         )
                                     }),
                             )
+                            // The decision about the worlds goes with the message.
+                            .children(self.worlds_stop(mine).is_none().then(|| {
+                                button("native-dismiss-error", tr("Dismiss"), Kind::Ghost, &t)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.native_error = None;
+                                        this.client_error = None;
+                                        cx.notify();
+                                    }))
+                            }))
                             .child(
                                 button("native-show-log", tr("View build log"), Kind::Ghost, &t)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1294,9 +1264,6 @@ impl Launcher {
 
     /// Each turned-on native mod's route; filesystem and release reads never run while drawing.
     pub(super) fn native_routes(&self, cx: &mut Context<Self>) -> native_mods::Routes {
-        if self.mod_preview.active {
-            return self.mod_preview.routes.clone();
-        }
         let home = self.mods.home();
         let plays = self
             .selected_instance()
@@ -1379,16 +1346,14 @@ impl Launcher {
             .iter()
             .find(|(id, _)| id == mod_id)
             .map(|(_, r)| r)?;
-        let (glyph, color, headline, reason): (&str, Hsla, SharedString, String) = if building {
+        let (color, headline, reason): (Hsla, SharedString, String) = if building {
             (
-                "refresh",
                 pal.accent,
                 tr("Building").into(),
                 tr("The build is running. Cancel it from the card above.").to_string(),
             )
         } else if busy {
             (
-                "refresh",
                 pal.muted,
                 tr("Another build is running").into(),
                 tr("This instance's build waits until it finishes.").to_string(),
@@ -1401,7 +1366,6 @@ impl Launcher {
         {
             // Its fit was only a prediction: the compile said otherwise, until the next build.
             (
-                "information-circle",
                 pal.warn,
                 native_mods::fit::didnt_build_headline(mod_id).into(),
                 if stop.is_some() {
@@ -1412,7 +1376,6 @@ impl Launcher {
             )
         } else if state == State::UpToDate {
             (
-                "tick-02",
                 pal.success,
                 tr("Nothing to build").into(),
                 if self
@@ -1427,16 +1390,15 @@ impl Launcher {
             )
         } else {
             match route {
-                Route::Invalid { reason } => ("information-circle", pal.warn, tr("Needs attention").into(), reason.clone()),
+                Route::Invalid { reason } => (pal.warn, tr("Needs attention").into(), reason.clone()),
                 Route::Prebuilt => (
-                    "flash",
                     pal.accent,
                     tr("Needs no build by itself").into(),
                     tr("This mod uses the game as it ships, so Horizon can start without building when every enabled mod is like this.").to_string(),
                 ),
                 // Made for another build: it fits this one, and the build compiles it as usual.
-                Route::Fits { line } => ("tick-02", pal.success, tr("Fits this game").into(), line.clone()),
-                Route::Untested { line } => ("information-circle", pal.accent, native_mods::fit::untested().into(), line.clone()),
+                Route::Fits { line } => (pal.success, tr("Fits this game").into(), line.clone()),
+                Route::Untested { line } => (pal.accent, native_mods::fit::untested().into(), line.clone()),
                 // It stays installed; the build leaves it out and says so.
                 Route::Unfit {
                     headline,
@@ -1444,7 +1406,6 @@ impl Launcher {
                     actions,
                     pending_actions,
                 } => (
-                    "information-circle",
                     pal.warn,
                     headline.clone().into(),
                     match stop.filter(|stake| stake.mods.iter().any(|id| id == mod_id)) {
@@ -1455,70 +1416,10 @@ impl Launcher {
             }
         };
         Some(RouteFacts {
-            glyph,
             color,
             headline,
             reason,
         })
-    }
-
-    /// The chip that says how `mod_id` reaches the game, with its menu when open, using the
-    /// per-render [`NativeRowSnapshot`].
-    pub(super) fn route_chip_in(
-        &self,
-        mod_id: &str,
-        snapshot: &NativeRowSnapshot,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let t = self.theme;
-        let facts = self.route_facts_in(mod_id, snapshot)?;
-        let (glyph, color) = (facts.glyph, facts.color);
-        let open = self.mods.route_open.as_deref() == Some(mod_id);
-        let id = mod_id.to_owned();
-        let chip = crate::keyboard(
-            div()
-                .id(SharedString::from(format!("route-{mod_id}")))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .rounded(px(8.))
-                .bg(color.opacity(if open { 0.24 } else { 0.14 }))
-                .cursor_pointer()
-                .child(ui::icon(glyph, 16., color)),
-            &t,
-        )
-        .on_click(cx.listener({
-            let id = id.clone();
-            move |this, _: &ClickEvent, _, cx| {
-                this.mods.route_open = match this.mods.route_open.as_deref() {
-                    Some(open) if open == id => None,
-                    _ => Some(id.clone()),
-                };
-                cx.notify();
-            }
-        }));
-        let chip = crate::a11y::control(
-            SharedString::from(format!("route-{mod_id}")),
-            chip,
-            gpui::Role::Button,
-            facts.headline.clone(),
-        );
-        let mut wrap = div().relative().flex_none().child(chip);
-        if open {
-            wrap = wrap.child(
-                gpui::deferred(
-                    div().absolute().top(px(34.)).right_0().child(
-                        gpui::anchored()
-                            .anchor(gpui::Anchor::TopRight)
-                            .child(self.route_menu(mod_id, &facts, cx)),
-                    ),
-                )
-                .with_priority(1),
-            );
-        }
-        Some(wrap.into_any_element())
     }
 
     /// The menu under a native mod's chip (or its status in the glass look): the headline and
@@ -1613,7 +1514,7 @@ impl Launcher {
         };
         // Native mods run as real code: until the player allows them, the menu offers the
         // trust notice (the glass rows have no button of their own for it).
-        let allow = (t.glass && self.settings.native_mods_allowed_at.is_none()).then(|| {
+        let allow = (self.settings.native_mods_allowed_at.is_none()).then(|| {
             let named = self.native_mod_named(mod_id, None);
             ui::menu_item(
                 "route-allow",
@@ -1661,40 +1562,6 @@ impl Launcher {
         menu
     }
 
-    /// Declared game internals beside the mod's route.
-    pub(super) fn internals_chip(&self, file: &str, paths: &[String]) -> Option<Stateful<Div>> {
-        if paths.is_empty() {
-            return None;
-        }
-        let pal = Pal::of(&self.theme);
-        let paths = paths.to_vec();
-        let count = paths.len().to_string();
-        let background = self.theme.well;
-        Some(
-            div()
-                .id(SharedString::from(format!("internals-{file}")))
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(18.))
-                .px(px(7.))
-                .rounded_full()
-                .bg(pal.faint)
-                .child(
-                    text_in(11., pal.muted)
-                        .child(trf("Uses game internals ({count})", &[("count", &count)])),
-                )
-                .tooltip(move |_, cx| {
-                    cx.new(|_| NoteTooltip {
-                        lines: paths.clone(),
-                        ink: pal.ink,
-                        background,
-                    })
-                    .into()
-                }),
-        )
-    }
-
     /// `control` with `reason` shown on hover: how a disabled control says why.
     pub(super) fn with_reason(&self, control: Stateful<Div>, reason: &str) -> Stateful<Div> {
         let ink = Pal::of(&self.theme).ink;
@@ -1708,22 +1575,6 @@ impl Launcher {
             })
             .into()
         })
-    }
-
-    /// The kind badge beside a mod's name.
-    pub(super) fn kind_badge(&self, kind: ModKind) -> Stateful<Div> {
-        let pal = Pal::of(&self.theme);
-        let badge = div()
-            .id(SharedString::from(format!("kind-{}", kind.label())))
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(18.))
-            .px(px(7.))
-            .rounded_full()
-            .bg(pal.faint)
-            .child(text_in(11., pal.muted).child(kind.label()));
-        self.with_reason(badge, kind.hint())
     }
 }
 

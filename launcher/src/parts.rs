@@ -1,10 +1,8 @@
-//! The blocky look's parts (`docs/design-system.md`, "Blocks"): pixel type, pixel icons, panels
-//! with a dark outline, a light bevel on top and a darker lip below, sunk wells, badges, the
-//! inventory tabs, and the slots that hold icons downloaded at run time.
+//! Small shared parts: the icons and their loader, panels, badges, and the slots that hold icons
+//! downloaded at run time.
 use crate::theme::{self, Theme};
 use gpui::{
-    div, img, prelude::*, px, svg, AnyElement, App, ClickEvent, Div, FontWeight, Hsla, ImageSource,
-    ObjectFit, SharedString, Svg, Window,
+    div, img, prelude::*, px, svg, Div, FontWeight, Hsla, ImageSource, ObjectFit, SharedString, Svg,
 };
 use std::borrow::Cow;
 
@@ -56,39 +54,9 @@ pub fn pixel(size: f32, weight: FontWeight) -> Div {
         .line_height(px((size * 1.2).round()))
 }
 
-/// The light edge along the top of a raised block and the darker lip along its bottom; the
-/// block must be `relative`.
-pub fn edges(top: Hsla, bottom: Hsla, lip: f32) -> [AnyElement; 2] {
-    [
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(theme::BEVEL))
-            .bg(top)
-            .into_any_element(),
-        div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
-            .h(px(lip))
-            .bg(bottom)
-            .into_any_element(),
-    ]
-}
-
 /// A panel: rows, cards, notices, dialogs.
-pub fn panel(t: &Theme) -> Div {
-    // The glass look: a glass plate, round at 16 (its tokens leave no border or bevel to see).
-    if t.glass {
-        return crate::glass::plate(horizon_theme::glass::radius::POPOVER);
-    }
-    div()
-        .relative()
-        .bg(t.panel)
-        .children(edges(t.bevel, t.lip, theme::BEVEL))
+pub fn panel() -> Div {
+    crate::glass::plate(horizon_theme::glass::radius::POPOVER)
 }
 
 /// A small label in a block of its colour: "Runs", "Partly", a version.
@@ -110,55 +78,6 @@ pub fn badge(label: impl Into<SharedString>, color: Hsla, t: &Theme) -> Div {
                 .text_color(color)
                 .child(label),
         )
-}
-
-/// Inventory tabs: a row of tabs on top of a panel, the open one joined to it.
-pub fn tabs<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    options: &[(T, &'static str, &'static str)],
-    current: T,
-    t: &Theme,
-    on_pick: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
-) -> Div {
-    let t = *t;
-    div()
-        .flex()
-        .items_end()
-        .gap(px(4.))
-        .children(options.iter().map(|&(value, label, icon_name)| {
-            let open = current == value;
-            let pick = on_pick.clone();
-            let tab = div()
-                .id(SharedString::from(format!("{id}-{label}")))
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(if open { 42. } else { 38. }))
-                .px(px(14.))
-                .cursor_pointer()
-                .bg(if open { t.panel } else { t.side })
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(theme::BEVEL))
-                        .bg(if open { t.bevel } else { t.raised }),
-                )
-                .child(icon(icon_name, 18., if open { t.accent } else { t.muted }))
-                .child(
-                    pixel(15., FontWeight::MEDIUM)
-                        .text_color(if open { t.ink } else { t.muted })
-                        .child(crate::i18n::tr(label)),
-                )
-                .when(!open, |d| d.hover(move |s| s.bg(t.raised)))
-                // The open tab covers the panel's outline under it.
-                .when(open, |d| d.mb(px(-2.)))
-                .on_click(move |_: &ClickEvent, window, cx| pick(value, window, cx));
-            crate::keyboard(tab, &t)
-        }))
 }
 
 /// A square slot for an icon: the picture at `source` when there is one, else the first letter of

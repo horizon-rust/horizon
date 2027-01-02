@@ -1,9 +1,8 @@
 //! Release notes: pulldown-cmark events into gpui elements.
-use crate::cull::Cull;
 use crate::theme::Theme;
 use gpui::{
     div, img, prelude::*, px, AnyElement, Div, FontStyle, FontWeight, HighlightStyle, ObjectFit,
-    ScrollHandle, SharedString, StrikethroughStyle, StyledText,
+    SharedString, StrikethroughStyle, StyledText,
 };
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
@@ -55,10 +54,7 @@ pub fn render(source: &str, t: &Theme, mut load: impl FnMut(&str) -> ImageState)
             children.push(el);
         }
     }
-    frame(t)
-        .gap(px(gap(t)))
-        .children(children)
-        .into_any_element()
+    frame(t).gap(px(GAP)).children(children).into_any_element()
 }
 
 /// Notes parsed once. A Nightly's notes run to some 1,500 items, too many to parse and lay out
@@ -68,20 +64,6 @@ pub struct Notes(Vec<Block>);
 impl Notes {
     pub fn parse(source: &str) -> Notes {
         Notes(parse(source))
-    }
-
-    /// The blocks near `scroll`'s view; `cull` keeps the others' heights as spacers.
-    pub fn column(&self, t: &Theme, cull: &Cull, scroll: &ScrollHandle) -> Div {
-        frame(t).child(cull.column(
-            scroll,
-            self.0.len(),
-            gap(t),
-            |_| false,
-            |i| {
-                block(&self.0[i], t, &mut |_| ImageState::Unavailable)
-                    .unwrap_or_else(|| div().into_any_element())
-            },
-        ))
     }
 }
 
@@ -590,13 +572,7 @@ fn styled(text: &str, spans: &Spans, t: &Theme) -> StyledText {
 
 /// The space between blocks. The glass look sets notes as the mockup's: 14 px on 1.55 at 75 %,
 /// lists with square bullets, 6 px apart.
-fn gap(t: &Theme) -> f32 {
-    if t.glass {
-        6.
-    } else {
-        8.
-    }
-}
+const GAP: f32 = 6.;
 
 /// The notes' column, without the space between its blocks.
 fn frame(t: &Theme) -> Div {
@@ -604,7 +580,7 @@ fn frame(t: &Theme) -> Div {
         .flex()
         .flex_col()
         .text_size(px(crate::theme::UI.px))
-        .line_height(px(if t.glass { 21.7 } else { 22. }))
+        .line_height(px(21.7))
         .text_color(t.ink_soft)
 }
 
@@ -613,17 +589,12 @@ fn block(
     t: &Theme,
     load: &mut impl FnMut(&str) -> ImageState,
 ) -> Option<AnyElement> {
-    let glass = t.glass;
     match block {
         Block::Heading(level, text, spans) => Some(
             div()
                 .pt(px(if *level <= 2 { 12. } else { 6. }))
                 .text_size(px(if *level <= 2 { 16. } else { 14. }))
-                .font_weight(if glass {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.ink)
                 .child(styled(text, spans, t))
                 .into_any_element(),
@@ -634,11 +605,11 @@ fn block(
         Block::Item(depth, number, text, spans) => Some(
             div()
                 .flex()
-                .gap(px(if glass { 12. } else { 8. }))
+                .gap(px(12.))
                 .pl(px(*depth as f32 * 16.))
                 .child(match number {
                     // The mockup's bullet: a 5 px square, white at 40 %.
-                    None if glass => div()
+                    None => div()
                         .flex_none()
                         .mt(px(8.5))
                         .size(px(5.))
@@ -655,11 +626,7 @@ fn block(
         Block::Code(code) => Some(
             div()
                 .p(px(16.))
-                .rounded(px(if glass {
-                    12.
-                } else {
-                    crate::theme::RADIUS_PLATE
-                }))
+                .rounded(px(12.))
                 .bg(t.plate_soft)
                 .font_family(crate::theme::MONO)
                 .text_size(px(12.))
@@ -697,11 +664,7 @@ fn block(
             Some(grid.into_any_element())
         }
         Block::Image { url, alt } => {
-            let radius = px(if glass {
-                12.
-            } else {
-                crate::theme::RADIUS_PLATE
-            });
+            let radius = px(12.);
             match load(url) {
                 ImageState::Ready(path) => {
                     let mut out = div().flex().flex_col().gap(px(4.)).my(px(4.)).child(

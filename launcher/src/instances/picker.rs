@@ -144,7 +144,7 @@ impl Request {
         {
             return Err(changed());
         }
-        actual.horizon()
+        Ok(())
     }
 
     fn prepare(&self, stop: &Stop, pending: bool, messages: &Sender<Msg>) -> Result<(), String> {

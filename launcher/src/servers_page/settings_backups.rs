@@ -30,34 +30,7 @@ impl Launcher {
         error: Option<String>,
         control: AnyElement,
     ) -> Div {
-        let t = self.theme;
-        if t.glass {
-            return glass_setting_row(name, about, error, control);
-        }
-        div()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .min_h(px(theme::ROW))
-            .py(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        text(theme::UI)
-                            .text_color(t.ink)
-                            .child(tr(name).to_string()),
-                    )
-                    .child(match error {
-                        Some(e) => text(theme::CAPTION).text_color(t.danger).child(e),
-                        None => text(theme::CAPTION).text_color(t.muted).child(about),
-                    }),
-            )
-            .child(control)
+        glass_setting_row(name, about, error, control)
     }
 
     /// − value + for a number setting within `range`.
@@ -67,45 +40,9 @@ impl Launcher {
         range: std::ops::RangeInclusive<i64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = self.theme;
         let (section, field) = key.split_once('.').unwrap_or_default();
         let value: i64 = self.servers.shown(section, field).parse().unwrap_or(0);
-        if t.glass {
-            return self.glass_stepper(key, value, range, cx);
-        }
-        let make = |id: &'static str, label: &'static str, to: i64, cx: &mut Context<Self>| {
-            let b = button(
-                SharedString::from(format!("{key}-{id}")),
-                label,
-                Kind::Secondary,
-                &t,
-            )
-            .w(px(36.))
-            .px(px(0.));
-            if range.contains(&to) && to != value {
-                b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_setting(key, to.to_string());
-                    cx.notify();
-                }))
-            } else {
-                disabled(b)
-            }
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(make("less", "−", value - 1, cx))
-            .child(
-                text(theme::UI)
-                    .w(px(44.))
-                    .flex()
-                    .justify_center()
-                    .text_color(t.ink)
-                    .child(value.to_string()),
-            )
-            .child(make("more", "+", value + 1, cx))
-            .into_any_element()
+        self.glass_stepper(key, value, range, cx)
     }
 
     pub(super) fn choice(

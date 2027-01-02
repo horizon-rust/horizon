@@ -109,7 +109,7 @@ passes on without checking it).
 | Hosted servers: list, create, set up, run a command, forget | Servers | yes | no | yes | yes | `servers ...`; `servers_forget` needs `confirm` |
 | Accounts: list, sign in, sign out, select, offline | Settings | yes | part | yes | yes | names and UUIDs only; sign-in is a device code; `account_offline` was missing |
 | Game folder, server folder, install new versions | Settings | no | no | yes | yes | `settings [KEY VALUE]` |
-| Extra game arguments | Settings | yes | no | yes | yes | `game-args` |
+| Extra game arguments | Instance settings (shared default: CLI only) | yes | no | yes | yes | `game-args` |
 | Applications menu entry (Linux) | Settings | yes | no | yes | yes | `desktop-entry` |
 | Updates: check and install | Settings | yes | part | yes | yes | MCP could only check |
 | Patch notes, links | Patch notes, footer | yes | yes | yes | yes | |
@@ -296,7 +296,7 @@ turn the switch off.
   `mods remove`, `servers forget`, `account sign-out`, `data delete`, `worlds delete`,
   `multiplayer remove`, `screenshots delete`, `packs remove`, `worlds datapack-remove` and
   `unshare-log` (`cli_tools::DESTRUCTIVE`), and what decides what the next Play runs or joins:
-  `instance launch`, `instance java` and `game-args`, and the `play` tool's `arg` (game arguments
+  `instance launch` and `game-args`, and the `play` tool's `arg` (game arguments
   passed as they are: `--server`, `--session-file`, `--smoke-report`; no hint, so a plain `play`
   asks nothing).
   Without `confirm: true` the call is refused and the message says to ask the player. In the game

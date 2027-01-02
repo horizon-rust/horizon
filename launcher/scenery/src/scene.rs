@@ -51,6 +51,9 @@ const STAR_WARM: u32 = 0xfff3e4;
 const MARGIN: i32 = 20;
 /// The mockup's sun: right of centre, a little bigger and higher (`wideSun`), on wide windows.
 const WIDE_SUN: (f64, f64, f64) = (0.72, 1.1, 0.1);
+/// How much bigger everything on the land is drawn where the window says where the sun stands
+/// ([`Scene::set_sun`]).
+const CLOSE: f64 = 1.376;
 /// The website draws a frame when 31 ms have passed since the last.
 const TICK: Duration = Duration::from_millis(31);
 /// How long the scene keeps moving after the window loses focus.
@@ -229,13 +232,20 @@ impl Model {
     /// The scene for a window `width` × `height` logical pixels, its land `clamp(30 % of the
     /// height, 180, 320)` high as the website's default.
     pub fn new(width: f64, height: f64) -> Model {
-        let land_height = clamp(height * 0.3, 180., 320.);
-        let (sun_x, sun_scale, sun_rise) = if width >= 1024. {
-            WIDE_SUN
-        } else {
-            (0.5, 1., 0.)
+        Model::framed(width, height, None)
+    }
+
+    /// The same scene seen closer, its sun `sun` logical pixels from the left; none for the
+    /// website's own.
+    pub fn framed(width: f64, height: f64, sun: Option<f64>) -> Model {
+        let zoom = if sun.is_some() { CLOSE } else { 1. };
+        let land_height = clamp(height * 0.3, 180., 320.) * zoom;
+        let (sun_x, sun_scale, sun_rise) = match sun {
+            Some(x) => (x / width.max(1.), WIDE_SUN.1, WIDE_SUN.2),
+            None if width >= 1024. => WIDE_SUN,
+            None => (0.5, 1., 0.),
         };
-        let px = clamp(round(width / 340.), 3., 6.);
+        let px = round(clamp(round(width / 340.), 3., 6.) * zoom);
         let w = (width / px).ceil() as i32;
         let h = (height / px).ceil() as i32;
         let land = land_height / px;
@@ -310,7 +320,7 @@ impl Model {
             });
         };
         for _ in 0..3 {
-            let cw = (120. + rand.next() * 140.) / px;
+            let cw = (120. + rand.next() * 140.) * zoom / px;
             let y = horizon as f64 - land * (0.45 + rand.next() * 0.25);
             let ch = cw * (0.2 + rand.next() * 0.06);
             let speed = 0.5 + rand.next() * 0.8;
@@ -343,7 +353,7 @@ impl Model {
                 let x = (i - MARGIN) as f64 + block as f64 / 2.;
                 let d = (x - sun.0 as f64).abs() / (w as f64 * 0.5);
                 let env = valley + (1. - valley) * (d * d * 1.8).min(1.);
-                let v = clamp((n.at(x * px / feature) - 0.2) / 0.6, 0., 1.);
+                let v = clamp((n.at(x * px / (feature * zoom)) - 0.2) / 0.6, 0., 1.);
                 let y = round((base - amp * env * v) / block as f64) as i32 * block;
                 for k in 0..block {
                     if i + k < cols {
@@ -699,7 +709,7 @@ impl Smooth {
 /// One window size's images: the sky, the halo at full strength, and the three ridges with
 /// where each one's top row is.
 struct Baked {
-    key: (u32, u32, u32),
+    key: Key,
     tint: Option<u32>,
     /// The cheaper sky (performance mode) this picture was baked with.
     fast: bool,
@@ -716,8 +726,14 @@ const RIDGE_EXTRA: i32 = 4;
 const SKY_TEXEL: f64 = 4.;
 
 impl Baked {
-    fn new(width: f64, height: f64, scale: f32, tint: Option<u32>, fast: bool) -> Baked {
-        let model = Model::new(width, height);
+    fn new(
+        (width, height): (f64, f64),
+        scale: f32,
+        sun: Option<f64>,
+        tint: Option<u32>,
+        fast: bool,
+    ) -> Baked {
+        let model = Model::framed(width, height, sun);
         let tint_rgb = tint.map(rgb);
         let tinted = |c: [f64; 3]| tint_rgb.map_or(c, |t| color_blend(c, t));
         // The sky's gradients are smooth: half the window's logical size is enough, and a
@@ -769,7 +785,7 @@ impl Baked {
             })
             .collect();
         Baked {
-            key: key(width, height, scale),
+            key: key(width, height, scale, sun),
             tint,
             fast,
             model: Arc::new(model),
@@ -786,11 +802,15 @@ impl Baked {
     }
 }
 
-fn key(width: f64, height: f64, scale: f32) -> (u32, u32, u32) {
+/// What a picture is baked for: the window's size and scale, and where the sun stands.
+type Key = (u32, u32, u32, Option<u32>);
+
+fn key(width: f64, height: f64, scale: f32, sun: Option<f64>) -> Key {
     (
         width.round() as u32,
         height.round() as u32,
         (scale * 100.).round() as u32,
+        sun.map(|x| x.round() as u32),
     )
 }
 
@@ -808,11 +828,13 @@ pub struct Scene {
     waking: bool,
     /// The accent's tint (the mockup's `mix-blend-mode: color` layer); none for the violet.
     tint: Option<u32>,
+    /// Where the sun stands, in logical pixels from the left; none for the website's place.
+    sun: Option<f64>,
     /// The glass plates' blur in px.
     blur: f32,
     /// The window (its `key`), blur and look the plates' backdrop was made for: a new accent
     /// needs neither a new backdrop nor a new blur.
-    backdrop_for: Option<((u32, u32, u32), f32, bool)>,
+    backdrop_for: Option<(Key, f32, bool)>,
     /// A bake of a new tint is running on a worker thread (one at a time: the next waits).
     baking: bool,
     /// The plates' backdrop is being blurred again on a worker (one at a time, as `baking`).
@@ -840,6 +862,7 @@ impl Scene {
             last: None,
             waking: false,
             tint: None,
+            sun: None,
             blur: horizon_theme::glass::BLUR,
             backdrop_for: None,
             baking: false,
@@ -859,6 +882,14 @@ impl Scene {
             }
             self.tint = tint;
             self.blur = blur;
+            cx.notify();
+        }
+    }
+
+    /// Puts the sun `x` logical pixels from the window's left, the land seen closer.
+    pub fn set_sun(&mut self, x: f64, cx: &mut Context<Self>) {
+        if self.sun != Some(x) {
+            self.sun = Some(x);
             cx.notify();
         }
     }
@@ -887,11 +918,11 @@ impl Scene {
     fn bake_in_background(&mut self, width: f64, height: f64, scale: f32, cx: &mut Context<Self>) {
         self.baking = true;
         let tint = self.tint;
-        let fast = self.fast;
+        let (sun, fast) = (self.sun, self.fast);
         cx.spawn(async move |this, cx| {
             let baked = cx
                 .background_executor()
-                .spawn(async move { Baked::new(width, height, scale, tint, fast) })
+                .spawn(async move { Baked::new((width, height), scale, sun, tint, fast) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.baking = false;
@@ -953,14 +984,14 @@ impl Render for Scene {
             f64::from(f32::from(viewport.height)),
         );
         let scale = window.scale_factor();
-        let size_key = key(width, height, scale);
+        let size_key = key(width, height, scale, self.sun);
         // The first frame is baked here, and in the default look a new window size too: a
         // picture of another size would be wrong meanwhile. Performance mode keeps the picture
         // shown (its layers stretch) and bakes a resize in the background.
         let needs_sync = self.baked.is_none()
             || (!self.fast && self.baked.as_ref().map(|b| b.key) != Some(size_key));
         if needs_sync {
-            let baked = Baked::new(width, height, scale, self.tint, self.fast);
+            let baked = Baked::new((width, height), scale, self.sun, self.tint, self.fast);
             self.install(baked);
         }
         // Performance mode: the cheap bake runs right here, so a new accent reaches the
@@ -970,7 +1001,7 @@ impl Render for Scene {
             .as_ref()
             .is_some_and(|b| b.tint != self.tint || b.fast != self.fast);
         if self.fast && stale_look {
-            let baked = Baked::new(width, height, scale, self.tint, self.fast);
+            let baked = Baked::new((width, height), scale, self.sun, self.tint, self.fast);
             self.install(baked);
         }
         if !self.baking

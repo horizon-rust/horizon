@@ -204,14 +204,6 @@ fn modrinth_search_asks_for_what_runs() {
         modrinth::facets(&everything),
         r#"[["project_type:resourcepack"]]"#
     );
-    let java = java_instance::Target {
-        minecraft: "1.21.1".into(),
-        loader: Some("fabric".into()),
-    };
-    assert_eq!(
-        modrinth::facets(&java.query("", Kind::ResourcePack)),
-        r#"[["project_type:resourcepack"],["versions:1.21.1"]]"#
-    );
     assert_eq!(
         modrinth::facets(&Query::new("", Kind::Shader)),
         r#"[["project_type:shader"],["categories:iris","categories:optifine"]]"#

@@ -102,7 +102,7 @@ impl Setup {
         Self {
             mode,
             theme: Theme::for_appearance(settings.appearance, settings.accent, window.appearance())
-                .with_glass(settings.glass_tint(), settings.glass_blur()),
+                .with_glass(horizon_theme::glass::TINT, horizon_theme::glass::BLUR),
             scene: cx.new(|_| scene::Scene::new()),
             sky: Sky::default(),
             sky_wake: None,
@@ -447,7 +447,7 @@ impl Render for Setup {
             titlebar::apply_appearance(window, settings.appearance);
             self.theme =
                 Theme::for_appearance(settings.appearance, settings.accent, window.appearance())
-                    .with_glass(settings.glass_tint(), settings.glass_blur());
+                    .with_glass(horizon_theme::glass::TINT, horizon_theme::glass::BLUR);
         }
         // Look again twice a second, through the same wake the sky uses, so a settings change
         // shows even while the scene has stopped animating, without drawing the window at
@@ -457,7 +457,6 @@ impl Render for Setup {
         let viewport = window.viewport_size();
         // The card's controls use the launcher's glass look and the player's accent, as the
         // launcher draws them (`crate::button` and `crate::switch` pick it from these).
-        glass_ui::set_on(t.glass);
         glass_ui::set_light(!t.dark);
         glass_ui::set_look(t.look);
         // Defer atlas frees until a frame actually painted content, not a cached-layer replay.

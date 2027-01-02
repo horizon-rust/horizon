@@ -142,7 +142,7 @@ fn tint(slot: &str) -> u32 {
 }
 
 /// A tile's ground: the page's colour nearly solid (the sky doesn't show through), `colour`
-/// washing down from the top at `top`.
+/// tinted at half of `top`.
 fn ground(colour: Hsla, top: f32, r: f32) -> [Div; 2] {
     let solid = if ui::light() {
         gpui::white().opacity(0.86)
@@ -163,11 +163,7 @@ fn ground(colour: Hsla, top: f32, r: f32) -> [Div; 2] {
             .left_0()
             .size_full()
             .rounded(px(r))
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(colour.opacity(top), 0.),
-                gpui::linear_color_stop(colour.opacity(0.05), 0.9),
-            )),
+            .bg(colour.opacity(top * 0.5)),
     ]
 }
 
@@ -208,11 +204,14 @@ impl BodyMotion for Played {
 impl Launcher {
     pub(crate) fn shop_page(&mut self, cx: &mut Context<Self>) -> Div {
         let page = div().flex().flex_col().gap(px(28.));
-        let title = ui::page_head(
-            tr("Shop"),
-            tr("Try cosmetics on here. You pay on playhorizon.dev."),
-        )
-        .mb(px(0.));
+        // The way back to the Wardrobe, which opened it.
+        let back = ui::link("shop-back", tr("Wardrobe"), &self.theme).on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.go(Page::Wardrobe);
+                cx.notify();
+            },
+        ));
+        let title = div().child(div().flex().child(back));
         self.follow_selected_player();
         if self.wardrobe.is_none() && self.wardrobe_account().is_none() {
             return page.child(title).child(self.wardrobe_sign_in(cx));
@@ -735,7 +734,6 @@ impl Launcher {
         let price = self.shop_price(id, c, owned, currency);
         let picture = self.shop_picture(id, HERO, c, me);
         let accent = ui::color(horizon_theme::glass::ACCENT);
-        let warm = ui::color(tint("head"));
         let open = id.to_owned();
         let opened = id.to_owned();
         // What the account owns already has nothing to buy: "Owned" alone.
@@ -766,11 +764,7 @@ impl Launcher {
                     .left_0()
                     .size_full()
                     .rounded(px(radius::MODAL))
-                    .bg(gpui::linear_gradient(
-                        100.,
-                        gpui::linear_color_stop(warm.opacity(0.38), 0.),
-                        gpui::linear_color_stop(accent.opacity(0.34), 1.),
-                    )),
+                    .bg(accent.opacity(0.24)),
             )
             .child(
                 div()
@@ -836,7 +830,7 @@ impl Launcher {
         let t = self.theme;
         let lang = game_language();
         let (name, line) = about(id, c, lang);
-        let back = button("shop-back", "← Back to the shop", Kind::Ghost, &t).on_click(
+        let back = button("shop-item-back", "← Back to the shop", Kind::Ghost, &t).on_click(
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.shop.selected = None;
                 this.shop.said = None;

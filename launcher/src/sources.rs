@@ -365,15 +365,15 @@ pub fn not_found(version: &str, checked: &[(PathBuf, String)], chosen: &Path) ->
     text += &match launcher_of(chosen) {
         Some(launcher) => format!(
             "\n  • Launch the {version} instance once in {launcher} so it downloads the game, \
-             then prepare again.\n  \
-             • Or choose the folder {launcher} keeps Minecraft {version} in (Minecraft folder › \
-             Choose… in the launcher, --minecraft on the command line)."
+             then press Play again.\n  \
+             • Or point Horizon at the folder {launcher} keeps Minecraft {version} in, from a \
+             terminal: horizon-launcher settings minecraft-dir <folder>"
         ),
         None => format!(
             "\n  • Play {version} once in the official Minecraft launcher, or in Prism Launcher, \
-             MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then prepare again.\n  \
-             • Or choose the folder where your launcher keeps Minecraft {version} (Minecraft \
-             folder › Choose… in the launcher, --minecraft on the command line)."
+             MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then press Play again.\n  \
+             • Or point Horizon at the folder where your launcher keeps Minecraft {version}, from \
+             a terminal: horizon-launcher settings minecraft-dir <folder>"
         ),
     };
     text

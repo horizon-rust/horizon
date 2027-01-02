@@ -1,9 +1,6 @@
 use super::*;
 
 pub(super) fn instance_json(i: &instances::Instance, selected: bool) -> serde_json::Value {
-    // Keep the machine-readable field for existing CLI and MCP clients.
-    let channel = i.java.is_none().then_some("nightly");
-    let pinned = i.version.as_deref().filter(|_| i.java.is_none());
     serde_json::json!({
         "id": i.id,
         "name": i.name,
@@ -17,9 +14,9 @@ pub(super) fn instance_json(i: &instances::Instance, selected: bool) -> serde_js
             .version
             .as_deref()
             .and_then(horizon_launcher::developer_install::label),
-        "channel": channel,
-        "pinned": pinned,
-        "java": i.java,
+        // Kept for existing CLI and MCP clients.
+        "channel": "nightly",
+        "pinned": i.version,
         "played_secs": i.played.as_secs(),
         "last_played_ms": i
             .last_played
@@ -35,29 +32,20 @@ pub(super) fn instance_line(i: &instances::Instance, selected: bool) -> String {
         .as_ref()
         .map(|g| format!("  [{g}]"))
         .unwrap_or_default();
-    let target = match (&i.java, &i.version, i.last_played.is_some()) {
-        (Some(java), _, _) => match &java.loader {
-            Some(l) => format!(
-                "  Minecraft {} (Java Edition) with {} {}",
-                java.minecraft,
-                l.kind.name(),
-                l.version
-            ),
-            None => format!("  Minecraft {} (Java Edition)", java.minecraft),
-        },
-        (None, Some(v), true) => format!(
+    let target = match (&i.version, i.last_played.is_some()) {
+        (Some(v), true) => format!(
             "  {}",
             horizon_launcher::developer_install::label(v).unwrap_or_else(|| v.clone())
         ),
-        (None, Some(v), false) => {
+        (Some(v), false) => {
             let label = horizon_launcher::developer_install::label(v).unwrap_or_else(|| v.clone());
             format!(
                 "  {}",
                 trf("not played yet; stays on {version}", &[("version", &label)])
             )
         }
-        (None, None, true) => format!("  {}", tr("follows the newest Nightly build")),
-        (None, None, false) => format!(
+        (None, true) => format!("  {}", tr("follows the newest Nightly build")),
+        (None, false) => format!(
             "  {}",
             tr("not played yet; follows the newest Nightly build")
         ),
@@ -121,7 +109,6 @@ mod tests {
             played: std::time::Duration::from_secs(if last_played.is_some() { 3600 } else { 0 }),
             last_played,
             launch: Default::default(),
-            java: None,
         }
     }
 
@@ -152,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn played_and_java_instances_keep_expected_text_and_json() {
+    fn played_instances_keep_expected_text_and_json() {
         let played_at = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000));
 
         let played_latest = test_instance(None, played_at);
@@ -176,33 +163,5 @@ mod tests {
         let json = instance_json(&played_pinned, false);
         assert_eq!(json["channel"], "nightly");
         assert_eq!(json["pinned"], "v0.2.97");
-
-        let mut java = test_instance(None, None);
-        java.java = Some(instances::JavaGame {
-            minecraft: "1.21.4".into(),
-            ..Default::default()
-        });
-        let text = instance_line(&java, false);
-        assert!(
-            text.contains("Minecraft 1.21.4 (Java Edition)"),
-            "unexpected text: {text}"
-        );
-        let json = instance_json(&java, false);
-        assert!(json["channel"].is_null());
-        assert!(json["pinned"].is_null());
-
-        // A Java-switched instance can retain its old pinned version: the
-        // version field stays, but it is dormant (no channel, no pin).
-        let mut dormant = test_instance(Some("v0.2.97"), None);
-        dormant.java = java.java.clone();
-        let text = instance_line(&dormant, false);
-        assert!(
-            text.contains("Minecraft 1.21.4 (Java Edition)"),
-            "unexpected text: {text}"
-        );
-        let json = instance_json(&dormant, false);
-        assert_eq!(json["version"], "v0.2.97");
-        assert!(json["channel"].is_null());
-        assert!(json["pinned"].is_null());
     }
 }

@@ -99,6 +99,5 @@ pub fn client_leaving_unsaved(
         crate::developer_offline::mark(&mut cmd);
         eprintln!("{}", crate::i18n::tr(crate::developer_offline::NOTICE));
     }
-    append_game_args(&mut cmd);
     Ok((cmd, recheck))
 }

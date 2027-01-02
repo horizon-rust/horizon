@@ -114,7 +114,7 @@ impl Launcher {
         if self.picker.builds.busy() {
             return;
         }
-        let Some(instance) = self.selected_instance().filter(|i| i.java.is_none()) else {
+        let Some(instance) = self.selected_instance() else {
             self.picker.builds.invalidate();
             return;
         };
@@ -162,11 +162,7 @@ impl Launcher {
             );
             return;
         }
-        let Some(instance) = self
-            .selected_instance()
-            .filter(|i| i.id == id && i.java.is_none())
-            .cloned()
-        else {
+        let Some(instance) = self.selected_instance().filter(|i| i.id == id).cloned() else {
             return;
         };
         if self.held_waits_for_game(id) {
@@ -271,21 +267,18 @@ impl Launcher {
     pub(super) fn picker_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
         let card = |line: String| {
-            let (panel, message) = if t.glass {
-                use horizon_theme::glass::{ink, radius};
-                (
-                    crate::glass::plate(radius::PANEL),
-                    glass_ui::text(14., FontWeight::NORMAL, ink::FULL),
-                )
-            } else {
-                (plate(&t), text(theme::UI).text_color(t.ink))
-            };
-            panel
+            use horizon_theme::glass::{ink, radius};
+            crate::glass::plate(radius::PANEL)
                 .flex()
                 .items_center()
                 .gap(px(12.))
                 .p(px(16.))
-                .child(glass_ui::tabular(message).flex_1().min_w_0().child(line))
+                .child(
+                    glass_ui::tabular(glass_ui::text(14., FontWeight::NORMAL, ink::FULL))
+                        .flex_1()
+                        .min_w_0()
+                        .child(line),
+                )
         };
         let state = &self.picker.builds;
         if let Some(job) = &state.running {
@@ -310,11 +303,7 @@ impl Launcher {
             );
         }
         if let Some(error) = &state.error {
-            let notice = if t.glass {
-                glass_home::play_notice(error.clone(), &t)
-            } else {
-                notice(error.clone(), &t)
-            };
+            let notice = glass_home::play_notice(error.clone(), &t);
             return Some(notice.child(
                 button("pick-dismiss", "Dismiss", Kind::Secondary, &t).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
@@ -351,9 +340,7 @@ impl Launcher {
         below: f32,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let instance = self
-            .selected_instance()
-            .filter(|i| self.picker.open && i.java.is_none())?;
+        let instance = self.selected_instance().filter(|_| self.picker.open)?;
         let t = self.theme;
         let mut rows = div().id("pick-list").max_h(px(240.)).overflow_y_scroll();
         for choice in self.version_choices() {
@@ -371,24 +358,7 @@ impl Launcher {
                 None => label.to_owned(),
             };
             let key = SharedString::from(format!("pick-{}", choice.tag));
-            let item = if t.glass {
-                glass_ui::menu_item(key, choice.tag.clone().into(), note, false, &t)
-            } else {
-                keyboard(div().id(key), &t)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .h(px(38.))
-                    .px(px(10.))
-                    .rounded(px(theme::RADIUS))
-                    .text_size(px(theme::CAPTION.px))
-                    .text_color(t.ink)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.plate_soft))
-                    .child(div().min_w_0().truncate().child(choice.tag.clone()))
-                    .child(div().flex_none().text_color(t.muted).child(note))
-            };
+            let item = glass_ui::menu_item(key, choice.tag.clone().into(), note, false, &t);
             rows = rows.child(
                 item.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.choose_version(&id, choice.clone(), None);
@@ -396,17 +366,7 @@ impl Launcher {
                 })),
             );
         }
-        let menu = if t.glass {
-            glass_ui::popover(360.)
-        } else {
-            div()
-                .w(px(360.))
-                .p(px(6.))
-                .rounded(px(theme::night::RADIUS_CONTROL))
-                .bg(t.surface)
-                .flex()
-                .flex_col()
-        };
+        let menu = glass_ui::popover(360.);
         let menu = menu
             .absolute()
             .top(px(below + 6.))
@@ -422,7 +382,9 @@ impl Launcher {
             .child(
                 button("manage", "Manage versions", Kind::Secondary, &t).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
-                        this.go(Page::Versions);
+                        if let Some(instance) = this.selected_instance().cloned() {
+                            this.open_instance_sheet(instance, glass_sheet::SheetTab::Installation);
+                        }
                         this.picker.open = false;
                         cx.notify();
                     },

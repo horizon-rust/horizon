@@ -559,18 +559,6 @@ fn game_args_takes_one_line_that_starts_with_hyphens() {
 }
 
 #[test]
-fn window_sizes() {
-    assert_eq!(instance::parse_window("1280x720"), Ok(Some((1280, 720))));
-    assert_eq!(
-        instance::parse_window(" 1920 × 1080 "),
-        Ok(Some((1920, 1080)))
-    );
-    assert_eq!(instance::parse_window("Default"), Ok(None));
-    assert!(instance::parse_window("0x720").is_err());
-    assert!(instance::parse_window("big").is_err());
-}
-
-#[test]
 fn github_update_approvals_apply_to_one_mod_only() {
     let parse = |args: &[&str]| {
         Cli::try_parse_from([&["horizon-launcher", "mods", "update-github"], args].concat())
@@ -637,8 +625,7 @@ fn mods_commands_name_their_instance() {
             ..
         })
     ));
-    // Search names one for a Java instance's version and loader; Check reads none: checks
-    // are shared.
+    // Search names one for what it plays; Check reads none: checks are shared.
     assert!(matches!(
         parse(&["search", "x", "--instance", "A"]),
         Some(ModsCmd::Search { instance: Some(i), .. }) if i == "A"

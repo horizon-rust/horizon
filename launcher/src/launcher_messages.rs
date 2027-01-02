@@ -90,7 +90,7 @@ impl Launcher {
                 changed = true;
             }
             Some(perf::Step::Scroll) => {
-                self.go(Page::Versions);
+                self.go(Page::Mods);
                 changed = true;
             }
             Some(perf::Step::Quit) => cx.quit(),
@@ -140,9 +140,6 @@ impl Launcher {
             }
             Msg::Playing(playing) => self.playing = playing,
             Msg::OfficialPlayers(players) => self.official_players = players,
-            // The start's thread set up the run folder and started the game (#17333): the
-            // window only takes it.
-            Msg::JavaGame(id, home, game) => self.java_game_started(id, home, game, cx),
             Msg::PlayStep(step) => {
                 if let Some(line) = self.play_step.said(self.starting_client.is_some(), step) {
                     console_page::keep_line(&mut self.prepare_log, &mut self.log_revision, line);
@@ -219,12 +216,14 @@ impl Launcher {
                     self.pack_log.pop_front();
                 }
             }
+            Msg::ReleaseNotes(notes) => {
+                self.release_notes = notes;
+                self.note_releases();
+                // The notes' dates order the versions.
+                self.refresh_installed();
+            }
             Msg::PackDone(result) => self.pack_done(result),
             Msg::ImportedPacks(asked, packs) => self.packs_read(asked, packs),
-            Msg::FoundPacks(found) => {
-                self.found_scanning = false;
-                self.found_packs = found;
-            }
             // Old versions log their session; it never reaches the window.
             Msg::Line(_, line) if line.contains("Session ID is") => {}
             // Of a game now behind: the log is already the next one's.
@@ -261,7 +260,6 @@ impl Launcher {
             self.refresh_console(cx);
         }
         changed |= home::getting_ready_live() && !motion::still();
-        changed |= specimen::wanted() && !motion::still();
         if let Some(sign_in) = &self.sign_in {
             if let Some(state) = sign_in_change(&mut self.sign_in_state, sign_in.state()) {
                 if let SignInState::Done(Ok(ref account)) = state {
@@ -322,6 +320,7 @@ impl Launcher {
             }
             Load::Ready(builds)
         });
+        self.note_releases();
         if ok {
             // Nightlies of one day are ordered by when they came out, known now, and
             // installed builds name their Minecraft version where the list doesn't.
@@ -330,7 +329,6 @@ impl Launcher {
         } else {
             self.picker.builds.invalidate();
         }
-        self.notes.clear();
         self.stale_list = stale_list();
     }
 
@@ -352,45 +350,6 @@ impl Launcher {
             }
             Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
         }
-    }
-
-    fn java_game_started(
-        &mut self,
-        id: String,
-        home: std::path::PathBuf,
-        game: Result<(backend::Launched, horizon_launcher::launch::Vars), String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.starting_client = None;
-        self.starting_instance = None;
-        let stopped = self.take_pre_launch_stop();
-        match game {
-            Ok((launched, vars)) => {
-                self.client_vars = vars;
-                self.client = Some(launched.running);
-                self.client_home = Some(home);
-                self.client_run = Some((id, Instant::now()));
-                self.client_error = account::with_unsaved(None);
-                if stopped {
-                    // Stop was pressed as the game was being created.
-                    self.stop_client();
-                } else {
-                    self.step_aside(cx);
-                }
-            }
-            Err(e) => {
-                if e == account::NoOwner::default().to_string() {
-                    self.owner = Some(false);
-                    self.owner_screen_open = true;
-                    self.client_error = Some(account::NoOwner::default().in_window());
-                } else {
-                    self.client_error = Some(e);
-                }
-                self.client_error = account::with_unsaved(self.client_error.take());
-            }
-        }
-        // No game started: the registry update it stopped runs now.
-        self.update_registry_after_exit();
     }
 
     fn jar_client_started(
@@ -503,9 +462,7 @@ impl Launcher {
                 // A pin may have changed while the instance download was running.
                 let instance = for_instance.then(|| {
                     horizon_launcher::instances::list().iter().any(|i| {
-                        i.java.is_none()
-                            && (i.version.as_ref() == Some(&tag)
-                                || i.held.on.as_ref() == Some(&tag))
+                        i.version.as_ref() == Some(&tag) || i.held.on.as_ref() == Some(&tag)
                     })
                 });
                 let saved = if let Some(target) = manual_target {
@@ -1210,7 +1167,7 @@ pub(crate) mod tests {
     }
 
     /// Runs one window-level status test in a child process: the launcher's homes and page
-    /// environment are process-global, and the specimen page skips startup threads.
+    /// environment are process-global, and the child skips startup threads.
     pub(crate) fn run_status_test(test: &str, marker: &str, initial_name: &str) {
         let root = tempfile::tempdir().unwrap();
         let launcher_home = root.path().join("launcher");
@@ -1235,7 +1192,7 @@ pub(crate) mod tests {
             child.env(name, path);
         }
         let out = child
-            .env("HORIZON_LAUNCHER_PAGE", "specimen")
+            .env("HORIZON_TEST_NO_STARTUP", "1")
             .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
             .env("HORIZON_NO_AUDIO", "1")
             .env("HORIZON_NO_KEYCHAIN", "1")

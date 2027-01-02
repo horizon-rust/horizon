@@ -124,10 +124,7 @@ pub struct Settings {
     /// started with `HORIZON_NO_HEARTBEAT`. On by default, as upstream sends it.
     #[serde(default)]
     pub ping_off: bool,
-    /// The look's flourishes, each on or off (`effects`): glow, gradients, the hover shine.
-    #[serde(default)]
-    pub effects: crate::effects::Effects,
-    /// The player has been through the first-run welcome (theme, accent, effects).
+    /// The player has been through the first-run welcome (theme, accent).
     #[serde(default)]
     pub welcomed: bool,
     /// The player without an account that owns the game has read, once, why the launcher needs
@@ -147,14 +144,6 @@ pub struct Settings {
     /// The accent colour on top of the appearance (`themes::Accent`). Horizon's violet by default.
     #[serde(default)]
     pub accent: crate::themes::Accent,
-    /// How much white the glass look's plates take, in percent (the mockup's Glass, 0 to 16).
-    /// Unset is the mockup's 6.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glass: Option<f32>,
-    /// How much the glass look's plates blur the scene behind them, in px (0 to 48). Unset is
-    /// the mockup's 24.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blur: Option<f32>,
     /// The launcher theme (`themes::theme`): its sky behind the light appearance. Unset is
     /// Horizon's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,10 +152,6 @@ pub struct Settings {
     /// following the mouse less often and resizes baked in the background). Unset is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub performance: Option<bool>,
-    /// Home's background: a picture the player picked, kept in the data folder under this name
-    /// (`themes::keep_background`). Unset shows Horizon's landscape.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<String>,
     /// The window's language. Unset follows the system's (`i18n::Language::system`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<crate::i18n::Language>,
@@ -193,13 +178,16 @@ pub struct Settings {
     /// drops it when it saves: the themes then only start from their own accents again.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub theme_accents: std::collections::BTreeMap<String, crate::themes::Accent>,
-    /// Reduced motion: unset follows the system's, true keeps the launcher still, false lets it
-    /// move even when the system asks for less.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reduce_motion: Option<bool>,
+    /// The player picked an accent for Horizon's own look: it then wins over the instance's
+    /// colour, Violet too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accent_chosen: bool,
     /// A hosted server's port is opened on the router by itself while it runs (`router_port`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub router_port: bool,
+    /// The day (`2026-12-29`) from which Home's What's new shows again, once the player hid it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub news_hidden_until: Option<String>,
 }
 
 /// Writes `bytes` to `path`, owner-only on Unix (`0600`): `settings.json` can hold a proxy's
@@ -522,32 +510,11 @@ impl Settings {
         // below used to be the only one, and it costs a whole `Value` tree (a map node and
         // a string allocation per leaf) plus a second traversal to convert it, for every
         // start. Anything the direct read rejects -- a bad appearance, a non-boolean
-        // effect flag, a non-numeric `glass` -- is exactly what the tolerant
-        // path salvages field by field, so a direct failure falls through to it unchanged
-        // rather than losing the rest. A direct success needs no tidying: every field it
-        // accepted is one the tolerant path would have kept as it stands -- with one
-        // exception. serde reads a struct from a JSON array by position, so the direct
-        // read accepts `"effects": [false, false, false]` as three flags off, where the
-        // tolerant path drops a non-object `effects` and keeps the default (all on). The
-        // forms can only disagree when the direct read turned something off, so a probe
-        // that reads only `effects` as a `Value` runs just then (however the key is
-        // spelled) and sends the array form through the tolerant path as before; an
-        // array that reads to all-on matches the default either way.
-        fn effects_is_array(text: &str) -> bool {
-            #[derive(serde::Deserialize)]
-            struct EffectsForm {
-                effects: Option<serde_json::Value>,
-            }
-            serde_json::from_str::<EffectsForm>(text)
-                .ok()
-                .and_then(|probe| probe.effects)
-                .is_some_and(|v| v.is_array())
-        }
+        // flag -- is exactly what the tolerant path salvages field by field, so a direct
+        // failure falls through to it unchanged rather than losing the rest.
         if let Ok(mut settings) = serde_json::from_str::<Self>(text) {
-            if settings.effects == crate::effects::Effects::ALL || !effects_is_array(text) {
-                look_settings::settle(&mut settings);
-                return Ok(settings);
-            }
+            look_settings::settle(&mut settings);
+            return Ok(settings);
         }
         let mut value = serde_json::from_str::<serde_json::Value>(text)?;
         if let Some(fields) = value.as_object_mut() {
@@ -621,7 +588,6 @@ impl Settings {
             drop_bad::<Option<String>>(fields, "theme");
             drop_bad::<Option<bool>>(fields, "performance");
             drop_bad::<bool>(fields, "router_port");
-            drop_bad::<Option<String>>(fields, "background");
             drop_bad::<Option<bool>>(fields, "mods_auto_update");
             drop_bad::<Option<u64>>(fields, "native_mods_allowed_at");
             // Never ask an older launcher to repeat its global-permission migration.
@@ -635,6 +601,8 @@ impl Settings {
                 );
             }
             drop_bad::<Option<u64>>(fields, "cache_limit_gib");
+            drop_bad::<Option<String>>(fields, "news_hidden_until");
+            drop_bad::<bool>(fields, "accent_chosen");
             // Consents keep the entries that are digest lists; a map that isn't one goes whole.
             match fields.get_mut("native_mod_consents") {
                 Some(serde_json::Value::Object(consents)) => consents.retain(|_, digests| {
@@ -677,18 +645,6 @@ impl Settings {
     /// Whether old versions are deleted after an install.
     pub fn auto_prune(&self) -> bool {
         self.prune_old_versions.unwrap_or(true)
-    }
-    /// The plates' white as a fraction (0 to 0.16): [`glass`](Self::glass) in percent.
-    pub fn glass_tint(&self) -> f32 {
-        self.glass
-            .filter(|v| v.is_finite())
-            .map_or(horizon_theme::glass::TINT, |v| v.clamp(0., 16.) / 100.)
-    }
-    /// The plates' blur in px (0 to 48).
-    pub fn glass_blur(&self) -> f32 {
-        self.blur
-            .filter(|v| v.is_finite())
-            .map_or(horizon_theme::glass::BLUR, |v| v.clamp(0., 48.))
     }
     /// Whether the cheaper scene is on ([`performance`](Self::performance)).
     pub fn performance(&self) -> bool {
@@ -821,7 +777,6 @@ impl Settings {
                     "native_mods_allowed_at"
                         | "native_mod_consents"
                         | "native_consents_migrated"
-                        | "effects"
                         | "theme"
                         | "accent"
                         | "theme_accents"
@@ -844,13 +799,6 @@ impl Settings {
             }
             let mut merged: Self =
                 serde_json::from_value(Value::Object(merged)).map_err(|e| e.to_string())?;
-            // Each effect switch can be edited independently.
-            for (flag, _, _) in crate::effects::Effects::LIST {
-                let value = self.effects.get(flag);
-                if value != baseline.effects.get(flag) {
-                    merged.effects.set(flag, value);
-                }
-            }
             merged.merge_theme_edits(baseline, self);
             // A migration refused by the disk at startup must not restore stale grants.
             merged.native_consents_migrated |= self.native_consents_migrated;
@@ -955,27 +903,23 @@ mod tests {
         let file = dir.join("settings.json");
         fs::write(
             &file,
-            r#"{"keep_versions":3,"show_outdated_versions":true,"effects":{"glow":false,"sheen":true}}"#,
+            r#"{"keep_versions":3,"show_outdated_versions":true}"#,
         )
         .unwrap();
         let mut window = Settings::load_from(&file);
         let mut baseline = window.clone();
         Settings::edit_in(dir, |saved| {
             saved.keep_versions = Some(6);
-            saved.effects.sheen = false;
             Ok(true)
         })
         .unwrap();
 
         window.show_outdated_versions = false;
-        window.effects.glow = true;
         window.save_changes_in(dir, &mut baseline).unwrap();
 
         let saved = Settings::load_from(&file);
         assert_eq!(saved.keep_versions, Some(6));
         assert!(!saved.show_outdated_versions);
-        assert!(saved.effects.glow);
-        assert!(!saved.effects.sheen);
     }
 
     #[test]
@@ -987,7 +931,7 @@ mod tests {
         let mut window = Settings {
             theme: Some("first_light".into()),
             accent: Accent::RED,
-            theme_accents: [("nord".into(), Accent::BLUE)].into(),
+            theme_accents: [("sunrise".into(), Accent::BLUE)].into(),
             ..Settings::default()
         };
         window.save_in(dir).unwrap();
@@ -996,7 +940,7 @@ mod tests {
             saved
                 .theme_accents
                 .insert("first_light".into(), Accent::RED);
-            saved.theme = Some("nord".into());
+            saved.theme = Some("sunrise".into());
             saved.accent = Accent::BLUE;
             Ok(true)
         })
@@ -1006,7 +950,7 @@ mod tests {
         window.save_changes_in(dir, &mut baseline).unwrap();
 
         let saved = Settings::load_from(&dir.join("settings.json"));
-        assert_eq!(saved.theme.as_deref(), Some("nord"));
+        assert_eq!(saved.theme.as_deref(), Some("sunrise"));
         assert_eq!(saved.accent, Accent::BLUE);
         assert_eq!(
             starting_accent(Some("first_light"), &saved.theme_accents),
@@ -1023,14 +967,14 @@ mod tests {
         let mut window = Settings {
             theme: Some("first_light".into()),
             accent: Accent::RED,
-            theme_accents: [("nord".into(), Accent::BLUE)].into(),
+            theme_accents: [("sunrise".into(), Accent::BLUE)].into(),
             ..Settings::default()
         };
         window.save_in(dir).unwrap();
         let mut baseline = window.clone();
         Settings::edit_in(dir, |saved| {
             saved.accent = Accent::GREEN;
-            saved.theme_accents.insert("nord".into(), Accent::TEAL);
+            saved.theme_accents.insert("sunrise".into(), Accent::TEAL);
             Ok(true)
         })
         .unwrap();
@@ -1038,12 +982,12 @@ mod tests {
         window
             .theme_accents
             .insert("first_light".into(), Accent::RED);
-        window.theme = Some("nord".into());
+        window.theme = Some("sunrise".into());
         window.accent = Accent::BLUE;
         window.save_changes_in(dir, &mut baseline).unwrap();
 
         let saved = Settings::load_from(&dir.join("settings.json"));
-        assert_eq!(saved.theme.as_deref(), Some("nord"));
+        assert_eq!(saved.theme.as_deref(), Some("sunrise"));
         assert_eq!(saved.accent, Accent::TEAL);
         assert_eq!(window.accent, Accent::TEAL);
         assert_eq!(
@@ -1058,11 +1002,11 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let dir = home.path();
-        // Back on nord, which still remembers the color it had when it was last left.
+        // Back on sunrise, which still remembers the color it had when it was last left.
         let mut window = Settings {
-            theme: Some("nord".into()),
+            theme: Some("sunrise".into()),
             accent: Accent::BLUE,
-            theme_accents: [("nord".into(), Accent::BLUE)].into(),
+            theme_accents: [("sunrise".into(), Accent::BLUE)].into(),
             ..Settings::default()
         };
         window.save_in(dir).unwrap();
@@ -1180,7 +1124,7 @@ mod tests {
         let s = Settings::parse(
             r##"{"game_args":"--x","proxy":42,"keep_versions":"many","ping_off":"no",
                 "partner_seen_secs":-3,"minecraft_dir":7,
-                "native_mod_consents":{"maps":["aaa"],"hud":"bbb"},"theme":"nord"}"##,
+                "native_mod_consents":{"maps":["aaa"],"hud":"bbb"},"theme":"sunrise"}"##,
         );
         assert_eq!(s.game_args, "--x");
         assert_eq!(s.proxy, None);
@@ -1188,7 +1132,7 @@ mod tests {
         assert!(!s.ping_off);
         assert_eq!(s.partner_seen_secs, 0);
         assert_eq!(s.minecraft_dir, None);
-        assert_eq!(s.theme.as_deref(), Some("nord"));
+        assert_eq!(s.theme.as_deref(), Some("sunrise"));
         assert_eq!(s.native_mod_consents.len(), 1);
         assert!(s.native_mod_consents["maps"].contains("aaa"));
         // A mistyped migration flag counts as migrated, never as not-yet-migrated.
@@ -1330,5 +1274,16 @@ mod tests {
             Settings::parse(r#"{"show_outdated_versions": "yes", "install_new_versions": false}"#);
         assert!(!parsed.show_outdated_versions);
         assert!(!parsed.auto_install());
+    }
+}
+
+#[cfg(test)]
+mod news_tests {
+    use super::Settings;
+
+    #[test]
+    fn a_bad_hidden_news_day_keeps_the_other_settings() {
+        let s = Settings::parse(r#"{"game_args":"--x","news_hidden_until":7}"#);
+        assert_eq!((s.game_args.as_str(), s.news_hidden_until), ("--x", None));
     }
 }

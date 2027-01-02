@@ -107,7 +107,8 @@ pub(super) enum PendingConsent {
 }
 
 impl PendingConsent {
-    /// The default instance in the preview and isolated consent tests.
+    /// The default instance, in the consent tests.
+    #[cfg(test)]
     pub(super) fn build(mods: Vec<NamedMod>, home: PathBuf) -> Self {
         Self::build_for(
             mods,
@@ -291,12 +292,6 @@ mod tests {
             "fast_ore", "Fast Ore",
         ))));
         assert_eq!(browse.name(), "Fast Ore");
-
-        let palette = PendingConsent::Install(InstallRequest::Palette(Box::new(sample_project(
-            "hitbox_plus",
-            "Hitbox Plus",
-        ))));
-        assert_eq!(palette.name(), "Hitbox Plus");
 
         let blank_title = PendingConsent::Install(InstallRequest::Browse(Box::new(
             sample_project("fast_ore", "   "),

@@ -41,14 +41,6 @@ pub(super) struct Cli {
     pub(super) command: Option<Cmd>,
 }
 #[derive(Subcommand)]
-pub(super) enum JavaCmd {
-    /// The Java runtimes Horizon downloaded from Mojang and the ones installed on this computer
-    List,
-    /// Download Mojang's Java runtime: a major (8, 16, 17, 21, 25) or a component name from a
-    /// version's JSON (java-runtime-delta)
-    Install { java: String },
-}
-#[derive(Subcommand)]
 pub(super) enum RustCmd {
     /// Whether it is installed, its version and whether this computer can link with it
     Status,
@@ -213,55 +205,6 @@ pub(super) enum InstanceCmd {
         /// The instance to copy (its name or id)
         #[arg(long)]
         copy: Option<String>,
-        /// Make a Minecraft: Java Edition instance of this version (1.21.4, latest or
-        /// latest-snapshot) instead of a Horizon one
-        #[arg(long, conflicts_with = "copy")]
-        minecraft: Option<String>,
-        /// With this mod loader: fabric, quilt, forge or neoforge
-        #[arg(long, requires = "minecraft")]
-        loader: Option<String>,
-        /// The loader's version (default: its newest stable one)
-        #[arg(long, requires = "loader")]
-        loader_version: Option<String>,
-    },
-    /// The versions of Minecraft: Java Edition a Java instance can play, the newest first
-    Versions {
-        /// Snapshots too
-        #[arg(long)]
-        snapshots: bool,
-        /// Old betas and alphas too
-        #[arg(long)]
-        old: bool,
-    },
-    /// A Java instance's Java: its own Java home or the automatic pick, memory and JVM arguments
-    Java {
-        instance: String,
-        /// A Java home to run it on
-        #[arg(long, conflicts_with = "auto")]
-        home: Option<PathBuf>,
-        /// Go back to the Java the version needs, picked or downloaded by the launcher
-        #[arg(long)]
-        auto: bool,
-        /// The most memory the game may use, in MiB
-        #[arg(long)]
-        memory: Option<u32>,
-        /// Extra JVM arguments (one string; "" clears them)
-        #[arg(long, allow_hyphen_values = true)]
-        args: Option<String>,
-        /// The game window's size, as 1280x720; "default" goes back to the game's own
-        #[arg(long)]
-        window: Option<String>,
-    },
-    /// A Java instance's mod loader: fabric, quilt, forge or neoforge, or none. --list shows its versions
-    Loader {
-        instance: String,
-        loader: String,
-        /// The loader's version (default: its newest stable one)
-        #[arg(long)]
-        version: Option<String>,
-        /// List the loader's versions for the instance's Minecraft instead
-        #[arg(long, conflicts_with = "version")]
-        list: bool,
     },
     /// Rename an instance (its folder stays)
     Rename { instance: String, name: String },
@@ -314,7 +257,7 @@ pub(super) enum InstanceCmd {
     /// starts only if it succeeds), a wrapper it runs through (`nice -n 5`), environment
     /// variables ("NAME=value NAME2=value") and a shell command after it exits. An empty value
     /// clears one. The game and the commands also get INST_NAME, INST_ID, INST_DIR,
-    /// INST_MC_DIR and, for a Java instance, INST_JAVA. On Linux, also GameMode, MangoHud and
+    /// INST_MC_DIR. On Linux, also GameMode, MangoHud and
     /// the dedicated graphics card, when the computer has them
     Launch {
         instance: String,
@@ -354,35 +297,6 @@ pub(super) enum InstanceCmd {
         /// The instance a pack goes into
         #[arg(long)]
         instance: Option<String>,
-        /// A .mrpack becomes a Minecraft: Java Edition instance with its Minecraft version, mod
-        /// loader, mods and overrides, instead of a Horizon instance or a Modpacks import
-        #[arg(long)]
-        java: bool,
-    },
-    /// List the instances other launchers keep (Prism Launcher, MultiMC, the official
-    /// launcher, the CurseForge app, the Modrinth App), read without changing anything there
-    Others {
-        /// Look in this folder instead: a launcher's folder, a folder of instances (its
-        /// instances/, the CurseForge app's Instances) or one instance
-        #[arg(long)]
-        folder: Option<PathBuf>,
-    },
-    /// Copy another launcher's instance into a new Java instance: its Minecraft version and its
-    /// game folder (worlds, mods, packs, options); the other launcher's copy stays as it is
-    CopyFrom {
-        /// Its name, as `instance others` lists it
-        name: String,
-        /// Look in this folder instead: a launcher's folder, a folder of instances (its
-        /// instances/, the CurseForge app's Instances) or one instance
-        #[arg(long)]
-        folder: Option<PathBuf>,
-        /// The new instance's name (default: the same)
-        #[arg(long = "as")]
-        new_name: Option<String>,
-        /// The Minecraft version it plays, when its launcher doesn't say (the CurseForge app,
-        /// the Modrinth App)
-        #[arg(long)]
-        minecraft: Option<String>,
     },
 }
 
@@ -554,8 +468,7 @@ pub(super) enum ModsCmd {
         #[arg(long)]
         instance: Option<String>,
     },
-    /// Search for packs Horizon loads, or for what a Java instance runs (made for its
-    /// Minecraft version and loader). On Modrinth, '#slug' or '#id' finds that one project,
+    /// Search for packs Horizon loads. On Modrinth, '#slug' or '#id' finds that one project,
     /// unlisted ones too
     Search {
         text: Vec<String>,
@@ -583,9 +496,8 @@ pub(super) enum ModsCmd {
         source: SourceArg,
     },
     /// Install a pack and what it needs into an instance, by its id or slug (checksums
-    /// checked); a Java mod is ported into horizon-mods and turned on (a Java instance gets the
-    /// jar made for its version and loader in mods/); a modpack is imported as an instance of
-    /// its own; a data pack goes into the world `--world` names
+    /// checked); a Java mod is ported into horizon-mods and turned on; a modpack is imported as
+    /// an instance of its own; a data pack goes into the world `--world` names
     Install {
         project: String,
         /// Install the project's data pack into this world of the instance (its name or folder)
@@ -661,15 +573,14 @@ pub(super) enum ModsCmd {
         instance: Option<String>,
     },
     /// Turn on a mod the browser installed (horizon-mods.txt; the game's Mods screen has no
-    /// switch; in a Java instance, its file loses `.disabled`)
+    /// switch)
     Enable {
         project: String,
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
     },
-    /// Turn off a mod the browser installed; it stays installed (in a Java instance, as
-    /// `<file>.disabled`)
+    /// Turn off a mod the browser installed; it stays installed
     Disable {
         project: String,
         /// The instance (default: the selected one)
@@ -771,8 +682,7 @@ pub(super) enum Cmd {
         allow_jar_downloads: bool,
         #[arg(long, help = "Installed version to play (default: instance version)")]
         version: Option<String>,
-        /// The instance to play (its name or id; default: the selected one). A Java instance
-        /// starts its Minecraft: Java Edition, downloaded with its Java the first time
+        /// The instance to play (its name or id; default: the selected one)
         #[arg(long)]
         instance: Option<String>,
         /// Open or create this world (a folder under saves) at once
@@ -914,8 +824,7 @@ pub(super) enum Cmd {
     /// "default" removes it), while-playing stay|minimize|hide (what the window does while the game runs), language
     /// system|en|fr|ru|de|zh|es|uk|pl (the window's language; system follows the computer's), accent
     /// violet|blue|teal|green|amber|red|pink|#rrggbb|DEGREES (a named accent, any colour, or any
-    /// hue), background PATH (a picture behind Home; "default"
-    /// shows Horizon's landscape), cache-limit-gib N (managed cache limit
+    /// hue), cache-limit-gib N (managed cache limit
     /// in GiB: 10, 25 (default), 50, 100; 0 disables automatic cleanup)
     Settings {
         #[arg(value_parser = SETTING_KEYS)]
@@ -924,8 +833,8 @@ pub(super) enum Cmd {
         #[arg(requires = "key")]
         value: Option<String>,
     },
-    /// Show or set the extra arguments the game starts with (for example --server-thread);
-    /// quotes group a word with spaces in it
+    /// Show or set the extra game arguments (for example --server-thread) of instances that
+    /// have none of their own in their settings; quotes group a word with spaces in it
     GameArgs {
         /// Omit to show the current arguments
         #[arg(allow_hyphen_values = true)]
@@ -1005,11 +914,6 @@ pub(super) enum Cmd {
     Packs {
         #[command(subcommand)]
         action: Option<PacksCmd>,
-    },
-    /// Java for Minecraft: Java Edition instances: list the runtimes, download Mojang's
-    Java {
-        #[command(subcommand)]
-        action: Option<JavaCmd>,
     },
     /// The screenshots F2 took in an instance: list, delete
     Screenshots {

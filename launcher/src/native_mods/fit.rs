@@ -876,6 +876,7 @@ fn update_headline(build: &str, total: usize, off: usize, trials: usize) -> Stri
 /// What updating to `build` does to the instance's `total` native mods, said before anything is
 /// downloaded (design-fit §10.1). Name the mods that will be switched off and those only the
 /// build can tell about (`untested`).
+#[cfg(test)]
 pub fn update_summary(build: &str, total: usize, off: &[LeftOut], untested: &[String]) -> String {
     update_preview(build, total, off, untested, false)
 }

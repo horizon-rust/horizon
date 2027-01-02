@@ -22,7 +22,7 @@ pub(super) fn goes_forward(
 ) -> bool {
     updates
         .get(&(entry.source, entry.project.clone()))
-        .is_some_and(|offer| !offer.back && offer.held_by.is_none())
+        .is_some_and(|offer| !offer.back)
 }
 
 pub(super) fn confirm_pack(
@@ -99,29 +99,22 @@ impl Launcher {
             return;
         }
         let tx = self.mods.tx.clone();
-        let java = self.mods.java.clone();
         let home = self.mods.home();
         std::thread::spawn(move || {
             // One for all of them: each would read the game's mod calls again.
-            let _game = java
-                .is_none()
-                .then(|| horizon_launcher::game_shader_api::for_home(&home));
+            let _game = horizon_launcher::game_shader_api::for_home(&home);
             let mut found = HashMap::new();
             for e in entries {
-                // A Horizon row whose file is missing offers Remove, not an update. (A Java
-                // instance's jar turned off is renamed: its recorded file isn't there.)
-                if java.is_none() && installed::file_missing(&home, &e) {
+                // A row whose file is missing offers Remove, not an update.
+                if installed::file_missing(&home, &e) {
                     continue;
                 }
                 let Some(source) = browser::source(e.source) else {
                     continue;
                 };
-                let newer = match &java {
-                    Some(target) => java_instance::offer_for(&*source, target, &home, &e),
-                    None => installed::update_for(&*source, &home, &e)
-                        .map(|v| v.map(|v| installed::Offer::new(&e, &v))),
-                };
-                if let Ok(Some(offer)) = newer {
+                let newer = installed::update_for(&*source, &home, &e);
+                if let Ok(Some(v)) = newer {
+                    let offer = installed::Offer::new(&e, &v);
                     found.insert(
                         (e.source, e.project),
                         UpdateOffer {
@@ -148,7 +141,7 @@ impl Launcher {
             .installed
             .iter()
             .filter(|e| goes_forward(&self.mods.updates, e))
-            .filter(|e| self.mods.java.is_some() || !installed::file_missing(&home, e))
+            .filter(|e| !installed::file_missing(&home, e))
             .collect();
         todo.dedup_by(|a, b| a.source == b.source && a.project == b.project);
         todo
@@ -170,7 +163,6 @@ impl Launcher {
         self.mods.busy = Some(("all".into(), tr("Updating…").into(), 0.));
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
-        let java = self.mods.java.clone();
         let instance = self
             .selected_instance()
             .map_or_else(|| tr("Horizon").to_owned(), |i| i.name.clone());
@@ -200,7 +192,7 @@ impl Launcher {
                         )
                     })
                     .and_then(|source| {
-                        if reviews_resource_pack(entry.kind, entry.source, java.as_ref()) {
+                        if reviews_resource_pack(entry.kind, entry.source) {
                             return installed::update_modrinth_resource_pack(
                                 &*source,
                                 &entry,
@@ -220,19 +212,13 @@ impl Launcher {
                             );
                         }
                         let p = source.project(&entry.project)?;
-                        if p.kind != entry.kind || !can_install_in(p.kind, p.source, java.as_ref())
-                        {
+                        if p.kind != entry.kind {
                             return Err(tr(
                                 "This pack cannot be installed in the selected instance.",
                             )
                             .into());
                         }
-                        match &java {
-                            Some(target) => {
-                                java_instance::install(&*source, target, &p, &home, &step)
-                            }
-                            None => installed::update(&*source, &p, &home, &step),
-                        }
+                        installed::update(&*source, &p, &home, &step)
                     });
                 match updated {
                     Ok(entries) => {
@@ -285,16 +271,7 @@ impl Launcher {
             return;
         };
         let (source, id) = request.item();
-        if !can_install_in(kind, source, self.mods.java.as_ref()) {
-            self.mods.message = Some(Err(tr(
-                "This pack cannot be installed in the selected instance.",
-            )
-            .into()));
-            return;
-        }
-        if matches!(request, InstallRequest::Installed(..))
-            && reviews_resource_pack(kind, source, self.mods.java.as_ref())
-        {
+        if matches!(request, InstallRequest::Installed(..)) && reviews_resource_pack(kind, source) {
             if let Some(entry) = self
                 .mods
                 .installed
@@ -336,7 +313,6 @@ impl Launcher {
                     self.mods.about(p).and_then(|a| a.offer.clone())
                 }
                 InstallRequest::Earlier(_, offer) => Some(offer.as_ref().clone()),
-                InstallRequest::Palette(_) => self.mods.palette_offers.get(id).cloned(),
                 InstallRequest::Installed(..) => None,
             };
             if offer.is_none() && !matches!(request, InstallRequest::Installed(..)) {
@@ -364,8 +340,7 @@ impl Launcher {
         let known = match request {
             InstallRequest::Browse(p)
             | InstallRequest::Earlier(p, _)
-            | InstallRequest::Companion(p)
-            | InstallRequest::Palette(p) => Some(*p),
+            | InstallRequest::Companion(p) => Some(*p),
             InstallRequest::Installed(..) => None,
         };
         self.mods.message = None;
@@ -398,7 +373,6 @@ impl Launcher {
             .map(|tag| backend::resources(tag));
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
-        let java = self.mods.java.clone();
         let instance = self
             .selected_instance()
             .map_or_else(|| "Horizon".to_string(), |i| i.name.clone());
@@ -420,24 +394,10 @@ impl Launcher {
                         Some(p) => p,
                         None => source.project(&id)?,
                     };
-                    if p.kind != kind || !can_install_in(p.kind, p.source, java.as_ref()) {
+                    if p.kind != kind {
                         return Err(
                             tr("This pack cannot be installed in the selected instance.").into(),
                         );
-                    }
-                    if let Some(target) = java.as_ref().filter(|t| t.takes(p.kind)) {
-                        let done = java_instance::install(&*source, target, &p, &home, &progress)?;
-                        let (main, deps) = split_installed_names(&done, &p.id);
-                        return Ok(match deps {
-                            Some(deps) => trf(
-                                "Installed {main} and dependencies ({deps}), checksums checked.",
-                                &[("main", &main), ("deps", &deps)],
-                            ),
-                            None => trf(
-                                "Installed {mods}, checksums checked.",
-                                &[("mods", &main)],
-                            ),
-                        });
                     }
                     if p.kind == PackKind::DataPack {
                         let (world, name) = world.ok_or_else(|| {
@@ -671,9 +631,9 @@ pub(crate) struct AutoTarget {
 /// profile, whose pack pins its mods.
 fn auto_context(instance: &instances::Instance) -> Option<horizon::auto::Context> {
     let pack = instance.id.starts_with("pack:") || instance.id.starts_with("port:");
-    let (false, None) = (pack, &instance.java) else {
+    if pack {
         return None;
-    };
+    }
     Some(horizon::auto::Context {
         in_pack: horizon::auto::in_pack(&instance.home),
     })

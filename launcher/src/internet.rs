@@ -212,9 +212,10 @@ impl Launcher {
         self.internet.asking_token = false;
         self.internet.message = match account::keychain().set(tailscale::TOKEN_KEY, &token) {
             Ok(()) if account::keychain().persistent() => None,
-            Ok(()) => Some(Ok(
-                "No keychain here: the token is kept until the launcher closes.".into(),
-            )),
+            Ok(()) => Some(Ok(tr(
+                "No keychain here: the token is kept until the launcher closes.",
+            )
+            .into())),
             Err(e) => Some(Err(e)),
         };
         self.internet.token = Some(Some(token));
@@ -296,141 +297,6 @@ impl Launcher {
             this.internet.copied = Some((text.clone(), Instant::now()));
             cx.notify();
         }))
-    }
-
-    pub(super) fn internet_panel(&mut self, port: u16, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let mut panel = plate(&t)
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(20.))
-            .child(caps(tr("Friends over the internet · Tailscale")).text_color(t.muted));
-        let line = |s: String| text(theme::CAPTION).text_color(t.muted).child(s);
-        let check = button("ts-check", "Check again", Kind::Ghost, &t).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
-                this.internet_refresh();
-                cx.notify();
-            },
-        ));
-        match self.internet.state.clone() {
-            None => return panel.child(line(tr("Looking for Tailscale…").into())),
-            Some(State::Missing) => {
-                return panel
-                    .child(text(theme::UI).text_color(t.ink).child(tr(
-                        "Tailscale lets friends anywhere join without opening your router to the internet. It's free: install it, sign in, then invite them here.",
-                    )))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                button("ts-install", "Install Tailscale", Kind::Secondary, &t)
-                                    .bg(t.plate)
-                                    .on_click(|_, _, cx| cx.open_url(tailscale::install_url())),
-                            )
-                            .child(check),
-                    );
-            }
-            Some(State::Off(why)) => {
-                let open = button("ts-open", "Open Tailscale", Kind::Secondary, &t)
-                    .bg(t.plate)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Err(e) = this.start_tailscale() {
-                            this.internet.message = Some(Err(e));
-                        }
-                        this.internet.read = None;
-                        cx.notify();
-                    }));
-                panel = panel
-                    .child(text(theme::UI).text_color(t.ink).child(tr(
-                        "Tailscale is installed but not running. Open it and switch it on.",
-                    )))
-                    .when(!why.is_empty(), |d| d.child(line(why)))
-                    .child(div().flex().gap(px(8.)).child(open).child(check));
-                return self.internet_message(panel);
-            }
-            Some(State::SignedOut { auth_url }) => {
-                let sign_in = button("ts-login", "Sign in to Tailscale", Kind::Secondary, &t)
-                    .bg(t.plate)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        match &auth_url {
-                            Some(url) => cx.open_url(url),
-                            None => {
-                                if let Err(e) = this.start_tailscale() {
-                                    this.internet.message = Some(Err(e));
-                                }
-                            }
-                        }
-                        this.internet.read = None;
-                        cx.notify();
-                    }));
-                panel = panel
-                    .child(text(theme::UI).text_color(t.ink).child(tr(
-                        "Tailscale is installed. Sign in with your own account in Tailscale (Horizon never sees it), then come back here.",
-                    )))
-                    .when(cfg!(target_os = "linux"), |d| {
-                        d.child(line(
-                            tr("On Linux, Sign in asks for your password to start Tailscale, then opens its sign-in page.")
-                                .into(),
-                        ))
-                    })
-                    .child(div().flex().gap(px(8.)).child(sign_in).child(check));
-                return self.internet_message(panel);
-            }
-            Some(State::Running(_)) => {}
-        }
-        let node = self.internet.node().cloned().unwrap_or_default();
-        let address = node.address(port);
-        let ip = node.ipv4().unwrap_or_default().to_string();
-        let mut where_ = div().flex().flex_col().gap(px(6.)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    text(theme::TITLE)
-                        .font_family(theme::MONO)
-                        .text_color(t.ink)
-                        .child(address.clone()),
-                )
-                .child(self.copy_button("ts-copy", address, Kind::Secondary, cx)),
-        );
-        if node.magic_dns && !ip.is_empty() {
-            let ip_port = if port == 25565 {
-                ip.clone()
-            } else {
-                format!("{ip}:{port}")
-            };
-            where_ = where_.child(line(trf(
-                "Or {address}. Friends type it in Multiplayer, Add Server, once this computer is shared with them and Tailscale runs on theirs.",
-                &[("address", &ip_port)],
-            )));
-        } else {
-            where_ = where_.child(line(
-                tr("Friends type it in Multiplayer, Add Server, once this computer is shared with them and Tailscale runs on theirs.")
-                    .into(),
-            ));
-        }
-        panel = panel.child(where_);
-        panel = panel.child(
-            div()
-                .pt(px(12.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    text(theme::UI)
-                        .text_color(t.ink)
-                        .child(tr("Invite a friend")),
-                )
-                .child(self.invite_section(&ip, port, cx)),
-        );
-        panel = panel.child(line(
-            tr("Horizon never turns on Funnel: the server isn't put on the public internet, only shared with the people you invite.")
-                .into(),
-        ));
-        self.internet_message(panel)
     }
 
     /// The glass Servers page's "Over the internet" (the mockup's): the Tailscale address once it
@@ -564,12 +430,9 @@ impl Launcher {
     }
 
     fn internet_message(&self, panel: Div) -> Div {
-        let t = self.theme;
         match &self.internet.message {
-            Some(Ok(m)) => {
-                panel.child(text(theme::CAPTION).text_color(t.ink_soft).child(m.clone()))
-            }
-            Some(Err(e)) => panel.child(text(theme::CAPTION).text_color(t.danger).child(e.clone())),
+            Some(Ok(note)) => panel.child(crate::glass_ui::card_note(note.clone())),
+            Some(Err(e)) => panel.child(crate::glass_ui::error_line(e.clone())),
             None => panel,
         }
     }
@@ -718,7 +581,7 @@ impl Launcher {
                 }
                 d = d.child(rows);
             }
-            Some(Err(e)) => d = d.child(text(theme::CAPTION).text_color(t.danger).child(e)),
+            Some(Err(e)) => d = d.child(crate::glass_ui::error_line(e)),
             _ => {}
         }
 

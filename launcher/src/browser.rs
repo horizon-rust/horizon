@@ -12,7 +12,6 @@ pub mod horizon;
 pub mod images;
 pub mod installed;
 pub mod java;
-pub mod java_instance;
 pub mod modrinth;
 
 pub use details::{Dependency, DependencyKind};
@@ -238,8 +237,8 @@ pub struct Version {
     /// Structured dependencies (required, optional, incompatible).
     pub dependencies: Vec<Dependency>,
     /// Required dependencies pinned to one version, as `(project id, version id)` on the same
-    /// source (Modrinth's `version_id`). Only a Java instance's installer honours them
-    /// ([`java_instance::plan`]); elsewhere they block the version ([`Version::why_blocked`]).
+    /// source (Modrinth's `version_id`). They block the version
+    /// ([`Version::why_blocked`]).
     pub pinned: Vec<(String, String)>,
     /// Why this version can't be downloaded from here (CurseForge authors can forbid it).
     pub blocked: Option<String>,
@@ -357,9 +356,6 @@ pub trait Source: Send + Sync {
 /// What the launcher says wherever CurseForge would be.
 pub const CURSEFORGE_UNAVAILABLE: &str =
     "CurseForge search and downloads are unavailable in the mod browser.";
-/// What another source answers for shader packs: Horizon's own are on its registry only.
-pub const SHADERS_ON_HORIZON: &str =
-    "Horizon's shader packs are on Horizon's registry: pick Horizon.";
 const SHADER_LOADERS: [&str; 2] = ["iris", "optifine"];
 
 /// The sources this launcher uses: Modrinth and Horizon's registry. CurseForge is retained

@@ -15,6 +15,13 @@ pub(super) struct Multiplayer {
     /// The game folder the list is of, and the list as last read with each picture decoded.
     home: Option<PathBuf>,
     pub(super) list: Vec<(Server, Option<Arc<Image>>)>,
+    /// The servers joined from the instance, the last first (`server_history`).
+    pub(super) joined: Vec<horizon_launcher::server_history::Joined>,
+    /// `latest.log`'s time when the logs were last read: they are read again only once the
+    /// game has written since.
+    logged: Option<Option<std::time::SystemTime>>,
+    /// The number of the latest read of the logs: an older one's answer is dropped.
+    history: u64,
     fresh: bool,
     /// Whether a read of `home` has arrived: until then the list is empty, not read.
     arrived: bool,
@@ -113,6 +120,17 @@ impl Launcher {
             &self.links.official_server_previous,
         );
         let read = self.multiplayer.reads.ask();
+        let of = home.clone();
+        let logged = std::fs::metadata(home.join("logs/latest.log"))
+            .and_then(|m| m.modified())
+            .ok();
+        let joined = (self.multiplayer.logged.replace(logged) != Some(logged)).then(|| {
+            let logs = home.clone();
+            (cx.background_executor())
+                .spawn(async move { horizon_launcher::server_history::joined(&logs) })
+        });
+        self.multiplayer.history += u64::from(joined.is_some());
+        let history = self.multiplayer.history;
         let task = cx.background_executor().spawn(async move {
             server_list::List::load(&home)
                 .servers()
@@ -133,6 +151,17 @@ impl Launcher {
                     this.multiplayer.list = list;
                     this.multiplayer.fresh = true;
                     this.multiplayer.arrived = true;
+                    cx.notify();
+                }
+            });
+            let Some(joined) = joined else {
+                return;
+            };
+            let joined = joined.await;
+            let _ = this.update(cx, |this, cx| {
+                let latest = this.multiplayer.history == history;
+                if latest && this.multiplayer.home.as_ref() == Some(&of) {
+                    this.multiplayer.joined = joined;
                     cx.notify();
                 }
             });
@@ -185,171 +214,5 @@ impl Launcher {
         self.multiplayer
             .arrived
             .then_some(self.multiplayer.list.len())
-    }
-
-    /// Home's Multiplayer tab, for the selected instance: its button (beside the tabs) and its
-    /// list.
-    pub(super) fn multiplayer_section(&mut self, cx: &mut Context<Self>) -> Option<(Div, Div)> {
-        let t = self.theme;
-        let home = self.selected_instance()?.home.clone();
-        self.load_servers(home, cx);
-        let actions = div().child(tab_action("server-add", "Add server", &t).on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.multiplayer.adding = !this.multiplayer.adding;
-                this.multiplayer.error = None;
-                if this.multiplayer.adding {
-                    this.servers.focus_soon = Some(Field::ServerAddress);
-                }
-                cx.notify();
-            }),
-        ));
-        let mut section = div().flex().flex_col().gap(px(8.));
-        if let Some(e) = self.multiplayer.error.clone() {
-            section = section.child(notice(e, &t));
-        }
-        if self.multiplayer.adding {
-            section = section.child(
-                plate(&t)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .child(self.field(Field::ServerName, tr("Minecraft Server"), 220., cx))
-                    .child(self.field(Field::ServerAddress, "play.example.com", 300., cx))
-                    .child(button("server-save", "Add", Kind::Secondary, &t).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.add_server();
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
-        let list = self.multiplayer.list.clone();
-        if list.is_empty() && !self.multiplayer.adding {
-            section = section.child(text(theme::CAPTION).text_color(t.muted).child(tr(
-                "No servers yet: add one here or in the game's Multiplayer screen.",
-            )));
-        }
-        for (i, (server, icon)) in list.into_iter().enumerate() {
-            section = section.child(self.server_row(i, server, icon, cx));
-        }
-        Some((actions, section))
-    }
-
-    fn server_row(
-        &mut self,
-        i: usize,
-        server: Server,
-        icon: Option<Arc<Image>>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let t = self.theme;
-        let picture = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(48.))
-            .bg(t.well);
-        let picture = match icon {
-            Some(image) => picture.child(gpui::img(image).size(px(44.))),
-            None => picture.child(blocks::icon("server", 22., t.muted)),
-        };
-        let mut actions = div().flex().items_center().gap(px(6.));
-        let current = self.multiplayer.current();
-        if current && self.multiplayer.confirm_remove == Some(i) {
-            let gone = server.clone();
-            actions = actions
-                .child(
-                    text(theme::CAPTION)
-                        .text_color(t.danger)
-                        .child(tr("Remove it from the list?")),
-                )
-                .child(
-                    button(
-                        SharedString::from(format!("server-keep-{i}")),
-                        "Keep",
-                        Kind::Ghost,
-                        &t,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.multiplayer.confirm_remove = None;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    button(
-                        SharedString::from(format!("server-remove-{i}")),
-                        "Remove",
-                        Kind::Secondary,
-                        &t,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.remove_server(i, &gone);
-                            cx.notify();
-                        },
-                    )),
-                );
-        } else {
-            let ip = server.ip.clone();
-            let busy = !self.can_join_selected();
-            let join = button(
-                SharedString::from(format!("server-join-{i}")),
-                "Join",
-                Kind::Secondary,
-                &t,
-            );
-            let join = if busy { disabled(join) } else { join };
-            let delete = button(
-                SharedString::from(format!("server-delete-{i}")),
-                "Remove",
-                Kind::Ghost,
-                &t,
-            );
-            let delete = match current {
-                true => delete.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.multiplayer.confirm_remove = Some(i);
-                    cx.notify();
-                })),
-                false => disabled(delete),
-            };
-            actions = actions
-                .child(
-                    join.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.quick_play("--server", ip.clone());
-                        cx.notify();
-                    })),
-                )
-                .child(delete);
-        }
-        plate(&t)
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .px(px(14.))
-            .py(px(10.))
-            .child(picture)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        blocks::pixel(15., FontWeight::MEDIUM)
-                            .text_color(t.ink)
-                            .truncate()
-                            .child(server.name.clone()),
-                    )
-                    .child(
-                        text(theme::CAPTION)
-                            .text_color(t.muted)
-                            .truncate()
-                            .child(server.ip.clone()),
-                    ),
-            )
-            .child(actions)
     }
 }

@@ -18,7 +18,6 @@
 
 use horizon_launcher::backend::Settings;
 use horizon_launcher::i18n::{tr_in, Language};
-use horizon_launcher::minecraft_versions::Versions;
 use horizon_launcher::{instances, servers, worlds};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -172,12 +171,10 @@ struct Sizes {
     accounts: usize,
     locales: usize,
     keys_per_locale: usize,
-    versions: usize,
     consent_mods: usize,
     theme_accents: usize,
     settings_inner: u64,
     config_inner: u64,
-    versions_inner: u64,
     synthetic_inner: u64,
     real_inner: u64,
 }
@@ -192,12 +189,10 @@ impl Sizes {
                 accounts: 4,
                 locales: 2,
                 keys_per_locale: 200,
-                versions: 80,
                 consent_mods: 30,
                 theme_accents: 3,
                 settings_inner: 2,
                 config_inner: 2,
-                versions_inner: 2,
                 synthetic_inner: 1,
                 real_inner: 5,
             }
@@ -209,12 +204,10 @@ impl Sizes {
                 accounts: 40,
                 locales: 6,
                 keys_per_locale: 2000,
-                versions: 800,
                 consent_mods: 300,
                 theme_accents: 28,
                 settings_inner: 20,
                 config_inner: 20,
-                versions_inner: 20,
                 synthetic_inner: 3,
                 real_inner: 50,
             }
@@ -272,7 +265,6 @@ struct Fixture {
     game_home: PathBuf,
     settings_text: String,
     config_text: String,
-    versions_text: String,
     catalog_texts: Vec<String>,
     catalog_keys: Vec<String>,
     expected: Expected,
@@ -288,7 +280,6 @@ struct Expected {
     instances: usize,
     worlds: usize,
     servers: usize,
-    versions: usize,
 }
 
 fn write(path: &Path, bytes: &[u8]) {
@@ -333,8 +324,6 @@ fn create_fixture(root: &Path, s: &Sizes) -> Fixture {
         welcomed: true,
         native_mod_consents: consents,
         theme_accents: accents,
-        glass: Some(6.0),
-        blur: Some(24.0),
         language: Some(Language::French),
         ..Settings::default()
     };
@@ -351,20 +340,13 @@ fn create_fixture(root: &Path, s: &Sizes) -> Fixture {
     for i in 0..s.instances {
         std::fs::create_dir_all(game_home.join("instances").join(slug(i)))
             .expect("instance folder");
-        let mut meta = json!({
+        let meta = json!({
             "name": format!("Bench Instance {i}"),
             "group": format!("group-{}", i % 7),
             "version": format!("v2026.10.{:02}", 1 + i % 28),
             "played_secs": (i as u64) * 137,
             "last_played": 1_700_000_000u64 + (i as u64) * 3600,
         });
-        if i % 3 == 0 {
-            meta["java"] = json!({
-                "minecraft": format!("1.21.{}", i % 5),
-                "memory_mb": 4096,
-                "jvm_args": "-Xms512M bench",
-            });
-        }
         store.insert(slug(i), meta);
     }
     expected.instances = s.instances;
@@ -441,26 +423,6 @@ fn create_fixture(root: &Path, s: &Sizes) -> Fixture {
     expected.config_accounts = config["accounts"].as_array().expect("accounts array").len();
     let config_text = serde_json::to_string_pretty(&config).expect("config serialize");
 
-    // Mojang-style version manifest.
-    let kinds = ["release", "snapshot", "old_beta", "old_alpha"];
-    let versions: Vec<Value> = (0..s.versions)
-        .map(|i| {
-            json!({
-                "id": format!("bench-ver-{i:04}"),
-                "type": kinds[i % kinds.len()],
-                "url": format!("https://example.invalid/v1/packages/{i:04}/bench.json"),
-                "sha1": rng.hex(40),
-                "releaseTime": format!("2026-{:02}-{:02}T00:00:00+00:00", 1 + i % 12, 1 + i % 28),
-            })
-        })
-        .collect();
-    expected.versions = s.versions;
-    let manifest = json!({
-        "latest": {"release": "bench-ver-0000", "snapshot": "bench-ver-0001"},
-        "versions": versions,
-    });
-    let versions_text = serde_json::to_string(&manifest).expect("manifest serialize");
-
     // Synthetic i18n catalogs: HashMap<String,String> JSON texts, like the
     // tables i18n builds from lang/<code>.json, plus the lookup key subset.
     let prefixes = [
@@ -491,7 +453,6 @@ fn create_fixture(root: &Path, s: &Sizes) -> Fixture {
         game_home,
         settings_text,
         config_text,
-        versions_text,
         catalog_texts,
         catalog_keys,
         expected,
@@ -678,7 +639,6 @@ fn main() -> std::process::ExitCode {
             h.text(inst.version.as_deref().unwrap_or(""));
             h.num(inst.played.as_secs());
             h.num(inst.last_played.map_or(0, epoch_secs));
-            h.text(inst.java.as_ref().map_or("", |j| &j.minecraft));
         }
         h.0
     }));
@@ -710,29 +670,6 @@ fn main() -> std::process::ExitCode {
         }
         h.0
     }));
-
-    phases.push(timed(
-        "versions_parse",
-        sizes.versions_inner,
-        repeats,
-        || {
-            let mut h = Fnv::new();
-            for _ in 0..sizes.versions_inner {
-                let vs = Versions::parse(&fixture.versions_text).expect("versions parse");
-                assert_eq!(vs.all.len(), expected.versions);
-                assert_eq!(vs.find("latest").expect("latest").id, "bench-ver-0000");
-                h.text(&vs.latest_release);
-                h.text(&vs.latest_snapshot);
-                for v in &vs.all {
-                    h.text(&v.id);
-                    h.text(&format!("{:?}", v.kind));
-                    h.text(&v.sha1);
-                    h.text(&v.released);
-                }
-            }
-            h.0
-        },
-    ));
 
     let synthetic_ops = sizes.synthetic_inner * fixture.catalog_texts.len() as u64;
     phases.push(timed(
@@ -804,12 +741,10 @@ fn main() -> std::process::ExitCode {
                     "accounts": sizes.accounts,
                     "synthetic_locales": sizes.locales,
                     "synthetic_keys_per_locale": sizes.keys_per_locale,
-                    "versions": sizes.versions,
                     "consent_mods": sizes.consent_mods,
                     "theme_accents": sizes.theme_accents,
                     "settings_json_bytes": fixture.settings_text.len(),
                     "config_json_bytes": fixture.config_text.len(),
-                    "versions_json_bytes": fixture.versions_text.len(),
                     "catalog_json_bytes":
                         fixture.catalog_texts.iter().map(String::len).sum::<usize>(),
                     "root_from_lab_bench_dir": from_env,
@@ -822,8 +757,8 @@ fn main() -> std::process::ExitCode {
         );
     } else {
         println!(
-            "Launcher startup baseline (ns/op; {repeats} repeats; small={small}; instances={} worlds={} servers={} versions={})",
-            sizes.instances, sizes.worlds, sizes.servers, sizes.versions
+            "Launcher startup baseline (ns/op; {repeats} repeats; small={small}; instances={} worlds={} servers={})",
+            sizes.instances, sizes.worlds, sizes.servers
         );
         for p in &phases {
             let st = stats(&p.samples);

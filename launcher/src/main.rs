@@ -4,21 +4,19 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use horizon_launcher_scenery::{art, glass, rain, scene, sky};
-mod blocks_chrome;
-mod blocks_play;
-mod blocks_settings;
-mod blocks_versions;
 mod launcher_messages;
 mod launcher_play;
 mod launcher_render;
 mod launcher_setup;
 mod launcher_update;
+mod local_builds;
+mod play_page;
+mod settings_rows;
 use launcher_update::{UpdateAction, UpdateNotice};
 mod widgets;
 pub(crate) use widgets::*;
 mod a11y;
 mod agents_page;
-mod blocks;
 mod build_mode;
 mod cli;
 mod cli_tools;
@@ -37,19 +35,17 @@ mod gamescope;
 mod github_mods_page;
 mod glass_account;
 mod glass_home;
+mod glass_home_detail;
 mod glass_home_lists;
 mod glass_home_mods;
 mod glass_home_packs;
 mod glass_home_tabs;
 mod glass_instance;
-mod glass_instance_java;
 mod glass_instance_versions;
-mod glass_mod_states;
-mod glass_palette;
+mod glass_resume;
 mod glass_settings;
 mod glass_sheet;
 mod glass_shot_blur;
-mod glass_smp;
 mod glass_storage;
 mod glass_toast;
 mod glass_ui;
@@ -81,13 +77,11 @@ mod multiplayer_page;
 mod native_consent;
 mod native_log_page;
 mod native_registry_consent;
-mod nav_strip;
-mod new_instance;
-mod notes_cache;
 mod owner_page;
 mod packs_page;
 mod pad_nav;
 mod partner;
+mod parts;
 mod perf;
 mod picture_cache;
 mod plate;
@@ -100,7 +94,6 @@ mod servers_page;
 mod setup_page;
 mod shell;
 mod shortcut_page;
-mod specimen;
 mod sticky;
 mod switch_page;
 #[cfg(test)]
@@ -145,7 +138,6 @@ use theme::Theme;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Play,
-    Versions,
     /// Mods, resource packs and modpacks (imported ones and the browser's).
     Mods,
     Servers,
@@ -158,7 +150,7 @@ enum Page {
 }
 
 impl Page {
-    /// `HORIZON_LAUNCHER_PAGE=mods` (or `modpacks`, `resourcepacks`, `shaders`, `servers`, `versions`,
+    /// `HORIZON_LAUNCHER_PAGE=mods` (or `modpacks`, `resourcepacks`, `shaders`, `servers`,
     /// `settings`) opens on that page, for screenshots; Home otherwise (`getting-ready`: Home
     /// preparing, `home::getting_ready_preview`; `sign-in`: the owner gate's sheet with a
     /// made-up code, `owner_page::sign_in_preview`; `new-instance`: Home with the New instance
@@ -169,7 +161,6 @@ impl Page {
             Ok("servers") => Page::Servers,
             Ok("wardrobe") if horizon_cosmetics::forced() => Page::Wardrobe,
             Ok("shop") if horizon_cosmetics::forced() => Page::Shop,
-            Ok("versions") => Page::Versions,
             Ok("settings") => Page::Settings,
             _ => Page::Play,
         };
@@ -183,13 +174,12 @@ impl Page {
 
     /// Every page, with its name and icon: the top bar shows all but Settings, which has its
     /// own button.
-    const ALL: [(Page, &'static str, &'static str); 7] = [
+    const ALL: [(Page, &'static str, &'static str); 6] = [
         (Page::Play, "Home", "home"),
         (Page::Mods, "Mods", "package"),
         (Page::Servers, "Servers", "server"),
         (Page::Wardrobe, "Wardrobe", "user"),
         (Page::Shop, "Shop", "bag"),
-        (Page::Versions, "Versions", "archive"),
         (Page::Settings, "Settings", "sliders"),
     ];
 
@@ -296,33 +286,22 @@ struct Launcher {
     rubber: glide::Rubber,
     /// The instance sheet's body.
     sheet_scroll: Scrollbar,
-    /// The top bar's page tabs, including their horizontal overflow controls.
-    nav_strip: nav_strip::NavStrip,
-    /// The glass Settings page's own scroll: its sections beside their list.
+    /// The glass Settings page's own scroll: the open section beside their list.
     settings_pane: gpui::ScrollHandle,
     /// The glass Settings page's search, its focus and whether it has it.
     settings_query: line_edit::LineEdit,
     settings_query_focus: FocusHandle,
     settings_query_focused: bool,
-    /// The tags whose "What's new" the glass Versions page shows open; None is the newest's.
+    /// The releases whose "What's new" the list shows open; None is the newest's.
     whats_new_open: Option<std::collections::HashSet<String>>,
-    /// Explicit open/closed choice per Minecraft version on the Versions page (#23669).
-    /// Absent entries use the default (current open, earlier closed unless an error is shown).
-    versions_open: HashMap<String, bool>,
-    /// The section the glass Settings list marked when last drawn (`glass_settings`).
+    /// The page the glass Settings is on (`glass_settings`).
     settings_marked: usize,
-    /// Window-space top of the Blocky Settings "Updates" heading, for scrolling straight to it.
-    blocks_updates_top: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
-    /// The Game version dropdown of the instance dialog and sheet is open.
-    version_menu: bool,
-    /// The instance dialog's Minecraft version picker is open (#23669).
-    minecraft_menu: bool,
+    /// The instance dialog and sheet list the older releases too.
+    older_versions: bool,
     /// The instance sheet's Storage: which instance was measured, and its size once known.
     sheet_size: Option<(String, Option<u64>)>,
     /// The Mods page's project card, kept in view beside its list.
     mods_sticky: sticky::Sticky,
-    /// The rows of the page's long list (Versions) last drawn.
-    long_list: cull::Cull,
     updates: Updates,
     checked: Option<Instant>,
     /// An update check is in flight (its thread has not answered yet): the
@@ -330,7 +309,6 @@ struct Launcher {
     checking_updates: bool,
     update_error: Option<String>,
     self_update: SelfUpdate,
-    self_update_hidden: bool,
     /// The restart for links.json's `min_launcher` was tried this start, or this launcher is
     /// what one started: it isn't tried (again) before the next start.
     min_restart_tried: bool,
@@ -347,6 +325,8 @@ struct Launcher {
     /// The install bar's previous and current fraction, so it moves rather than jumps.
     bar: (f32, f32),
     releases: Load<Vec<Release>>,
+    /// The newest releases with their notes (`backend::recent_notes`); empty until read.
+    release_notes: Vec<Release>,
     /// "Horizon's update list is N days old", when the releases list is (`dist::stale_notice`).
     stale_list: Option<String>,
     installed: Vec<String>,
@@ -448,8 +428,6 @@ struct Launcher {
     native_tools_install: Option<(String, Option<String>, native_mods::BackUp)>,
     /// The native mods the build under way (or the last one) was given (`native_build.rs`).
     native_built_mods: Vec<String>,
-    /// Where truncating texts were laid out, for their full-text hover labels (`glass_ui::cut`).
-    rooms: glass_ui::Rooms,
     /// What each installed native build was made from, by version. A build's version names its
     /// contents, so an entry never goes stale.
     native_builds:
@@ -457,17 +435,12 @@ struct Launcher {
     /// The top bar's Build log panel (`native_log_page.rs`).
     native_log: native_log_page::NativeLog,
     confirm_remove: Option<String>,
-    /// The releases whose patch notes the Versions page shows open.
-    notes_open: std::collections::HashSet<String>,
-    /// Release notes parsed from `releases`, for the patch log and Patch notes.
-    notes: notes_cache::NotesCache,
-    /// Versions cards whose "Technical details" are open.
-    technical_open: std::collections::HashSet<String>,
+    /// The releases whose notes show every change.
+    all_notes: std::collections::HashSet<String>,
     picker: glass_home::PickerState,
     /// Settings' any-colour swatch shows the hue strip (the glass look).
     accent_strip: bool,
     /// Settings' Glass and Blur sliders (the glass look).
-    look_sliders: themes_page::LookSliders,
     /// Where the accent picker's hue strip is on screen (`themes_page.rs`), to map a click to a
     /// hue.
     hue_area: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
@@ -477,14 +450,14 @@ struct Launcher {
     language_menu: bool,
     /// The top bar's quick switch of who plays (`switch_page.rs`).
     account_menu: bool,
-    /// The glass sidebar's ⋮ menu (`frame.rs`).
-    row_menu: frame::RowMenu,
-    /// The rail's hover: whether the pointer is on it, and since when (it eases open and shut).
-    rail: frame::Rail,
+    /// The glass sidebar's menu of instances is open (`glass_home.rs`).
+    instance_menu: bool,
     /// The instance sheet's open section (`glass_sheet.rs`).
     sheet_tab: glass_sheet::SheetTab,
     /// The glass look's colours for the player's accent (`horizon_theme::glass`).
     look: horizon_theme::glass::Glass,
+    /// The colour the instance gives it (`Launcher::instance_tint`).
+    tint: Option<u32>,
     /// Where the mouse went down to close a menu by pressing outside it, so that the
     /// same press, ending on the menu's own button, doesn't open it again.
     menu_closed_at: Option<Point<Pixels>>,
@@ -514,8 +487,6 @@ struct Launcher {
     shop_kept: Option<(String, horizon_launcher::wardrobe::Claim)>,
     /// Work the look out again on the next frame (a launcher theme put on or taken off).
     restyle: bool,
-    /// Why the last picture for Home's background was refused.
-    background_error: Option<String>,
     /// Settings' data relocation confirmation and the worker's last result.
     location_target: Option<std::path::PathBuf>,
     /// A linked data target discovered at startup, reused while the Settings page redraws.
@@ -561,13 +532,9 @@ struct Launcher {
     servers: servers_page::Servers,
     /// Its Friends over the internet panel (`internet.rs`).
     internet: internet::Internet,
-    /// The window's own focus, so Tab reaches the controls when nothing else has the keyboard.
-    /// The palette (⌘K), while open (`glass_palette`).
-    palette: Option<glass_palette::Palette>,
-    /// The palette just closed, drawn on while it eases out.
-    palette_leaving: Option<glass_palette::Palette>,
     /// The toast last drawn (`glass_toast`), by its number.
     toast_seen: Option<u64>,
+    /// The window's own focus, so Tab reaches the controls when nothing else has the keyboard.
     root_focus: FocusHandle,
     /// Microsoft accounts (accounts.json), the sign-in under way and what it last showed.
     accounts: Accounts,
@@ -595,8 +562,7 @@ struct Launcher {
     owner: Option<bool>,
     /// Play was refused (or Home's Sign in pressed): the owner gate's screen is open.
     owner_screen_open: bool,
-    /// The game is waiting for its session (a token renewal), or a Java instance for its files
-    /// and Java (`start_java`), before it starts.
+    /// The game is waiting for its session (a token renewal) before it starts.
     starting_client: Option<String>,
     /// The instance that start is for, whatever is selected by the time it ends.
     starting_instance: Option<String>,
@@ -609,11 +575,6 @@ struct Launcher {
     /// Another such crash of it shows the crash notice with "Prepare again" instead, so a
     /// preparation that can't help never loops.
     auto_prepared: Option<String>,
-    /// Join a friend: the code typed on the Play page, and the one the game
-    /// starting now joins.
-    friend_code: line_edit::LineEdit,
-    friend_focused: bool,
-    friend_focus: FocusHandle,
     /// The window's width at the last frame: Home's head lays out by it, as the mockup's `xl`.
     window_width: f32,
     /// The window's longer side in points, and the screen's pixels per point: the size pictures
@@ -627,10 +588,6 @@ struct Launcher {
     client_run: Option<(String, Instant)>,
     /// The running game's instance variables, for its post-exit command.
     client_vars: horizon_launcher::launch::Vars,
-    /// Settings' Game arguments field: the line, whether it has focus, and its focus handle.
-    args_input: line_edit::LineEdit,
-    args_focused: bool,
-    args_focus: FocusHandle,
     /// Settings' Proxy field, the same way (`proxy`).
     proxy_input: line_edit::LineEdit,
     proxy_focused: bool,
@@ -660,26 +617,20 @@ struct Launcher {
     prepare_job: Option<backend::prepare_job::Preparation>,
     /// The download under way as first seen (when, files done), for the time left.
     download_seen: Option<(Instant, usize)>,
-    /// The tab open under Home's hero (`home_tabs.rs`).
+    /// The tab Home has open (`home_tabs.rs`).
     home_tab: home_tabs::HomeTab,
     /// The open Mods project was reached from Home's Installed mods tab.
     mods_back_home: bool,
-    /// Home's Play or folder menu, while open (glass look).
-    home_menu: glass_home::HomeMenu,
-    /// Whether the pointer is over Home's folder button, which then shows its ⋯.
-    folder_hovered: bool,
     /// The list row under the pointer in Home's glass tabs (a world, a server): it shows its
     /// actions then.
     list_hover: Option<SharedString>,
+    /// The row the pane beside Mods, Resource packs and Shaders shows.
+    manage_picked: Option<SharedString>,
+    manage_sticky: sticky::Sticky,
     /// A Home list row's ⋯ menu, while open, and whether its Delete… was clicked once.
     list_menu: Option<(SharedString, bool)>,
-    /// The size of Home's tab strip, measured as it is laid out: the glass panel's plate cuts
-    /// its corner around it.
-    home_strip: std::rc::Rc<std::cell::Cell<Option<gpui::Size<Pixels>>>>,
     /// The selected instance's mods, for Home's Mods tab (`instance_mods.rs`).
     instance_mods: instance_mods::InstanceMods,
-    /// Debug-build previews of the native mod states (`glass_mod_states.rs`).
-    mod_preview: glass_mod_states::Preview,
     /// Modrinth projects' icon URLs (`instance_mods.rs`).
     project_icons: instance_mods::ProjectIcons,
     play_pressed: Option<Instant>,
@@ -708,10 +659,6 @@ struct Launcher {
     pack_busy: bool,
     pack_log: VecDeque<String>,
     pack_error: Option<String>,
-    /// Other launchers' modpacks on this computer, offered above the imported ones, and whether
-    /// the scan for them runs now.
-    found_packs: Vec<horizon_launcher::other_launchers::Found>,
-    found_scanning: bool,
     /// The game starting now plays this pack's profile (its work folder).
     starting_pack: Option<std::path::PathBuf>,
     /// The folder of the instance a start is preparing, while `starting_client` is set.
@@ -742,7 +689,6 @@ struct Launcher {
     export: Option<export_page::ExportPanel>,
     launch: Option<launch_page::LaunchPanel>,
     /// The memory row on Home.
-    memory_slider: launch_page::MemorySlider,
     importing: import_page::Importing,
     console: console_page::Console,
     /// What the window did when the game started (`while_playing.rs`).
@@ -854,9 +800,6 @@ impl Launcher {
     /// Records an actionable version error and clears any explicit fold choice on that
     /// version's Minecraft group so the error is immediately surfaced.
     pub(crate) fn record_install_error(&mut self, tag: String, error: String) {
-        if let Some(mc) = self.minecraft_of_tag(&tag).map(str::to_owned) {
-            self.versions_open.remove(&mc);
-        }
         self.install_error = Some((tag, error));
     }
 }
@@ -989,80 +932,6 @@ mod tests {
         assert!(super::removable(&installed, None, &[], &[], "v0.2.97"));
     }
 
-    #[test]
-    fn a_press_on_a_sidebar_row_opens_its_menu_or_closes_it() {
-        let open = |id: &str| Some((id.to_string(), false));
-        assert_eq!(
-            super::row_menu_after_press(None, "Horizon"),
-            open("Horizon")
-        );
-        assert_eq!(
-            super::row_menu_after_press(open("Other"), "Horizon"),
-            open("Horizon")
-        );
-        assert_eq!(
-            super::row_menu_after_press(open("Horizon"), "Horizon"),
-            None
-        );
-        // A Delete… already pressed on another row does not carry over.
-        assert_eq!(
-            super::row_menu_after_press(Some(("Other".into(), true)), "Horizon"),
-            open("Horizon")
-        );
-    }
-
-    #[test]
-    fn right_clicking_another_row_moves_the_open_menu_there() {
-        use gpui::{point, px};
-        // Horizon's menu was open; this press lands on Other's row, so the menu's
-        // mouse-down-out already closed Horizon's and recorded its owner there.
-        let at_other = point(px(10.), px(60.));
-        assert_eq!(
-            super::row_menu_after_press_closed(
-                None,
-                Some((at_other, "Horizon".to_string())),
-                Some(at_other),
-                "Other",
-            ),
-            Some(("Other".to_string(), false))
-        );
-    }
-
-    #[test]
-    fn right_clicking_the_row_whose_menu_just_closed_leaves_it_closed() {
-        use gpui::{point, px};
-        let at_horizon = point(px(10.), px(20.));
-        assert_eq!(
-            super::row_menu_after_press_closed(
-                None,
-                Some((at_horizon, "Horizon".to_string())),
-                Some(at_horizon),
-                "Horizon",
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_menu_closed_on_empty_space_stays_closed_until_the_next_press() {
-        use gpui::{point, px};
-        // The press on empty space only ran the menu's mouse-down-out: nothing is open,
-        // and its record sits at that empty position.
-        let at_empty = point(px(200.), px(20.));
-        let at_horizon = point(px(10.), px(20.));
-        let closed = Some((at_empty, "Horizon".to_string()));
-        // The next press, on Horizon's row at its own position, is new: it opens.
-        assert_eq!(
-            super::row_menu_after_press_closed(None, closed.clone(), Some(at_horizon), "Horizon",),
-            Some(("Horizon".to_string(), false))
-        );
-        // A keyboard click has no press position, so it toggles as before too.
-        assert_eq!(
-            super::row_menu_after_press_closed(None, closed, None, "Horizon"),
-            Some(("Horizon".to_string(), false))
-        );
-    }
-
     /// An owner's Play works on a version not prepared yet: it prepares it (downloading
     /// Minecraft from Mojang when this computer has no install), then plays. Without an owner
     /// it stays off: signing in comes first.
@@ -1105,32 +974,6 @@ mod tests {
         assert!(!starts_now(true, true, false), "prepared again under way");
         assert!(!starts_now(false, false, false), "not prepared");
         assert!(!starts_now(true, false, true), "already running");
-    }
-
-    /// A sidebar row says Running or Starting for the instance that was started, not for
-    /// whichever one is selected (#16186).
-    #[test]
-    fn a_row_shows_the_game_of_its_own_instance_only() {
-        use super::frame::{row_phase, running_ids, RowPhase};
-        assert_eq!(row_phase("a", &["a"], None), Some(RowPhase::Running));
-        assert_eq!(row_phase("b", &["a"], None), None, "B is only selected");
-        assert_eq!(row_phase("a", &[], Some("a")), Some(RowPhase::Starting));
-        assert_eq!(row_phase("b", &[], Some("a")), None);
-        assert_eq!(row_phase("a", &[], None), None, "nothing runs");
-        // Several games: one runs while another starts.
-        assert_eq!(row_phase("a", &["a"], Some("b")), Some(RowPhase::Running));
-        assert_eq!(row_phase("b", &["a"], Some("b")), Some(RowPhase::Starting));
-        assert_eq!(row_phase("b", &["a", "b"], None), Some(RowPhase::Running));
-        // The started instance deleted (ids don't change on a rename): no row has its game.
-        assert_eq!(row_phase("c", &["a"], Some("b")), None);
-        // The ids come from the run's own instance, and only while its game runs.
-        let run = ("a".to_string(), std::time::Instant::now());
-        assert_eq!(running_ids(true, Some(&run)), ["a"]);
-        assert!(running_ids(false, Some(&run)).is_empty());
-        assert!(
-            running_ids(true, None).is_empty(),
-            "a pack with no instance"
-        );
     }
 
     /// Home's play-time line and Play/Stop controls scope running and starting state to the
@@ -1203,7 +1046,6 @@ mod tests {
             played: Duration::ZERO,
             last_played: None,
             launch: Default::default(),
-            java: None,
         };
         let mut instances = [
             make("inst-1", "Horizon", Kind::Default),
@@ -1248,13 +1090,7 @@ mod tests {
         );
         assert!(open(std::slice::from_ref(&registry), &duplicate.work).is_none());
         assert!(open(std::slice::from_ref(&duplicate), &duplicate.work).is_none());
-        let play = super::glass_palette::play_target;
-        let id = registry.id.as_str();
-        assert_eq!(play(&instances, id, &registry.work), Some(&registry));
-        assert!(play(&instances, id, &duplicate.work).is_none());
         let copies = [registry, duplicate];
-        assert!(play(&copies, &copies[0].id, &copies[0].work).is_none());
-        assert!(play(&copies[1..], &copies[0].id, &copies[0].work).is_none());
         assert!(open(&copies, &PathBuf::from("registry/reg-pack")).is_none());
         assert_eq!(
             other_game_info(&copies, Some("pack:reg-pack")),

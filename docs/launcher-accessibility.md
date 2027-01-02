@@ -34,7 +34,7 @@ other player-facing string.
 
 ## What is covered
 
-- Glass and blocky buttons, quiet buttons, links, menu rows and dropdown choices.
+- Buttons, quiet buttons, links, menu rows and dropdown choices.
 - Top-bar and pill tabs, including the open one (`aria_selected`).
 - Segmented controls, as a set of `RadioButton`s, including the difficulty
   strip in the server dialog and the edition switch on the top bar.

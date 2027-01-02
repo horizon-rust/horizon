@@ -302,7 +302,7 @@ fn move_pending(
     if !absent(dir) {
         if !interrupted_picker(dir, tag) {
             return Err(trf(
-                "There are already files in {path}. Check Versions before installing again.",
+                "There are already files in {path}. Check Instance settings → Installation before installing again.",
                 &[("path", &dir.display().to_string())],
             ));
         }

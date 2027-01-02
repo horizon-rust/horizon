@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// How the data question and Settings open: the switches are off, the ping is on.
-pub const OPENING: &str = "These reports are off until you turn them on. The \"I'm playing\" ping is on until you turn it off.";
+pub const OPENING: &str = "Reports are off by default. The \"I'm playing\" ping is on.";
 
 /// Each switch: its name, what it is for in one plain sentence, and exactly what it sends.
 pub const SWITCHES: [(Kind, &str, &str, &str); 4] = [
@@ -48,7 +48,7 @@ pub const SWITCHES: [(Kind, &str, &str, &str); 4] = [
 ];
 
 /// Never sent, whatever the switches say.
-pub const NEVER: &str = "Never sent: your account name or UUID, world names, server addresses, chat, or your IP address. Each report is dated to the day, under a random install ID you can delete.";
+pub const NEVER: &str = "Never sent: account name or UUID, world names, server addresses, chat or IP address. Reports carry only the day and a random ID you can delete.";
 
 /// The anonymous "I'm playing" ping the game sends (Ludovic's decision, 2026-10-22: count
 /// everyone, and tell them). On by default as upstream; this launcher also lets the player turn

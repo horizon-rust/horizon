@@ -100,7 +100,7 @@ Start the client (needs a signed-in Microsoft account that owns Minecraft: Java 
 
 - `--allow-jar-downloads`: Allow missing original Java asset/data jars to be downloaded from Modrinth
 - `--version`: Installed version to play (default: instance version)
-- `--instance`: The instance to play (its name or id; default: the selected one). A Java instance starts its Minecraft: Java Edition, downloaded with its Java the first time
+- `--instance`: The instance to play (its name or id; default: the selected one)
 - `--world`: Open or create this world (a folder under saves) at once
 - `--creative`: Creative mode for a new world
 - `--join`: Join a friend's world with its invite code
@@ -235,18 +235,18 @@ MCP: `account_select`.
 
 ## `horizon-launcher settings`
 
-Show the launcher's settings, or set one (the Settings page): selected-version TAG (use this version for the selected Horizon instance), game-architecture auto|x64|arm64, minecraft-dir PATH, server-dir PATH ("default" resets a folder), install-new-versions on|off, prune-old-versions on|off (delete old versions after an install, keeping the ones instances use and the newest few), keep-versions N (how many of the newest to keep; "default" is 2), proxy http://host:port|socks5://host:port ("default" removes it), custom-cert-path PATH|default (a PEM or DER certificate; "default" removes it), while-playing stay|minimize|hide (what the window does while the game runs), language system|en|fr|ru|de|zh|es|uk|pl (the window's language; system follows the computer's), accent violet|blue|teal|green|amber|red|pink|#rrggbb|DEGREES (a named accent, any colour, or any hue), background PATH (a picture behind Home; "default" shows Horizon's landscape), cache-limit-gib N (managed cache limit in GiB: 10, 25 (default), 50, 100; 0 disables automatic cleanup).
+Show the launcher's settings, or set one (the Settings page): selected-version TAG (use this version for the selected Horizon instance), game-architecture auto|x64|arm64, minecraft-dir PATH, server-dir PATH ("default" resets a folder), install-new-versions on|off, prune-old-versions on|off (delete old versions after an install, keeping the ones instances use and the newest few), keep-versions N (how many of the newest to keep; "default" is 2), proxy http://host:port|socks5://host:port ("default" removes it), custom-cert-path PATH|default (a PEM or DER certificate; "default" removes it), while-playing stay|minimize|hide (what the window does while the game runs), language system|en|fr|ru|de|zh|es|uk|pl (the window's language; system follows the computer's), accent violet|blue|teal|green|amber|red|pink|#rrggbb|DEGREES (a named accent, any colour, or any hue), cache-limit-gib N (managed cache limit in GiB: 10, 25 (default), 50, 100; 0 disables automatic cleanup).
 
     horizon-launcher settings [KEY] [VALUE]
 
-- `KEY` (selected-version, minecraft-dir, server-dir, install-new-versions, prune-old-versions, keep-versions, game-architecture, proxy, custom-cert-path, while-playing, language, accent, background, cache-limit-gib)
+- `KEY` (selected-version, minecraft-dir, server-dir, install-new-versions, prune-old-versions, keep-versions, game-architecture, proxy, custom-cert-path, while-playing, language, accent, cache-limit-gib)
 - `VALUE`: The new value (with KEY)
 
 MCP: `settings`, needs `confirm: true` to change `proxy`, `custom-cert-path`, `minecraft-dir`, `server-dir`.
 
 ## `horizon-launcher game-args`
 
-Show or set the extra arguments the game starts with (for example --server-thread); quotes group a word with spaces in it.
+Show or set the extra game arguments (for example --server-thread) of instances that have none of their own in their settings; quotes group a word with spaces in it.
 
     horizon-launcher game-args [ARGS]
 
@@ -426,50 +426,8 @@ Make an instance: empty but for your options and name, or a copy of another one'
 
 - `NAME`
 - `--copy`: The instance to copy (its name or id)
-- `--minecraft`: Make a Minecraft: Java Edition instance of this version (1.21.4, latest or latest-snapshot) instead of a Horizon one
-- `--loader`: With this mod loader: fabric, quilt, forge or neoforge
-- `--loader-version`: The loader's version (default: its newest stable one)
 
 MCP: `instance_create`.
-
-## `horizon-launcher instance versions`
-
-The versions of Minecraft: Java Edition a Java instance can play, the newest first.
-
-    horizon-launcher instance versions
-
-- `--snapshots`: Snapshots too
-- `--old`: Old betas and alphas too
-
-MCP: `instance_versions`.
-
-## `horizon-launcher instance java`
-
-A Java instance's Java: its own Java home or the automatic pick, memory and JVM arguments.
-
-    horizon-launcher instance java <INSTANCE>
-
-- `INSTANCE`
-- `--home`: A Java home to run it on
-- `--auto`: Go back to the Java the version needs, picked or downloaded by the launcher
-- `--memory`: The most memory the game may use, in MiB
-- `--args`: Extra JVM arguments (one string; "" clears them)
-- `--window`: The game window's size, as 1280x720; "default" goes back to the game's own
-
-MCP: `instance_java`, needs `confirm: true`.
-
-## `horizon-launcher instance loader`
-
-A Java instance's mod loader: fabric, quilt, forge or neoforge, or none. --list shows its versions.
-
-    horizon-launcher instance loader <INSTANCE> <LOADER>
-
-- `INSTANCE`
-- `LOADER`
-- `--version`: The loader's version (default: its newest stable one)
-- `--list`: List the loader's versions for the instance's Minecraft instead
-
-MCP: `instance_loader`.
 
 ## `horizon-launcher instance rename`
 
@@ -560,7 +518,7 @@ MCP: `instance_export`.
 
 ## `horizon-launcher instance launch`
 
-Show or set what runs around an instance's game: a shell command before it (the game starts only if it succeeds), a wrapper it runs through (`nice -n 5`), environment variables ("NAME=value NAME2=value") and a shell command after it exits. An empty value clears one. The game and the commands also get INST_NAME, INST_ID, INST_DIR, INST_MC_DIR and, for a Java instance, INST_JAVA. On Linux, also GameMode, MangoHud and the dedicated graphics card, when the computer has them.
+Show or set what runs around an instance's game: a shell command before it (the game starts only if it succeeds), a wrapper it runs through (`nice -n 5`), environment variables ("NAME=value NAME2=value") and a shell command after it exits. An empty value clears one. The game and the commands also get INST_NAME, INST_ID, INST_DIR, INST_MC_DIR. On Linux, also GameMode, MangoHud and the dedicated graphics card, when the computer has them.
 
     horizon-launcher instance launch <INSTANCE>
 
@@ -594,32 +552,8 @@ Import what a file is, as dropping it on the window does: a shared instance (a .
 
 - `FILE`
 - `--instance`: The instance a pack goes into
-- `--java`: A .mrpack becomes a Minecraft: Java Edition instance with its Minecraft version, mod loader, mods and overrides, instead of a Horizon instance or a Modpacks import
 
 MCP: `instance_import`.
-
-## `horizon-launcher instance others`
-
-List the instances other launchers keep (Prism Launcher, MultiMC, the official launcher, the CurseForge app, the Modrinth App), read without changing anything there.
-
-    horizon-launcher instance others
-
-- `--folder`: Look in this folder instead: a launcher's folder, a folder of instances (its instances/, the CurseForge app's Instances) or one instance
-
-MCP: `instance_others`.
-
-## `horizon-launcher instance copy-from`
-
-Copy another launcher's instance into a new Java instance: its Minecraft version and its game folder (worlds, mods, packs, options); the other launcher's copy stays as it is.
-
-    horizon-launcher instance copy-from <NAME>
-
-- `NAME`: Its name, as `instance others` lists it
-- `--folder`: Look in this folder instead: a launcher's folder, a folder of instances (its instances/, the CurseForge app's Instances) or one instance
-- `--as`: The new instance's name (default: the same)
-- `--minecraft`: The Minecraft version it plays, when its launcher doesn't say (the CurseForge app, the Modrinth App)
-
-MCP: `instance_copy_from`.
 
 ## `horizon-launcher worlds list`
 
@@ -757,24 +691,6 @@ Turn a pack off and move it to the system's trash.
 
 MCP: `packs_remove`, needs `confirm: true`.
 
-## `horizon-launcher java list`
-
-The Java runtimes Horizon downloaded from Mojang and the ones installed on this computer.
-
-    horizon-launcher java list
-
-MCP: `java_list`.
-
-## `horizon-launcher java install`
-
-Download Mojang's Java runtime: a major (8, 16, 17, 21, 25) or a component name from a version's JSON (java-runtime-delta).
-
-    horizon-launcher java install <JAVA>
-
-- `JAVA`
-
-MCP: `java_install`.
-
 ## `horizon-launcher screenshots list`
 
 The screenshots, the newest first, with their files (the default).
@@ -893,7 +809,7 @@ MCP: `mods_list`.
 
 ## `horizon-launcher mods search`
 
-Search for packs Horizon loads, or for what a Java instance runs (made for its Minecraft version and loader). On Modrinth, '#slug' or '#id' finds that one project, unlisted ones too.
+Search for packs Horizon loads. On Modrinth, '#slug' or '#id' finds that one project, unlisted ones too.
 
     horizon-launcher mods search [TEXT]...
 
@@ -919,7 +835,7 @@ MCP: `mods_check`.
 
 ## `horizon-launcher mods install`
 
-Install a pack and what it needs into an instance, by its id or slug (checksums checked); a Java mod is ported into horizon-mods and turned on (a Java instance gets the jar made for its version and loader in mods/); a modpack is imported as an instance of its own; a data pack goes into the world `--world` names.
+Install a pack and what it needs into an instance, by its id or slug (checksums checked); a Java mod is ported into horizon-mods and turned on; a modpack is imported as an instance of its own; a data pack goes into the world `--world` names.
 
     horizon-launcher mods install <PROJECT>
 
@@ -986,7 +902,7 @@ MCP: `mods_remove`, needs `confirm: true`.
 
 ## `horizon-launcher mods enable`
 
-Turn on a mod the browser installed (horizon-mods.txt; the game's Mods screen has no switch; in a Java instance, its file loses `.disabled`).
+Turn on a mod the browser installed (horizon-mods.txt; the game's Mods screen has no switch).
 
     horizon-launcher mods enable <PROJECT>
 
@@ -997,7 +913,7 @@ MCP: `mods_enable`.
 
 ## `horizon-launcher mods disable`
 
-Turn off a mod the browser installed; it stays installed (in a Java instance, as `<file>.disabled`).
+Turn off a mod the browser installed; it stays installed.
 
     horizon-launcher mods disable <PROJECT>
 

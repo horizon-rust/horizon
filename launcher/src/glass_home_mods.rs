@@ -1,7 +1,8 @@
 //! Home's Mods tab in the glass look (the mockup's `InstanceMods`, `launcher-views.tsx`): "N mods
 //! in {instance}" and + Find mods over one `ROW` per mod, its icon, name and "version · source".
-//! The launcher's own controls fit in: the filter and Update all in the head, a mod's update
-//! and its on/off `Toggle` at the row's end. Dark appearance only.
+//! The launcher's own controls fit in: the filter and Update all in the head, a mod's on/off
+//! `Toggle` at the row's end. Clicking a row shows it in the pane beside the list
+//! (`glass_home_detail.rs`), which holds its update and other actions. Dark appearance only.
 use super::*;
 use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
@@ -23,6 +24,48 @@ impl Launcher {
             .selected_instance()
             .map(|i| i.name.clone())
             .unwrap_or_default();
+        let folder = self
+            .selected_instance()
+            // The instance's folder: its mods are in two folders under it.
+            .map(|i| i.home.clone());
+        let open_folder = |id: &'static str, empty: bool| {
+            let folder = folder.clone();
+            let button = if empty {
+                ui::quiet_icon(id, Some("folder-01"), tr("Open folder"), 38., &t)
+            } else {
+                ui::quiet(id, tr("Open folder"), 36., &t)
+            };
+            button.on_click(move |_, _, cx| {
+                if let Some(folder) = &folder {
+                    let _ = std::fs::create_dir_all(folder);
+                    crate::glass_toast::open(cx, folder);
+                }
+            })
+        };
+        if self.github.open {
+            return div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(12.))
+                .child(
+                    ui::quiet("github-back", tr("Back"), 36., &t).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.github.open = false;
+                            this.content_scroll = Scrollbar::default();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(self.github_panel(cx).w_full().p(px(12.)));
+        }
+        let github = ui::quiet("manage-github", tr("Add from GitHub"), 36., &t).on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.github.open = true;
+                this.content_scroll = Scrollbar::default();
+                cx.notify();
+            }),
+        );
         let m = &self.instance_mods;
         let count = m.list.len();
         let mut body = div().flex().flex_col();
@@ -36,26 +79,46 @@ impl Launcher {
             return body.child(
                 ui::empty()
                     .flex()
-                    .gap(px(4.))
+                    .flex_col()
+                    .items_start()
+                    .gap(px(14.))
                     .child(trf("No mods in {name} yet.", &[("name", &name)]))
                     .child(
-                        ui::link("instance-mods-find", tr("Find mods"), &t).on_click(find_mods(cx)),
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                ui::quiet_icon(
+                                    "instance-mods-find",
+                                    Some("search-01"),
+                                    tr("Find mods"),
+                                    38.,
+                                    &t,
+                                )
+                                .on_click(find_mods(cx)),
+                            )
+                            .child(
+                                ui::quiet_icon(
+                                    "instance-mods-add",
+                                    Some("plus-sign"),
+                                    tr("Add mods"),
+                                    38.,
+                                    &t,
+                                )
+                                .on_click(add_mods(cx)),
+                            )
+                            .flex_wrap()
+                            .child(github)
+                            .child(open_folder("instance-mods-folder", true)),
                     ),
             );
         }
-        let note = match count {
-            1 => trf("1 mod in {name}", &[("name", &name)]),
-            _ => trf(
-                "{count} mods in {name}",
-                &[("count", &count.to_string()), ("name", &name)],
-            ),
-        };
         let filter = self
             .servers
             .value(Field::InstanceModsFilter)
             .trim()
             .to_lowercase();
-        let field = self.field(Field::InstanceModsFilter, tr("Filter installed"), 220., cx);
+        let field = self.field(Field::InstanceModsFilter, tr("Filter installed"), 140., cx);
         let update_all = (updates > 0 && !busy).then(|| {
             ui::quiet(
                 "instance-mods-update-all",
@@ -145,9 +208,13 @@ impl Launcher {
             }))
         });
         body = body.child(
-            ui::list_head(note).child(
+            // Flush with the side pane's edge below.
+            ui::list_tools().pr_0().child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .min_w_0()
                     .items_center()
                     .gap(px(8.))
                     .child(field)
@@ -155,25 +222,36 @@ impl Launcher {
                     .children(remove_selected)
                     .children(update_all)
                     .children(remove_missing)
+                    .child(open_folder("instance-mods-folder", false))
+                    .child(github)
                     .child(
                         ui::quiet_icon(
-                            "instance-mods-add",
-                            Some("plus-sign"),
+                            "instance-mods-find",
+                            Some("search-01"),
                             tr("Find mods"),
                             36.,
                             &t,
                         )
                         .on_click(find_mods(cx)),
+                    )
+                    .child(
+                        ui::quiet_icon(
+                            "instance-mods-add",
+                            Some("plus-sign"),
+                            tr("Add mods"),
+                            36.,
+                            &t,
+                        )
+                        .on_click(add_mods(cx)),
                     ),
             ),
         );
-        let native = self.mods.java.is_none()
-            && self.instance_mods.list.iter().any(|r| {
-                r.native_id().is_some()
-                    || r.entry
-                        .as_ref()
-                        .is_some_and(|e| native_status::is_native_file(&e.file))
-            });
+        let native = self.instance_mods.list.iter().any(|r| {
+            r.native_id().is_some()
+                || r.entry
+                    .as_ref()
+                    .is_some_and(|e| native_status::is_native_file(&e.file))
+        });
         body = body.children(native.then(|| self.native_build(cx)).flatten());
         // Mods the last build left out stay installed: the build says which, and why.
         let left_out = if native {
@@ -238,39 +316,64 @@ impl Launcher {
             self.content_scroll.handle.clone(),
         );
         let native_snapshot = native.then(|| self.native_row_snapshot(cx));
+        let at = glass_home_detail::picked_index(
+            self.manage_picked.as_ref(),
+            rows.iter().map(glass_home_detail::mod_key),
+        );
+        let picked = glass_home_detail::mod_key(&rows[at]);
+        let inline = self.inline_details();
+        let expanded = inline && self.manage_picked.as_ref() == Some(&picked);
+        let mut pane = (!inline || expanded).then(|| self.mod_pane(&rows[at], busy, cx));
         let list = cull.column(
             &scroll,
             rows.len(),
             0.,
             |_| false,
             |i| {
-                self.glass_mod_row(
+                let row = self.glass_mod_row(
                     rows[i].clone(),
+                    &picked,
                     &left_out,
                     native_snapshot.as_ref(),
                     busy,
                     cx,
-                )
-                .into_any_element()
+                );
+                if expanded && i == at {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(row)
+                        .children(pane.take())
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
             },
         );
-        body.child(crate::a11y::list(
+        let list = crate::a11y::list(
             "mods-list",
             div().id("mods-list").flex().flex_col().w_full().child(list),
             tr("Installed mods"),
-        ))
+        );
+        match pane.filter(|_| !inline) {
+            Some(pane) => body.child(self.manage_split(list, pane)),
+            None => body.child(list),
+        }
     }
 
     fn glass_mod_row(
         &mut self,
         row: ModRow,
+        picked: &SharedString,
         left_out: &[native_mods::LeftOut],
         native_snapshot: Option<&build_mode::NativeRowSnapshot>,
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = self.theme;
-        let key = SharedString::from(format!("mod-{}", row.file));
+        let key = glass_home_detail::mod_key(&row);
+        let selected = &key == picked
+            && (!self.inline_details() || self.manage_picked.as_ref() == Some(picked));
         let hovered = self.list_hover.as_ref() == Some(&key);
         let hover = self.list_hover_listener(key.clone(), cx);
         // `PixelIcon` at 36, round at `round(36 · 0.26)`; the lists' plain tile without one.
@@ -316,36 +419,18 @@ impl Launcher {
             }
             parts.join(" · ")
         };
-        let held = row.entry.as_ref().and_then(|e| self.mods.held_label(e));
-        let version = held.as_deref().unwrap_or(&row.version);
-        let note = match version.is_empty() {
+        let note = match row.version.is_empty() {
             true => source,
-            false => format!("{version} · {source}"),
+            false => format!("{} · {source}", row.version),
         };
-        let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
-            let key = (e.source, e.project.clone());
-            let offer = self.mods.update_offer(&key)?;
-            let (source, id) = key;
-            let chip = ui::quiet(
-                SharedString::from(format!("mod-update-{id}")),
-                match offer.back {
-                    true => offer.label(),
-                    false => trf("Update {version}", &[("version", &offer.number)]),
-                },
-                32.,
-                &t,
-            );
-            Some(match busy {
-                true => chip.opacity(0.4).cursor_default(),
-                false => chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods_install(crate::mods_page::InstallRequest::Installed(
-                        source,
-                        id.clone(),
-                    ));
-                    cx.notify();
-                })),
-            })
-        });
+        let update = row
+            .entry
+            .as_ref()
+            .filter(|_| !row.missing)
+            .is_some_and(|e| {
+                let key = (e.source, e.project.clone());
+                self.mods.update_offer(&key).is_some()
+            });
         let status = self.mod_status(&row, left_out, native_snapshot, cx);
         // Switched off or on, the row eases between its looks with the switch: the status fades
         // in anew, and an off mod's icon and name dim. A missing file has no switch to follow.
@@ -357,21 +442,6 @@ impl Launcher {
             horizon_theme::MOVE,
         );
         let dim = 0.5 + 0.5 * lit.clamp(0., 1.);
-        // A GitHub mod keeps its Update (or Check for updates) and Source on the row.
-        let github = row
-            .native
-            .as_ref()
-            .and_then(|n| n.origin.as_ref())
-            .map(|origin| self.github_actions(origin, busy || self.github.busy(), cx));
-        let destination = (row.entry.as_ref())
-            .and_then(installed_destination)
-            .or_else(|| {
-                row.native
-                    .as_ref()
-                    .and_then(|n| n.origin.as_ref())
-                    .map(|origin| ModDestination::External(origin.source_url()))
-            });
-        let menu = self.mod_menu(&row, busy, cx);
         let switch_row = row.clone();
         // A missing file has nothing to switch: its one action is Remove.
         let controls = if row.missing {
@@ -438,83 +508,50 @@ impl Launcher {
                 },
             )),
         };
-        let title = if let Some(destination) = destination {
-            let name = row.name.clone();
-            let row_file = row.file.clone();
-            crate::a11y::control(
-                SharedString::from(format!("mod-open-{row_file}")),
-                crate::keyboard(
-                    div()
-                        .id(SharedString::from(format!("mod-open-{row_file}")))
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(8.))
-                        .rounded(px(radius::SMALL))
-                        .px(px(4.))
-                        .py(px(2.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(white(0.06)))
-                        .when_some(held, |el, text| el.tooltip(ui::tip(text)))
-                        .child(div().flex_none().opacity(dim).child(icon))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .opacity(dim)
-                                .child(ui::list_text(name, note)),
-                        )
-                        .child(ui::icon("arrow-right-01", 15., white(ink::QUIET)).relative())
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            if this.closed_by_this_press(event) {
-                                return;
-                            }
-                            match &destination {
-                                ModDestination::Project(project) => {
-                                    this.mods_open_from_home(project.as_ref().clone());
-                                }
-                                ModDestination::External(url) => cx.open_url(url),
-                            }
-                            cx.stop_propagation();
-                            cx.notify();
-                        })),
-                    &t,
-                ),
-                gpui::Role::Link,
-                trf("Open {page}", &[("page", &row.name)]),
-            )
-            .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(8.))
-                .child(div().flex_none().opacity(dim).child(icon))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .opacity(dim)
-                        .child(ui::list_text(row.name.clone(), note)),
-                )
-                .into_any_element()
-        };
-        ui::list_row_static(key, hovered, hover, &t)
+        let pick = key.clone();
+        let title = crate::a11y::control(
+            SharedString::from(format!("mod-pick-{}", row.file)),
+            crate::keyboard(
+                div()
+                    .id(SharedString::from(format!("mod-pick-{}", row.file)))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(radius::SMALL))
+                    .px(px(4.))
+                    .py(px(2.))
+                    .cursor_pointer()
+                    .child(div().flex_none().opacity(dim).child(icon))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .opacity(dim)
+                            .child(ui::list_text(row.name.clone(), note)),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.manage_pick(pick.clone());
+                        cx.notify();
+                    })),
+                &t,
+            ),
+            gpui::Role::Button,
+            row.name.clone(),
+        );
+        ui::list_row_static(key, hovered || selected, hover, &t)
             .a11y_name(row.name.clone())
             .child(select)
             .child(title)
-            .children(row.kind.as_ref().map(|(kind, _)| {
-                self.with_reason(
-                    kind_pill(*kind).id(SharedString::from(format!("kind-{}", row.file))),
-                    kind.hint(),
-                )
+            .children(update.then(|| {
+                ui::text(12., FontWeight::MEDIUM, 1.)
+                    .relative()
+                    .flex_none()
+                    .text_color(ui::color(self.look.accent))
+                    .child(tr("Update"))
             }))
             .child(status.relative().opacity(fresh.clamp(0., 1.)))
-            .children(update.map(|u| u.relative()))
-            .children(github.map(|g| g.relative()))
             .child(
                 controls
                     .relative()
@@ -522,7 +559,6 @@ impl Launcher {
                     .items_center()
                     .rounded(px(radius::CONTROL)),
             )
-            .child(menu)
             .text_color(white(1.))
     }
 
@@ -547,9 +583,10 @@ impl Launcher {
             .as_deref()
             .and_then(|id| left_out.iter().find(|l| l.id == id));
         let refused = self.instance_mods.refused.get(&row.file);
+        // Off and ready are the toggle's to say: only something to act on is written.
         let (word, color) = match id.as_deref() {
             _ if row.missing => (tr("File missing"), ui::warn()),
-            _ if !row.on => (tr("Off"), white(ink::QUIET)),
+            _ if !row.on => return div(),
             _ if row.error.is_some() => (tr("Failed"), ui::danger()),
             _ if !row.missing_deps.is_empty() => (tr("Missing dependency"), ui::warn()),
             // The game refuses to load it.
@@ -557,7 +594,7 @@ impl Launcher {
             None if self.instance_mods.unchecked.contains(&row.file) => {
                 (tr("Unchecked"), white(ink::QUIET))
             }
-            None => (tr("Ready"), ui::live()),
+            None => return div(),
             // The last build left it out: the card above says why, with Switch off.
             Some(_) if left.is_some() => (tr("Left out"), ui::warn()),
             Some(id) if mine && self.native_failed_mods.iter().any(|f| f == id) => {
@@ -575,7 +612,7 @@ impl Launcher {
             }
             Some(_) if unbuilt.is_none() => (tr("Reading the mods…"), white(ink::QUIET)),
             Some(_) if unbuilt == Some(true) => (tr("Needs build"), ui::warn()),
-            Some(_) => (tr("Ready"), ui::live()),
+            Some(_) => return div(),
         };
         let shown = div()
             .flex()
@@ -694,217 +731,8 @@ impl Launcher {
         self.instance_mods_changed();
     }
 
-    /// The ⋮ button and, when open, its menu.
-    fn mod_menu(&mut self, row: &ModRow, busy: bool, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let id = format!("mod-menu:{}", row.file);
-        let open = self
-            .mods
-            .route_open
-            .as_deref()
-            .is_some_and(|o| o.starts_with(&id));
-        // The confirmation belongs to the row's state when it started: if a missing file comes
-        // back meanwhile, the row asks again before the ordinary Remove, which deletes the file.
-        let again = if row.missing {
-            format!("{id}:forget")
-        } else {
-            format!("{id}:remove")
-        };
-        let confirming = self.mods.route_open.as_deref() == Some(again.as_str());
-        let button = ui::icon_button(
-            format!("mod-more-{}", row.file),
-            trf("More for {name}", &[("name", &row.name)]),
-            "more-vertical",
-            32.,
-            18.,
-            radius::SMALL,
-            open,
-            &t,
-        )
-        .tooltip(ui::tip(tr("More for this mod")))
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            if this.closed_by_this_press(event) {
-                return;
-            }
-            this.mods.route_open = match this.mods.route_open.as_deref() {
-                Some(o) if o.starts_with(&id) => None,
-                _ => Some(id.clone()),
-            };
-            cx.notify();
-        }));
-        let mut wrap = div().relative().flex_none().child(button);
-        if !open {
-            return wrap;
-        }
-        let home = self.mods.home();
-        let path = home.join(&row.file);
-        let folder = path.parent().map_or(home, |p| p.to_path_buf());
-        let item = |name: &str, label: SharedString, note: String, locked: bool| {
-            ui::menu_item(format!("mod-menu-{name}"), label, note, locked, &t)
-        };
-        let mut menu = ui::drop_in("mod-menu", ui::popover(260.))
-            .bg(if ui::light() {
-                gpui::white().opacity(0.94)
-            } else {
-                ui::color(0x16112b).opacity(0.94)
-            })
-            .id("mod-menu")
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.mods.route_open = None;
-                cx.notify();
-            }));
-        if let Some((entry, page)) =
-            (row.entry.as_ref()).and_then(|e| Some((e, e.listing()?.to_owned())))
-        {
-            if let Some(ModDestination::Project(project)) = installed_destination(entry) {
-                menu = menu.child(
-                    item(
-                        "page",
-                        tr("Open mod page").into(),
-                        trf("{source} page", &[("source", project.source.label())]),
-                        false,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.mods.route_open = None;
-                            this.mods_open_from_home(project.as_ref().clone());
-                            cx.notify();
-                        },
-                    )),
-                );
-            }
-            menu = menu.child(
-                item(
-                    "external",
-                    tr("Open link").into(),
-                    tr("The mod's listing in your browser").to_string(),
-                    false,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods.route_open = None;
-                    cx.open_url(&page);
-                    cx.notify();
-                })),
-            );
-        }
-        if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
-            let url = origin.source_url();
-            menu = menu.child(
-                item(
-                    "source",
-                    tr("Source").into(),
-                    tr("The GitHub repository and commit").to_string(),
-                    false,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods.route_open = None;
-                    cx.open_url(&url);
-                    cx.notify();
-                })),
-            );
-        }
-        menu = menu.child(
-            item(
-                "folder",
-                tr("Open folder").into(),
-                tr("Where the file is").to_string(),
-                false,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.mods.route_open = None;
-                cx.open_with_system(&folder);
-                cx.notify();
-            })),
-        );
-        if row.native_id().is_some() {
-            menu = menu.child(
-                item(
-                    "log",
-                    tr("View build log").into(),
-                    tr("What the last build printed").to_string(),
-                    false,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.mods.route_open = None;
-                    this.native_log_open();
-                    cx.notify();
-                })),
-            );
-        }
-        // What it reaches inside the game: off the row, never hidden (it runs as real code).
-        if !row.internals.is_empty() {
-            menu = menu.child(item(
-                "internals",
-                trf(
-                    "Uses game internals ({count})",
-                    &[("count", &row.internals.len().to_string())],
-                )
-                .into(),
-                row.internals.join(", "),
-                true,
-            ));
-        }
-        menu = menu.child(
-            item("file", tr("Show file").into(), row.file.clone(), false).on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
-                    this.mods.route_open = None;
-                    cx.reveal_path(&path);
-                    cx.notify();
-                },
-            )),
-        );
-        let label = if confirming {
-            tr("Remove for good")
-        } else {
-            tr("Remove")
-        };
-        let remove_note = if !row.required_by.is_empty() {
-            if confirming {
-                trf(
-                    "Required by {mods}. Click again to remove.",
-                    &[("mods", &row.required_by.join(", "))],
-                )
-            } else {
-                trf("Needed by {mods}", &[("mods", &row.required_by.join(", "))])
-            }
-        } else {
-            tr("Takes it out of this instance").to_string()
-        };
-        let doomed = row.clone();
-        menu = menu.child(
-            item("remove", label.into(), remove_note, busy)
-                .when(confirming && !row.required_by.is_empty(), |d| {
-                    d.text_color(ui::danger())
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if confirming && doomed.missing {
-                        this.forget_missing_mods(Some(&doomed.file));
-                        this.mods.route_open = None;
-                    } else if confirming {
-                        this.remove_mod_row(&doomed);
-                        this.mods.route_open = None;
-                    } else {
-                        this.mods.route_open = Some(again.clone());
-                    }
-                    cx.notify();
-                })),
-        );
-        wrap = wrap.child(
-            gpui::deferred(
-                div()
-                    .absolute()
-                    .top(px(34.))
-                    .right_0()
-                    .child(gpui::anchored().anchor(gpui::Anchor::TopRight).child(menu)),
-            )
-            .with_priority(1),
-        );
-        wrap
-    }
-
     /// Takes a mod out of the instance, whatever put it there.
-    fn remove_mod_row(&mut self, row: &ModRow) {
+    pub(super) fn remove_mod_row(&mut self, row: &ModRow) {
         if let Some(entry) = row
             .entry
             .as_ref()
@@ -935,13 +763,10 @@ impl Launcher {
                 horizon_launcher::browser::installed::forget_missing(&home, e),
                 &row.name,
             ),
-            (_, Some(e)) => match self.mods.java {
-                Some(_) => {
-                    horizon_launcher::browser::java_instance::remove(&home, &e.project).map(|_| ())
-                }
-                None => horizon_launcher::browser::installed::remove(&home, &e.project).map(|_| ()),
-            },
-            _ => std::fs::remove_file(home.join(row.actual_file())).map_err(|e| e.to_string()),
+            (_, Some(e)) => {
+                horizon_launcher::browser::installed::remove(&home, &e.project).map(|_| ())
+            }
+            _ => std::fs::remove_file(home.join(&row.file)).map_err(|e| e.to_string()),
         }
     }
 
@@ -997,15 +822,105 @@ fn forget_missing_result(result: Result<bool, String>, name: &str) -> Result<(),
     }
 }
 
+/// Copies `from` into `dir` as `name`, never over a file already there.
+fn copy_new(
+    from: &std::path::Path,
+    dir: &std::path::Path,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut source = std::fs::File::open(from)?;
+    let to = dir.join(name);
+    let mut copy = std::fs::File::create_new(&to)?;
+    std::io::copy(&mut source, &mut copy)
+        .map(drop)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&to);
+        })
+}
+
+/// Add Mods: mod files picked from disk, copied into the selected instance.
+fn add_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
+    Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.choose_mod_files(cx);
+    }))
+}
+
+impl Launcher {
+    /// Asks for mod files and copies them in: a package with native code into
+    /// `horizon-native-mods/`, any other into `horizon-mods/`.
+    fn choose_mod_files(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(tr("Add").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.add_mod_files(paths);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn add_mod_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        let Some(home) = self.selected_instance().map(|i| i.home.clone()) else {
+            return;
+        };
+        let mut added = 0;
+        for path in paths {
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let shown = name.to_string_lossy();
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("hnmod"))
+            {
+                crate::glass_toast::say(trf(
+                    "{name} is a native mod in the old .hnmod format, which this Horizon no longer loads. Install its current version from the Mods page, or ask its author to republish it as .hmod.",
+                    &[("name", &shown)],
+                ));
+                continue;
+            }
+            // An unreadable file goes with the others, where the list says what is wrong.
+            let native = horizon_platform::mod_package::manifest::Package::read(&path)
+                .is_ok_and(|p| p.manifest.native.is_some());
+            let dir = home.join(if native {
+                native_mods::INSTALLED
+            } else {
+                horizon_platform::mod_package::mod_list::DIR
+            });
+            match copy_new(&path, &dir, name) {
+                Ok(()) => added += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    crate::glass_toast::say(trf(
+                        "{name} is already in this instance. Remove it first.",
+                        &[("name", &shown)],
+                    ))
+                }
+                Err(e) => crate::glass_toast::say(format!("{shown}: {e}")),
+            }
+        }
+        if added > 0 {
+            self.instance_mods_changed();
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
-enum ModDestination {
+pub(super) enum ModDestination {
     Project(Box<Project>),
     External(String),
 }
 
 /// Where an installed entry's name leads: its page in the launcher, or its listing in the web
 /// browser when the launcher can't ask its source (CurseForge). None without a listing.
-fn installed_destination(entry: &installed::Entry) -> Option<ModDestination> {
+pub(super) fn installed_destination(entry: &installed::Entry) -> Option<ModDestination> {
     let listing = entry.listing()?;
     Some(match browser::source(entry.source) {
         Some(_) => ModDestination::Project(Box::new(installed_project(entry))),
@@ -1037,6 +952,8 @@ fn installed_project(entry: &installed::Entry) -> Project {
 /// Find mods: the Mods page, to add some to this instance.
 fn find_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
     Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.mods.browse.open = None;
+        this.mods_set_kind(browser::Kind::Mod);
         this.go(Page::Mods);
         cx.notify();
     }))
@@ -1044,7 +961,7 @@ fn find_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
 
 /// What a Horizon mod is (Native, WebAssembly, Content), as the old look's badge says it: a
 /// native one is real code, never hidden.
-fn kind_pill(kind: ModKind) -> Div {
+pub(super) fn kind_pill(kind: ModKind) -> Div {
     div()
         .flex()
         .flex_none()
@@ -1066,12 +983,7 @@ impl Launcher {
         if !mine || (self.native_error.is_none() && self.native_worlds.is_none()) {
             return None;
         }
-        // The tab the strip has open, not the one asked for: right after startup that is
-        // Overview, which the glass look doesn't have, and Installed mods is open with the card
-        // in it (#25695) -- once its list is drawn, and it stays drawn while it is read again;
-        // during the first read, or when it isn't there to read, this one stays.
-        let shown = self.home_tab_list(cx).into_iter().map(|(tab, _)| tab);
-        let open = crate::glass_home_tabs::open_tab(shown, self.home_tab);
+        let open = self.open_home_tab(cx);
         let m = &self.instance_mods;
         if !notice_above_tabs(open, m.listed() && !m.list.is_empty()) {
             return None;
@@ -1190,5 +1102,22 @@ mod tests {
             forget_missing_result(Err("disk error".into()), "back"),
             Err("disk error".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::copy_new;
+
+    #[test]
+    fn adding_a_mod_never_overwrites_one_already_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("a.hmod");
+        std::fs::write(&from, b"new").unwrap();
+        let mods = dir.path().join("mods");
+        copy_new(&from, &mods, "a.hmod".as_ref()).unwrap();
+        std::fs::write(&from, b"newer").unwrap();
+        assert!(copy_new(&from, &mods, "a.hmod".as_ref()).is_err());
+        assert_eq!(std::fs::read(mods.join("a.hmod")).unwrap(), b"new");
     }
 }

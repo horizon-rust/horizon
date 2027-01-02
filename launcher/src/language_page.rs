@@ -83,37 +83,13 @@ impl Launcher {
     pub(super) fn language_row(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let name = choice_name(self.settings.language);
-        let picker = if t.glass {
-            ui::picker(
-                "language-picker",
-                name,
-                ui::CONTROL_HEIGHT,
-                self.language_menu,
-                &t,
-            )
-        } else {
-            keyboard(div().id("language-picker"), &t)
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .h(px(theme::CONTROL))
-                .px(px(14.))
-                .bg(t.button)
-                .children(blocks::edges(t.button_bevel, t.lip, theme::LIP))
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.raised))
-                .child(
-                    div()
-                        .flex_1()
-                        .font_family(theme::PIXEL)
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.ink)
-                        .child(name),
-                )
-                .child(blocks::icon("chevron-down", 16., t.muted))
-        };
+        let picker = ui::picker(
+            "language-picker",
+            name,
+            ui::CONTROL_HEIGHT,
+            self.language_menu,
+            &t,
+        );
         let picker = crate::a11y::disclosure("language-picker", picker, self.language_menu)
             .a11y_name(trf("Language: {language}", &[("language", name)]));
         let mut wrap = div().relative().child(picker.on_click(cx.listener(
@@ -125,60 +101,10 @@ impl Launcher {
                 cx.notify();
             },
         )));
-        if self.language_menu && t.glass {
+        if self.language_menu {
             wrap = wrap.child(self.glass_language_menu(cx));
-        } else if self.language_menu {
-            let mut menu = div()
-                .id("language-menu")
-                .absolute()
-                .top(px(theme::CONTROL + 4.))
-                .right_0()
-                .w(px(220.))
-                .p(px(6.))
-                .bg(t.surface)
-                .flex()
-                .flex_col()
-                .occlude();
-            for choice in std::iter::once(None).chain(Language::ALL.map(Some)) {
-                let chosen = choice == self.settings.language;
-                let id = choice.map_or("system", Language::code);
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("language-pick-{id}")))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .h(px(30.))
-                        .px(px(10.))
-                        .rounded(px(theme::RADIUS))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.plate_soft))
-                        .child(
-                            text(theme::LABEL)
-                                .text_color(t.ink)
-                                .child(choice_name(choice)),
-                        )
-                        .when(chosen, |d| d.child(div().size(px(6.)).bg(t.accent)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.pick_language(choice, cx)
-                        })),
-                );
-            }
-            wrap = wrap.child(gpui::deferred(menu).with_priority(1));
         }
-        // The sentence is about following the computer's language, so it says nothing true once
-        // the player has picked one: the row keeps it only while the choice is the system's.
-        let said = self.settings.language.is_none().then(|| {
-            div()
-                .child(trf(
-                    "System follows your computer's language: {language} here. Text not \
-                     translated yet shows in English.",
-                    &[("language", Language::system().name())],
-                ))
-                .into_any_element()
-        });
-        index_row(0, tr("Language"), said, Some(wrap.into_any_element()), &t)
+        index_row(0, tr("Language"), None, Some(wrap.into_any_element()), &t)
     }
 }
 

@@ -113,6 +113,7 @@ pub(crate) fn text_input(
 }
 
 /// `el` as a slider named later, showing `value`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn slider(
     id: impl Into<SharedString>,
     el: Stateful<Div>,
@@ -208,7 +209,6 @@ mod tests {
             .child(ui::solid("sample-more", tr("More"), 36., 14., &t))
             .child(ui::quiet("sample-close", tr("Close"), 36., &t))
             .child(ui::link("sample-notes", tr("Patch notes"), &t))
-            .child(ui::nav_tab("sample-home", tr("Home"), true, &t))
             .child(ui::pill_tab(
                 "sample-mods",
                 tr("Installed mods"),

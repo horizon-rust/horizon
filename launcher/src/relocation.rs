@@ -54,7 +54,7 @@ pub fn prepare_paths(stage: &Roots, source: &Roots, target: &Roots) -> Result<()
     // Folders the migration itself leaves behind (each instance's game cache):
     // a recorded path inside one keeps naming the source it still lives in.
     let skipped = crate::instances::game_caches(&source.game);
-    for name in ["settings.json", "servers.json", "instances.json"] {
+    for name in ["settings.json", "servers.json"] {
         let path = stage.launcher.join(name);
         // A copied relative link must not be written through to another staged file.
         if let Ok(meta) = fs::symlink_metadata(&path) {
@@ -69,7 +69,7 @@ pub fn prepare_paths(stage: &Roots, source: &Roots, target: &Roots) -> Result<()
             serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         match name {
             "settings.json" => {
-                for key in ["minecraft_dir", "server_dir", "background"] {
+                for key in ["minecraft_dir", "server_dir"] {
                     if let Some(v) = value.get_mut(key) {
                         remap(v, source, target, &skipped);
                     }
@@ -80,19 +80,6 @@ pub fn prepare_paths(stage: &Roots, source: &Roots, target: &Roots) -> Result<()
                     for entry in entries {
                         if let Some(v) = entry.get_mut("dir") {
                             remap(v, source, target, &skipped);
-                        }
-                    }
-                }
-            }
-            "instances.json" => {
-                if let Some(entries) = value.get_mut("instances").and_then(Value::as_object_mut) {
-                    for entry in entries.values_mut() {
-                        // Both slots: a Java instance switched to Horizon keeps
-                        // its Java home in `java_kept`, restored on switching back.
-                        for key in ["java", "java_kept"] {
-                            if let Some(v) = entry.get_mut(key).and_then(|j| j.get_mut("home")) {
-                                remap(v, source, target, &skipped);
-                            }
                         }
                     }
                 }

@@ -133,8 +133,7 @@ impl Launcher {
         }
         let about = match panel.format {
             Format::Mrpack => tr(
-                "Opens in Modrinth and the launchers that read its format. Packs from Modrinth \
-                 are fetched again from there; everything else travels inside the file.",
+                "Works with Modrinth and compatible launchers. Modrinth packs are downloaded again on import.",
             ),
             Format::Zip => tr("The instance's folder as it is, in one zip file."),
         };
@@ -199,7 +198,7 @@ impl Launcher {
             None => None,
         };
         Some(
-            plate(&t)
+            plate()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
@@ -212,12 +211,13 @@ impl Launcher {
                 .child(caps(tr("Worlds")).text_color(t.muted))
                 .child(worlds)
                 .child(text(theme::CAPTION).text_color(t.muted).child(tr(
-                    "Settings, packs and Horizon mods go in; logs, screenshots, backups and \
-                         your account never do. Worlds go without their per-player files.",
+                    "Includes settings, packs and Horizon mods. Leaves out logs, screenshots, backups, your account and worlds' player files.",
                 )))
-                .child(text(theme::CAPTION).text_color(t.muted).child(tr(
-                    "The export includes your saved Multiplayer server list and its addresses.",
-                )))
+                .child(
+                    text(theme::CAPTION)
+                        .text_color(t.muted)
+                        .child(tr("Also includes your server list and addresses.")),
+                )
                 .child(
                     div()
                         .flex()

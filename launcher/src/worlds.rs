@@ -65,28 +65,6 @@ pub(crate) fn try_lock_world(path: &Path) -> Result<Option<WorldLock>, String> {
     try_lock_file(lock, true)
 }
 
-/// An import must leave the other launcher's world untouched, even when
-/// it has never been opened and has no session.lock yet.
-pub(crate) fn lock_existing_world(path: &Path) -> std::io::Result<Option<WorldLock>> {
-    use std::io::{Error, ErrorKind};
-    let file = path.join(LOCK);
-    match fs::symlink_metadata(&file) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-        Ok(meta) if !meta.is_file() => return Err(ErrorKind::InvalidInput.into()),
-        Ok(_) => {}
-    }
-    // A shared lock excludes the game's writer even on a read-only source.
-    let lock = fs::File::open(file)?;
-    match try_lock_file(lock, false).map_err(Error::other)? {
-        Some(lock) => Ok(Some(lock)),
-        None => Err(Error::new(
-            ErrorKind::WouldBlock,
-            crate::i18n::tr("it is open in the game"),
-        )),
-    }
-}
-
 fn try_lock_file(lock: fs::File, exclusive: bool) -> Result<Option<WorldLock>, String> {
     // Java's lock first, then the `flock`; a refusal releases the one just taken.
     #[cfg(target_os = "linux")]

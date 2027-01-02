@@ -16,6 +16,7 @@ pub struct Cull(Rc<RefCell<Drawn>>);
 
 #[derive(Default)]
 struct Drawn {
+    generation: u64,
     heights: Vec<Pixels>,
     top: Pixels,
     offset: Pixels,
@@ -39,22 +40,9 @@ enum Span {
 }
 
 impl Cull {
-    /// A list whose unmeasured rows count as `height` tall (without their gap): rows of a line
-    /// or two, so that the scrollbar is about right before they are drawn.
-    pub fn estimated(height: f32) -> Cull {
-        Cull(Rc::new(RefCell::new(Drawn {
-            estimate: Some(height),
-            ..Drawn::default()
-        })))
-    }
-
     /// Invalidate measurements when filtering, ordering or collection identity changes.
     pub fn reset(&self) {
-        let mut drawn = self.0.borrow_mut();
-        *drawn = Drawn {
-            estimate: drawn.estimate,
-            ..Drawn::default()
-        };
+        self.0.borrow_mut().invalidate(None);
     }
 
     /// Invalidate cached row heights when the list's items change (for example, when an archive
@@ -62,12 +50,7 @@ impl Cull {
     pub fn items(&self, key: u64) {
         let mut drawn = self.0.borrow_mut();
         if drawn.items != Some(key) {
-            let estimate = drawn.estimate;
-            *drawn = Drawn {
-                estimate,
-                items: Some(key),
-                ..Drawn::default()
-            };
+            drawn.invalidate(Some(key));
         }
     }
 
@@ -95,6 +78,7 @@ impl Cull {
             .0
             .borrow_mut()
             .plan(handle.bounds(), handle.offset().y, rows, gap, keep);
+        let generation = self.0.borrow().generation;
         let state = self.0.clone();
         let children = spans
             .iter()
@@ -118,6 +102,12 @@ impl Cull {
             .children(children)
             .on_children_prepainted(move |bounds, window, cx| {
                 let mut drawn = state.borrow_mut();
+                // A list can be reset or resized after planning but before prepaint.
+                // Its old rows no longer describe the current heights or focus handles.
+                if drawn.generation != generation || drawn.heights.len() != rows {
+                    window.defer(cx, |window, _| window.refresh());
+                    return;
+                }
                 let focused = spans.iter().find_map(|span| match span {
                     Span::Row(index) => drawn
                         .row_handles
@@ -234,6 +224,15 @@ impl Element for RowFocus {
 }
 
 impl Drawn {
+    fn invalidate(&mut self, items: Option<u64>) {
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            estimate: self.estimate,
+            items,
+            ..Self::default()
+        };
+    }
+
     fn plan(
         &mut self,
         mut view: Bounds<Pixels>,
@@ -364,30 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn short_rows_reserve_their_estimate_until_measured_and_after_a_reset() {
-        let list = Cull::estimated(30.);
-        let height = |list: &Cull| -> f32 {
-            let spans = list
-                .0
-                .borrow_mut()
-                .plan(at(0., 500., 600.), px(0.), 1_500, 6., |_| false);
-            let rows = rendered(&spans).len() as f32;
-            let spaces: f32 = spans
-                .iter()
-                .map(|span| match span {
-                    Span::Space(height) => f32::from(*height),
-                    Span::Row(_) => 0.,
-                })
-                .sum();
-            rows * 36. + spaces
-        };
-        // 1,500 lines of notes are about 54,000 px, not the 153,000 of 96 px rows.
-        assert_eq!(height(&list), 54_000.);
-        list.reset();
-        assert_eq!(height(&list), 54_000.);
-    }
-
-    #[test]
     fn resizing_and_appending_keep_render_work_bounded_and_retained_rows_available() {
         let mut state = Drawn::default();
         let view = at(0., 500., 600.);
@@ -462,6 +437,46 @@ mod tests {
         assert!(list.0.borrow().heights.is_empty());
         list.0.borrow_mut().plan(view, px(0.), 10, 8., |_| false);
         assert_eq!(list.0.borrow().heights[0], px(ESTIMATED_HEIGHT + 8.));
+    }
+
+    #[gpui::test]
+    fn resetting_after_layout_planning_redraws_the_new_rows(cx: &mut gpui::TestAppContext) {
+        use gpui::{prelude::*, Context, Render};
+
+        #[derive(Default)]
+        struct List {
+            cull: Cull,
+            scroll: ScrollHandle,
+            replaced: bool,
+            visible: Vec<usize>,
+        }
+
+        impl Render for List {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.visible.clear();
+                let rows = if self.replaced { 2 } else { 1 };
+                let column = self.cull.column(
+                    &self.scroll,
+                    rows,
+                    0.,
+                    |_| false,
+                    |index| {
+                        self.visible.push(index);
+                        div().h(px(32.))
+                    },
+                );
+                if !self.replaced {
+                    // A toggle invalidates the list while the previous frame is still pending.
+                    self.replaced = true;
+                    self.cull.reset();
+                }
+                column
+            }
+        }
+
+        let (view, visual) = cx.add_window_view(|_, _| List::default());
+        visual.run_until_parked();
+        visual.update(|_, cx| assert_eq!(view.read(cx).visible, [0, 1]));
     }
 
     #[gpui::test]

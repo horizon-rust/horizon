@@ -70,14 +70,12 @@ The opening, then Play ([clip](docs/opening.webm)):
   the Play page asks to sign in first. `horizon-launcher prepare --download`.
 - **Mods**: tabs for Mods, Modpacks, Resource packs, Shader packs and Data packs search Horizon's
   registry and Modrinth, depending on the tab and selected instance
-  ([source matrix](../docs/mod-browser.md#the-mods-page)). Java instances search Modrinth for mods
-  and resource packs for their version and loader. Install puts a file in
+  ([source matrix](../docs/mod-browser.md#the-mods-page)). Install puts a file in
   the game folder only after its SHA-512 matches, and a
   modpack goes to the Modpacks page; installed packs show their source and checksum, with Update,
   **Update all** and Remove ([docs/mod-browser.md](../docs/mod-browser.md)).
 - **Modpacks**: import a Java modpack (a Modrinth `.mrpack`, a CurseForge zip, or a Prism,
-  MultiMC or CurseForge instance folder; the page lists the ones other launchers keep on this
-  computer, each a click away) and see its coverage report: per mod, ported, partial,
+  MultiMC or CurseForge instance folder) and see its coverage report: per mod, ported, partial,
   not yet or not needed, with the reason ([docs/modpacks.md](../docs/modpacks.md)). **Port**
   gets the jars of what this computer can port today (content mods with data and assets only)
   the player's own way: copied from a folder they have, or downloaded from the pack's own links
@@ -165,9 +163,6 @@ The opening, then Play ([clip](docs/opening.webm)):
   pack into the selected instance. A data pack is pointed at the world rows, and the Packs section
   and the world rows keep taking their own drops. A note in the corner says what happened.
   `horizon-launcher instance import <file>`.
-- **Maximum memory** (Java instances): set the Java heap limit (`-Xmx`) with the slider or
-  a value such as `4096` or `4gb`. Leave the box empty to restore the default (4096 MB).
-  Find it on Home in the classic layout, or in the instance’s Edit dialog in the glass layout.
 - **Launch options**: Home's Instance row has **Launch…**: per instance, a shell command run in its
   folder before the game (the game starts only if it succeeds), a wrapper the game runs through
   (`nice -n 5`), and environment variables (`NAME=value OTHER="two words"`), kept in
@@ -204,11 +199,9 @@ The opening, then Play ([clip](docs/opening.webm)):
   that Horizon plays only with a Microsoft account that owns Minecraft: Java Edition. The
   Console's Share log takes the account names out of the log. `horizon-launcher account select
   <name>`.
-- **Appearance** in Settings lets you choose a theme and accent, adjust glass and blur, change
-  motion and effects, and set a picture behind Home. Each theme has its own look. The launcher
-  copies a custom background (PNG, JPEG or WebP) into its data folder. From the command line use
-  `horizon-launcher settings accent NAME|#rrggbb|DEGREES` or
-  `settings background PATH|default`.
+- **Appearance** in Settings lets you choose a theme and accent and turn on Performance mode.
+  Each theme has its own look. From the command line use
+  `horizon-launcher settings accent NAME|#rrggbb|DEGREES`.
 - **Language**: 87 languages (English plus 86 translation tables in `launcher/lang/<code>.json`).
   The window follows the system's language unless the player picks one in Settings → Launcher
   (each named in itself); a string a table lacks shows in English. Translations are Horizon's own
@@ -247,12 +240,6 @@ The opening, then Play ([clip](docs/opening.webm)):
   step through) with **Copy** (the picture, to the clipboard), **Open**, **Show in folder** and
   **Delete** (to the trash, after a confirmation). From the command line:
   `horizon-launcher screenshots [list|delete] [--instance <name>]`.
-- **Java** (for the Minecraft: Java Edition instances to come): the runtime a version's JSON asks for
-  (`javaVersion`: its major exactly, Java 8 before that field), found among Mojang's runtimes Horizon
-  downloaded (`minecraft/runtime/` in its data folder, the one preparing uses) and the Java homes installed
-  on this computer, read from their `release` files without starting them; when none has that major,
-  Mojang's runtime is downloaded; an instance may name its own Java home instead.
-  `horizon-launcher java [list|install]`.
 - **Multiplayer**: Home lists the selected instance's servers, the game's own Multiplayer list
   (`servers.dat`, each with the picture the game last saw). **Join** starts the game straight into
   one; **Add server** and **Remove** (after a confirmation) change the file the game reads,
@@ -283,13 +270,13 @@ page `servers.json` (the list), `servers/<name>/` (the servers created there) an
   Existing pins and mod holds are kept. When upgrading from older instance settings or a single
   global selection, the launcher pins the build an instance played if **Latest** would change it.
   Cleanup protects pinned builds and leaves manually installed Nightlies alone. Worlds stay in
-  the game's folder. The Versions page still offers older Nightlies, `vX.Y.Z` releases and Alpha
-  pre-releases for manual installation.
-- **Game arguments**: extra arguments added to the game's command line (for example
-  `--render-distance 16`), one line where quotes group a word with spaces. They are appended after the
-  launcher's own arguments, kept as `game_args` in `settings.json`, and apply the next time the
-  game starts. `horizon-launcher game-args "<line>"` sets them too, and `play --arg <ARG>` passes
-  one for a single run.
+  the game's folder. Instance settings → Installation still offers older Nightlies, `vX.Y.Z`
+  releases and Alpha pre-releases for manual installation.
+- **Game arguments** (Instance settings → Launch): extra arguments added to that instance's game
+  command line (for example `--render-distance 16`), one line where quotes group a word with spaces.
+  They are appended after the launcher's own arguments and apply the next time the game starts.
+  An instance that has none of its own uses the shared `game_args` in `settings.json`, which
+  `horizon-launcher game-args "<line>"` sets; `play --arg <ARG>` passes one for a single run.
 - **Wasm compile budget** (game runtime, not a launcher preference):
   `wasm.compile_timeout_secs:120` in the client's `options.txt` (the resolved
   `--player-dir` when supplied, otherwise the selected instance) allows 120 seconds
@@ -453,7 +440,7 @@ The following is a quick overview, not a complete command list. For every CLI co
     horizon-launcher server [--dir <dir>] [--version <tag>] [--accept-eula]
     horizon-launcher notes [<tag>]                  patch notes as plain text
     horizon-launcher links                          the Discord, sponsor and website links
-    horizon-launcher game-args [<line>]             show or set the extra arguments the game starts with
+    horizon-launcher game-args [<line>]             show or set the shared extra game arguments
     horizon-launcher update [--check]               Horizon and the launcher
     horizon-launcher logs [--lines N] [--crash|--launcher]     the game's log, its newest crash report or the launcher log
     horizon-launcher account [list]                 the Microsoft accounts signed in (* = plays)
@@ -462,9 +449,6 @@ The following is a quick overview, not a complete command list. For every CLI co
     horizon-launcher account select <name>          play as this account
     horizon-launcher instance [list]                the instances and their game folders (* = Play starts it)
     horizon-launcher instance create <name> [--copy <instance>]   empty, or a copy of one's worlds, options and packs
-    horizon-launcher instance create <name> --minecraft <1.21.4|latest|latest-snapshot>   a Minecraft: Java Edition instance
-    horizon-launcher instance versions [--snapshots] [--old]   the Java Edition versions, from Mojang's list (kept for offline)
-    horizon-launcher instance java <instance> [--home <dir>|--auto] [--memory <MiB>] [--args "<jvm args>"]
     horizon-launcher instance rename|icon|group <instance> <value>  icon: a block or item name, #rrggbb or none
     horizon-launcher instance select <instance>     make Play start it
     horizon-launcher instance version <instance> <tag|latest>   keep it on one installed version, or follow updates
@@ -475,8 +459,6 @@ The following is a quick overview, not a complete command list. For every CLI co
     horizon-launcher packs on|off|remove <pack> [--kind resource|shader] [--instance <name>]
     horizon-launcher screenshots [list] [--instance <name>]   an instance's screenshots, the newest first
     horizon-launcher screenshots delete <name> [--instance <name>]   moves it to the trash
-    horizon-launcher java [list]          Java runtimes: Mojang's (downloaded by Horizon) and installed ones
-    horizon-launcher java install <21|java-runtime-delta>   downloads Mojang's runtime, each file sha1-checked
     horizon-launcher multiplayer [list] [--instance <name>]   the servers in an instance's Multiplayer list
     horizon-launcher multiplayer add <address> [--name <name>] | remove <server>
     horizon-launcher modpack [list]                 the imported packs and their coverage

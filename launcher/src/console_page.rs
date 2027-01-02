@@ -349,11 +349,7 @@ impl Launcher {
             self.log_revision,
             self.client.is_some(),
             self.servers.value(Field::ConsoleSearch).trim(),
-            if self.theme.glass {
-                self.console.level
-            } else {
-                Level::All
-            },
+            self.console.level,
         )
     }
 }
@@ -541,212 +537,6 @@ impl Launcher {
         })
         .detach();
     }
-
-    /// Home's Console tab: the count beside the tabs and the selected log.
-    pub(super) fn console_section(&mut self, cx: &mut Context<Self>) -> Option<(Div, Div)> {
-        let t = self.theme;
-        let View {
-            latest,
-            note,
-            lines,
-            stamp: copy_stamp,
-            empty,
-            ..
-        } = self.console_view(cx);
-        let game = self.console.source == Source::Game;
-        let header = crate::glass_ui::tabular(text(theme::CAPTION))
-            .text_color(t.muted)
-            .child(note);
-        let mut section =
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(4.))
-                        .children(SOURCES.map(|(source, label)| {
-                            shell::tab(
-                                format!("console-source-{label}"),
-                                tr(label),
-                                self.console.source == source,
-                                &t,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.console.select(source);
-                                    cx.notify();
-                                },
-                            ))
-                        })),
-                );
-        let copy_confirmed = self.console.is_copied(&copy_stamp, Instant::now());
-        let follow = div()
-            .id("console-follow")
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .cursor_pointer()
-            .child(switch("console-follow-switch", self.console.follow, &t))
-            .child(
-                text(theme::LABEL)
-                    .text_color(t.ink_soft)
-                    .child(tr("Follow")),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.console.follow = !this.console.follow;
-                this.console.seen.0 = u64::MAX;
-                cx.notify();
-            }));
-        let copied = lines.join("\n");
-        let tools = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.))
-            .child(self.field(Field::ConsoleSearch, tr("Search the log"), 260., cx))
-            .child(follow)
-            .child(div().flex_1())
-            .child(
-                button(
-                    "console-copy",
-                    if copy_confirmed { "Copied" } else { "Copy" },
-                    Kind::Ghost,
-                    &t,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    copy_to_clipboard_quietly(cx, ClipboardItem::new_string(copied.clone()));
-                    this.console
-                        .mark_copied(copy_stamp.clone(), std::time::Instant::now());
-                    if game {
-                        this.console.shared = None;
-                        this.console.unshare_error = None;
-                    }
-                    cx.notify();
-                })),
-            )
-            .when(game, |d| {
-                let b = button("console-share", "Share log…", Kind::Ghost, &t);
-                d.child(match self.console.sharing {
-                    true => disabled(b),
-                    false => b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.console.confirm_share = true;
-                        cx.notify();
-                    })),
-                })
-            })
-            .child({
-                let logs = latest.parent().unwrap().to_owned();
-                button("console-folder", "Open logs folder", Kind::Ghost, &t).on_click(
-                    move |_, _, cx| {
-                        let _ = std::fs::create_dir_all(&logs);
-                        crate::glass_toast::open(cx, &logs);
-                    },
-                )
-            });
-        section = section.child(tools);
-        if self.console.confirm_share {
-            section = section.child(
-                plate(&t)
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .child(div().flex_1().min_w_0().child(
-                        text(theme::CAPTION).text_color(t.ink_soft).child(tr(
-                            "Upload this log to mclo.gs, a paste service for Minecraft logs? \
-                             Anyone with the link can read it, until it is deleted or unread \
-                             for 90 days. Your home folder, user name and account names are \
-                             taken out first.",
-                        )),
-                    ))
-                    .child(
-                        button("console-share-no", "Cancel", Kind::Ghost, &t).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.console.confirm_share = false;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        button("console-share-yes", "Upload", Kind::Secondary, &t).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.share_log(cx);
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            );
-        }
-        match &self.console.shared {
-            _ if !game => {}
-            _ if self.console.sharing => {
-                section = section.child(
-                    text(theme::CAPTION)
-                        .text_color(t.muted)
-                        .child(tr("Sending…")),
-                )
-            }
-            Some(Ok(shared)) => {
-                let (url, open_url) = (shared.url.clone(), shared.url.clone());
-                section = section.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            text(theme::CAPTION)
-                                .text_color(t.ink_soft)
-                                .child(trf("Shared: {url}", &[("url", &url)])),
-                        )
-                        .child(
-                            button("console-link-copy", "Copy link", Kind::Ghost, &t).on_click(
-                                move |_, _, cx| {
-                                    copy_to_clipboard(cx, ClipboardItem::new_string(url.clone()))
-                                },
-                            ),
-                        )
-                        .child(
-                            button("console-link-open", "Open", Kind::Ghost, &t)
-                                .on_click(move |_, _, cx| cx.open_url(&open_url)),
-                        )
-                        .child(
-                            button("console-unshare", "Delete it", Kind::Ghost, &t).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.unshare_log(cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                );
-                if let Some(e) = &self.console.unshare_error {
-                    section = section.child(notice(e.clone(), &t));
-                }
-            }
-            Some(Err(e)) => section = section.child(notice(e.clone(), &t)),
-            None => {}
-        }
-        let shown = lines.len().saturating_sub(LOG_LINES);
-        let body = crate::pad_nav::viewport_scope(
-            self.console
-                .log_box()
-                .h(px(320.))
-                .p(px(10.))
-                .bg(t.well)
-                .children(empty.map(|note| div().text_color(t.muted).child(note)))
-                .children(lines.into_iter().skip(shown).map(|line| {
-                    let color = match severity(&line) {
-                        2 => t.danger,
-                        1 => t.warn,
-                        _ => t.ink_soft,
-                    };
-                    div().text_color(color).child(line)
-                })),
-        );
-        Some((header, section.child(body)))
-    }
 }
 
 impl Launcher {
@@ -914,6 +704,8 @@ impl Launcher {
         let mut body = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
             .child(ui::tabular(ui::list_head(note)).child(sources))
             .child(tools);
         // Share log asks first, on a card as the patch log's (white at 4 %, round at 14).
@@ -985,23 +777,11 @@ impl Launcher {
                 );
                 let card = div().flex().flex_col().child(row);
                 Some(match &self.console.unshare_error {
-                    Some(e) => card.child(
-                        div().px(px(12.)).pb(px(8.)).child(
-                            ui::text(13., FontWeight::NORMAL, ink::FULL)
-                                .text_color(ui::danger())
-                                .child(e.clone()),
-                        ),
-                    ),
+                    Some(e) => card.child(crate::glass_home_lists::danger_line(e.clone())),
                     None => card,
                 })
             }
-            Some(Err(e)) => Some(
-                div().px(px(12.)).pb(px(8.)).child(
-                    ui::text(13., FontWeight::NORMAL, ink::FULL)
-                        .text_color(ui::danger())
-                        .child(e.clone()),
-                ),
-            ),
+            Some(Err(e)) => Some(crate::glass_home_lists::danger_line(e.clone())),
             None => None,
         };
         let shown = lines.len().saturating_sub(LOG_LINES);
@@ -1069,7 +849,8 @@ impl Launcher {
         let terminal = div()
             .flex()
             .flex_col()
-            .h(px(380.))
+            .flex_1()
+            .min_h(px(240.))
             .mx(px(12.))
             .mb(px(12.))
             .rounded(px(12.))

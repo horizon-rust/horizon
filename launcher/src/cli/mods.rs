@@ -15,7 +15,7 @@ fn switched(e: &horizon_launcher::browser::installed::Entry, on: bool, as_json: 
 /// Installs the native mods of `found` (a GitHub link, resolved) into the game folder `home`: the
 /// warning and the exact source link first, and nothing downloaded without `trust`.
 pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
-    use horizon_launcher::browser::{horizon, installed, java_instance, Kind, Query, SourceId};
+    use horizon_launcher::browser::{horizon, installed, Kind, Query, SourceId};
     use horizon_launcher::modpacks;
     // What the browser installs goes into an instance's game folder; Java mods' checks are kept
     // in the default one, shared by all.
@@ -34,11 +34,6 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
         },
         ModsCmd::Check { .. } => None,
     };
-    // A Java instance gets the source's own files, for its version and loader.
-    let java = instance
-        .as_ref()
-        .and_then(|i| i.java.as_ref())
-        .map(|j| j.target());
     let home = match (&action, &instance) {
         (ModsCmd::Search { .. }, _) | (_, None) => backend::game_home(),
         (_, Some(i)) => i.home.clone(),
@@ -77,7 +72,7 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
             for o in horizon_launcher::github_mods::origins(&home)
                 .iter()
-                .filter(|_| !as_json && java.is_none())
+                .filter(|_| !as_json)
             {
                 println!(
                     "{} {}  (native mod, from GitHub: {})\n  {}",
@@ -88,11 +83,9 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 );
             }
             for e in list.iter().filter(|_| !as_json) {
-                let off = java.is_some() && !java_instance::is_on(&home, e);
                 println!(
-                    "{}{}  {}  ({}, {})\n  {}  {}",
+                    "{}  {}  ({}, {})\n  {}  {}",
                     e.title,
-                    if off { " (off)" } else { "" },
                     e.number,
                     e.source.label(),
                     e.slug,
@@ -115,30 +108,6 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 KindArg::Shader => Kind::Shader,
                 KindArg::Datapack => Kind::DataPack,
             };
-            if let Some(target) = &java {
-                let (source, text) = (source.get()?, text.join(" "));
-                let mut found = source.search(&target.query(&text, kind))?;
-                if source.id().named(&text).is_some() {
-                    target.mark(&mut found, |p| source.versions(p));
-                }
-                if as_json {
-                    json(found.iter().map(|p| serde_json::json!({
-                        "id": p.id, "slug": p.slug, "title": p.title, "summary": p.summary,
-                        "author": p.author, "downloads": p.downloads, "page": p.page,
-                        "license": p.license, "blocked": p.blocked,
-                    })).collect());
-                }
-                for p in found.iter().filter(|_| !as_json) {
-                    println!(
-                        "{}  ({})  {} downloads\n  {}",
-                        p.title, p.slug, p.downloads, p.summary
-                    );
-                    if let Some(why) = &p.blocked {
-                        println!("  {why}");
-                    }
-                }
-                return Ok(());
-            }
             let mut query = Query {
                 everything,
                 ..Query::new(&text.join(" "), kind)
@@ -345,10 +314,9 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let done = match &java {
-                Some(target) => java_instance::install(&*source, target, &p, &home, &line)?,
-                None if go_back => installed::install(&*source, &p, everything, &home, &line)?,
-                None => {
+            let done = match go_back {
+                true => installed::install(&*source, &p, everything, &home, &line)?,
+                false => {
                     let command = horizon::go_back_command(&p.id, instance.as_deref());
                     let refusal = |old: &installed::Entry, number: &str| {
                         Some(horizon::asks_to_go_back(old, number, &command))
@@ -391,10 +359,7 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     println!("{}: {} isn't available here.", e.title, e.source.label());
                     return Ok(());
                 };
-                let newer = match &java {
-                    Some(target) => java_instance::update_for(&*source, target, &home, e)?,
-                    None => installed::update_for(&*source, &home, e)?,
-                };
+                let newer = installed::update_for(&*source, &home, e)?;
                 match newer {
                     None if e.source == SourceId::Horizon && horizon::newer_listed(&home, e) => {
                         println!(
@@ -419,12 +384,7 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     }
                     Some(_) => {
                         let p = source.project(&e.project)?;
-                        let done = match &java {
-                            Some(target) => {
-                                java_instance::install(&*source, target, &p, &home, &line)?
-                            }
-                            None => installed::update(&*source, &p, &home, &line)?,
-                        };
+                        let done = installed::update(&*source, &p, &home, &line)?;
                         for done in done {
                             println!("{} {}: {}", done.title, done.number, done.file);
                         }
@@ -450,7 +410,6 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
             let found = github_mods::resolve(&link, &github_mods::api)?;
             github_native(
                 &home,
-                java.is_some(),
                 &found,
                 mod_id.as_deref(),
                 all,
@@ -465,9 +424,6 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
             trust_native_code,
             ..
         } => {
-            if java.is_some() {
-                return Err("Native mods from GitHub are for Horizon instances.".into());
-            }
             let mut origins = github_mods::origins(&home);
             origins.retain(|o| id.as_deref().is_none_or(|i| o.id == i));
             if origins.is_empty() {
@@ -499,7 +455,6 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 if !check {
                     if let Err(error) = github_native(
                         &home,
-                        false,
                         &latest,
                         Some(&o.id),
                         false,
@@ -514,9 +469,7 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 return Err(failed.join("\n"));
             }
         }
-        ModsCmd::Remove { project, .. }
-            if java.is_none() && github_mods::origin(&home, &project).is_some() =>
-        {
+        ModsCmd::Remove { project, .. } if github_mods::origin(&home, &project).is_some() => {
             github_mods::remove(&home, &project)?;
             match as_json {
                 true => json(serde_json::json!({ "removed": project })),
@@ -524,24 +477,11 @@ pub(super) fn run(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
         }
         ModsCmd::Remove { project, .. } => {
-            let e = match java {
-                Some(_) => java_instance::remove(&home, &project)?,
-                None => installed::remove(&home, &project)?,
-            };
+            let e = installed::remove(&home, &project)?;
             match as_json {
                 true => json(serde_json::json!({ "removed": entry_json(&e) })),
                 false => println!("Removed {} ({}).", e.title, e.file),
             }
-        }
-        ModsCmd::Enable { project, .. } | ModsCmd::Disable { project, .. } if java.is_some() => {
-            let e = installed::Installed::load(&home)?
-                .lookup(&project)
-                .cloned()
-                .ok_or_else(|| format!("{project} wasn't installed by the browser."))?;
-            if let Some(warning) = java_instance::set_on(&home, &e, on)? {
-                eprintln!("{warning}");
-            }
-            switched(&e, on, as_json);
         }
         ModsCmd::Enable { project, .. } | ModsCmd::Disable { project, .. } => {
             let e = installed::Installed::load(&home)?

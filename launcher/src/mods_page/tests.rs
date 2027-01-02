@@ -35,7 +35,6 @@ fn offer(number: &str, back: bool) -> installed::Offer {
     installed::Offer {
         number: number.into(),
         back,
-        held_by: None,
     }
 }
 
@@ -62,7 +61,7 @@ fn a_mod_only_goes_back_to_the_version_the_player_agreed_to() {
 }
 
 #[test]
-fn update_all_leaves_out_a_step_back_and_a_held_version() {
+fn update_all_leaves_out_a_step_back() {
     let offered = named_version("1.0.0");
     for (installed, label, all) in [
         ("2.0.0", "Install 1.0.0 for this Horizon version", false),
@@ -74,54 +73,6 @@ fn update_all_leaves_out_a_step_back_and_a_held_version() {
         let updates = HashMap::from([((SourceId::Horizon, "app".to_owned()), offer)]);
         assert_eq!(goes_forward(&updates, &entry), all, "{installed}");
     }
-    let entry = java_entry("sodium");
-    let updates = HashMap::from([((entry.source, entry.project.clone()), held_offer())]);
-    assert!(!goes_forward(&updates, &entry));
-}
-
-fn java_entry(id: &str) -> installed::Entry {
-    let mut entry = horizon_entry(id, "1");
-    entry.source = SourceId::Modrinth;
-    entry.file = format!("mods/{id}.jar");
-    entry.title = id.into();
-    entry
-}
-
-fn held_offer() -> installed::Offer {
-    installed::Offer {
-        held_by: Some("Iris".into()),
-        ..offer("1", false)
-    }
-}
-
-#[gpui::test]
-fn removing_a_holder_clears_the_cached_note_before_the_next_check(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let mut mods = Mods::new(cx);
-        mods.java = Some(Target {
-            minecraft: "1.21.1".into(),
-            loader: Some("fabric".into()),
-        });
-        let sodium = java_entry("sodium");
-        let mut iris = java_entry("Iris");
-        iris.pinned_deps.insert("sodium".into(), "1".into());
-        mods.installed = vec![sodium.clone(), iris];
-        mods.updates
-            .insert((sodium.source, sodium.project.clone()), held_offer());
-        let check = mods.update_check;
-        mods.apply_installed(Ok(installed::Installed {
-            entries: mods.installed.clone(),
-        }));
-        assert!(mods.held_label(&sodium).is_some());
-        assert!(!mods.update_pending);
-
-        mods.apply_installed(Ok(installed::Installed {
-            entries: vec![sodium.clone()],
-        }));
-        assert!(mods.held_label(&sodium).is_none());
-        assert!(mods.update_pending);
-        assert_ne!(mods.update_check, check);
-    });
 }
 
 #[gpui::test]
@@ -170,38 +121,6 @@ fn a_notice_of_a_waiting_update_looks_for_it_again(cx: &mut gpui::TestAppContext
         this.mods.tx.send(Event::AutoUpdated(vec![line])).unwrap();
         this.mods_tick(window, cx);
         assert_ne!(this.mods.update_check, check);
-    });
-}
-
-#[gpui::test]
-fn enabling_either_end_of_a_pin_warns_but_leaves_both_on(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let mut mods = Mods::new(cx);
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        std::fs::create_dir(home.join("mods")).unwrap();
-        let mut iris = java_entry("Iris");
-        iris.pinned_deps.insert("Sodium".into(), "old-id".into());
-        let sodium = java_entry("Sodium");
-        let list = installed::Installed {
-            entries: vec![iris.clone(), sodium.clone()],
-        };
-        list.save(home).unwrap();
-        for entry in &list.entries {
-            std::fs::write(home.join(&entry.file), []).unwrap();
-        }
-        mods.updates
-            .insert((sodium.source, sodium.project.clone()), held_offer());
-        for entry in [&iris, &sodium] {
-            mods.switch_java(home, entry, false);
-            assert!(mods.held_label(&sodium).is_none());
-            mods.switch_java(home, entry, true);
-            assert!(java_instance::is_on(home, entry));
-            assert_eq!(
-                mods.message.as_ref().unwrap().as_deref().unwrap(),
-                "Iris needs a different version of Sodium. 1 is installed."
-            );
-        }
     });
 }
 
@@ -410,17 +329,6 @@ fn pack_scan_respects_show_everything_and_instance_routing(cx: &mut gpui::TestAp
             mods.submitted = Some(mods.new_query());
             assert!(!mods.filtered_pack_defaults());
         }
-        mods.set_kind(PackKind::ResourcePack);
-        mods.set_target(
-            Some("java".into()),
-            None,
-            Some(Target {
-                minecraft: "1.21.1".into(),
-                loader: Some("fabric".into()),
-            }),
-        );
-        mods.submitted = Some(mods.new_query());
-        assert!(!mods.filtered_pack_defaults());
     });
 }
 
@@ -444,7 +352,7 @@ fn a_registry_gap_stays_visible_but_cannot_be_installed_while_checking_or_unchec
         assert_eq!(mods.fit_label(&p), Some("Unchecked"));
         assert_eq!(mods.shown(), [0]);
         let old = Arc::downgrade(&mods.discovery);
-        mods.set_target(Some("other".into()), None, None);
+        mods.set_target(Some("other".into()), None);
         assert!(old.upgrade().is_none());
         assert!(mods.checking(&p));
     });
@@ -478,55 +386,10 @@ fn a_check_of_an_earlier_page_request_cannot_replace_the_new_offers(cx: &mut gpu
 }
 
 #[gpui::test]
-fn late_palette_results_cannot_replace_the_reopened_or_retargeted_commands(
-    cx: &mut gpui::TestAppContext,
-) {
-    use crate::glass_palette::Palette;
-    cx.update(|cx| {
-        let result = || vec![project(PackKind::Mod, SourceId::Horizon)];
-        let stale = Palette::new(cx.focus_handle()).begin_mods("example");
-        let mut palette = Palette::new(cx.focus_handle());
-        let current = palette.begin_mods("example");
-        assert!(palette.accept_mods(&current, result()));
-        assert!(!palette.accept_mods(&stale, Vec::new()));
-        assert_eq!(palette.mods[0].title, "Example");
-        palette.reset_mods();
-        assert!(!palette.accept_mods(&current, result()));
-        assert!(palette.mods.is_empty());
-        let old = palette.begin_mods("example");
-        palette.begin_mods("other");
-        assert!(!palette.accept_mods(&old, result()));
-        assert!(palette.mods.is_empty());
-    });
-}
-
-#[gpui::test]
-fn palette_install_is_independent_of_the_active_pack_tab(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let mut mods = Mods::new(cx);
-        mods.set_kind(PackKind::ResourcePack);
-        let registry_mod = Box::new(project(PackKind::Mod, SourceId::Horizon));
-        let browse = InstallRequest::Browse(registry_mod.clone());
-        let palette = InstallRequest::Palette(registry_mod);
-        assert_eq!(mods.source(), SourceId::Modrinth);
-        assert_eq!(mods.install_kind(&browse), None);
-        let kind = mods.install_kind(&palette).unwrap();
-        let (source, _) = palette.item();
-        assert!(can_install_in(kind, source, None));
-
-        let java = Target {
-            minecraft: "1.21.1".into(),
-            loader: Some("fabric".into()),
-        };
-        assert!(!can_install_in(kind, source, Some(&java)));
-    });
-}
-
-#[gpui::test]
 fn changing_build_on_the_same_instance_refreshes_the_registry(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let mut mods = Mods::new(cx);
-        mods.set_target(Some("home".into()), None, None);
+        mods.set_target(Some("home".into()), None);
         for kind in [PackKind::Mod, PackKind::Shader] {
             mods.set_kind(kind);
             mods.set_build(Some("build-a".into()));
@@ -564,7 +427,7 @@ fn changing_build_on_the_same_instance_refreshes_the_registry(cx: &mut gpui::Tes
 fn empty_results_after_switching_instances_drop_the_cached_card(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let mut mods = Mods::new(cx);
-        mods.set_target(Some("horizon".into()), Some(PathBuf::from("horizon")), None);
+        mods.set_target(Some("horizon".into()), Some(PathBuf::from("horizon")));
         mods.set_kind(PackKind::Shader);
         mods.source = SourceId::Modrinth;
         let mut project = project(PackKind::Shader, SourceId::Modrinth);
@@ -574,30 +437,25 @@ fn empty_results_after_switching_instances_drop_the_cached_card(cx: &mut gpui::T
         assert!(mods.picked_project().is_some());
         mods.results.clear();
         assert!(mods.picked_project().is_some());
+    });
+}
 
-        let java = Target {
-            minecraft: "1.21.1".into(),
-            loader: Some("fabric".into()),
-        };
-        mods.set_target(
-            Some("fabric".into()),
-            Some(PathBuf::from("fabric")),
-            Some(java.clone()),
-        );
+#[gpui::test]
+fn an_empty_new_search_does_not_offer_the_previous_project(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut mods = Mods::new(cx);
+        mods.set_kind(PackKind::Shader);
+        mods.source = SourceId::Modrinth;
+        let mut row = project(PackKind::Shader, SourceId::Modrinth);
+        row.loaders.push("iris".into());
+        mods.results.push(row);
+        mods.searched = true;
+        assert!(mods.picked_project().is_some());
+
+        mods.text.set("no matches".into());
+        mods.start_search(false);
         mods.searched = true;
         assert!(mods.picked_project().is_none());
-        assert!(mods.shown.is_none());
-        assert!(!can_install_in(
-            PackKind::Shader,
-            SourceId::Modrinth,
-            Some(&java)
-        ));
-        assert!(can_install_in(
-            PackKind::ResourcePack,
-            SourceId::Modrinth,
-            Some(&java)
-        ));
-        assert!(can_install_in(PackKind::Shader, SourceId::Modrinth, None));
     });
 }
 
@@ -605,71 +463,24 @@ fn empty_results_after_switching_instances_drop_the_cached_card(cx: &mut gpui::T
 fn pack_tabs_show_source_controls_for_the_right_context(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let mut mods = Mods::new(cx);
-        let java = Target {
-            minecraft: "1.21.1".into(),
-            loader: Some("fabric".into()),
-        };
-        for (kind, default, switch, everything, java_source) in [
-            (
-                PackKind::Mod,
-                SourceId::Horizon,
-                false,
-                false,
-                SourceId::Modrinth,
-            ),
-            (
-                PackKind::Modpack,
-                SourceId::Horizon,
-                false,
-                false,
-                SourceId::Horizon,
-            ),
-            (
-                PackKind::ResourcePack,
-                SourceId::Modrinth,
-                true,
-                true,
-                SourceId::Modrinth,
-            ),
-            (
-                PackKind::Shader,
-                SourceId::Horizon,
-                true,
-                false,
-                SourceId::Horizon,
-            ),
-            (
-                PackKind::DataPack,
-                SourceId::Modrinth,
-                true,
-                true,
-                SourceId::Horizon,
-            ),
+        for (kind, default, switch, everything) in [
+            (PackKind::Mod, SourceId::Horizon, false, false),
+            (PackKind::Modpack, SourceId::Horizon, false, false),
+            (PackKind::ResourcePack, SourceId::Modrinth, true, true),
+            (PackKind::Shader, SourceId::Horizon, true, false),
+            (PackKind::DataPack, SourceId::Modrinth, true, true),
         ] {
             assert_eq!(source_for(kind), default);
             mods.kind = kind;
             for picked in [SourceId::Horizon, SourceId::Modrinth] {
                 mods.source = picked;
-                mods.java = None;
                 assert_eq!(mods.source(), if switch { picked } else { default });
-                assert_eq!(
-                    switches(kind, mods.java.is_some()),
-                    switch,
-                    "{kind:?} {picked:?}"
-                );
+                assert_eq!(switches(kind), switch, "{kind:?} {picked:?}");
                 assert_eq!(
                     mods.can_show_everything(),
                     everything && picked == SourceId::Modrinth,
                     "{kind:?} {picked:?}"
                 );
-
-                mods.java = Some(java.clone());
-                assert_eq!(mods.source(), java_source);
-                assert!(
-                    !switches(kind, mods.java.is_some()),
-                    "Java {kind:?} {picked:?}"
-                );
-                assert!(!mods.can_show_everything(), "Java {kind:?} {picked:?}");
             }
         }
     });
@@ -746,39 +557,6 @@ fn show_everything_lists_what_doesnt_run() {
     };
     assert_eq!(shown(&results, false, support), [1, 3]);
     assert_eq!(shown(&results, true, support), [0, 1, 2, 3]);
-}
-
-#[gpui::test]
-fn java_instance_hides_horizon_shaders_unless_show_everything_is_on(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let mut mods = Mods::new(cx);
-        let shader = Project {
-            source: SourceId::Horizon,
-            id: "aurora".into(),
-            slug: "aurora".into(),
-            title: "Aurora".into(),
-            summary: String::new(),
-            author: String::new(),
-            downloads: 0,
-            page: String::new(),
-            icon: None,
-            license: String::new(),
-            kind: PackKind::Shader,
-            game_versions: vec!["26.3".into()],
-            loaders: vec!["horizon".into()],
-            built_for: None,
-            blocked: None,
-        };
-        mods.kind = PackKind::Shader;
-        mods.results = vec![shader];
-        mods.java = Some(Target {
-            minecraft: "1.21.1".into(),
-            loader: Some("fabric".into()),
-        });
-        assert!(mods.shown().is_empty());
-        mods.everything = true;
-        assert_eq!(mods.shown(), [0]);
-    });
 }
 
 #[test]

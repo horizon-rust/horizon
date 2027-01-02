@@ -140,20 +140,15 @@ impl Launcher {
             content_scroll: Scrollbar::default(),
             rubber: glide::Rubber::default(),
             sheet_scroll: Scrollbar::default(),
-            nav_strip: nav_strip::NavStrip::default(),
             settings_pane: gpui::ScrollHandle::new(),
             settings_query: line_edit::LineEdit::new(String::new(), 80, 40),
             settings_query_focus: cx.focus_handle(),
             settings_query_focused: false,
             whats_new_open: None,
-            versions_open: HashMap::new(),
             settings_marked: 0,
-            blocks_updates_top: std::rc::Rc::new(std::cell::Cell::new(None)),
-            version_menu: false,
-            minecraft_menu: false,
+            older_versions: false,
             sheet_size: None,
             mods_sticky: sticky::Sticky::default(),
-            long_list: cull::Cull::default(),
             updates: Updates::default(),
             checked: None,
             checking_updates: false,
@@ -161,7 +156,6 @@ impl Launcher {
             // The installer the last Update or close started could not put the new launcher in place.
             self_update: horizon_launcher::update_handoff::take_failure()
                 .map_or(SelfUpdate::Idle, |e| SelfUpdate::Stuck(Some(e))),
-            self_update_hidden: false,
             min_restart_tried: horizon_launcher::update_handoff::min_restarted(),
             update_install: None,
             instance_install: None,
@@ -169,6 +163,7 @@ impl Launcher {
             install_queue: VecDeque::new(),
             bar: (0., 0.),
             releases: Load::Loading,
+            release_notes: Vec::new(),
             stale_list: None,
             installed,
             installed_minecraft,
@@ -217,24 +212,20 @@ impl Launcher {
             native_failed_request: None,
             native_tools_install: None,
             native_built_mods: Vec::new(),
-            rooms: Default::default(),
             native_builds: Default::default(),
             native_log: Default::default(),
             confirm_remove: None,
-            notes_open: Default::default(),
-            notes: Default::default(),
-            technical_open: Default::default(),
+            all_notes: Default::default(),
             picker: glass_home::PickerState::default(),
             accent_strip: false,
-            look_sliders: Default::default(),
             hue_area: std::rc::Rc::new(std::cell::Cell::new(None)),
             hue_dragging: false,
             language_menu: false,
             account_menu: false,
-            row_menu: Default::default(),
-            rail: Default::default(),
+            instance_menu: false,
             sheet_tab: Default::default(),
             look: horizon_theme::glass::Glass::default_look(),
+            tint: None,
             menu_closed_at: None,
             wardrobe: None,
             wardrobes_aside: Vec::new(),
@@ -247,14 +238,10 @@ impl Launcher {
             shop_kept: None,
             // The first draw takes the launcher theme from Settings.
             restyle: true,
-            background_error: None,
             location_target: None,
             location_real_target: horizon_launcher::data_location::linked_data_folder_target(),
             location_error: location_page::startup_error(),
             location_note: location_page::startup_note(),
-            args_input: line_edit::LineEdit::new(settings.game_args.clone(), 1024, 38),
-            args_focused: false,
-            args_focus: cx.focus_handle(),
             proxy_input: line_edit::LineEdit::new(
                 settings.proxy.clone().unwrap_or_default(),
                 256,
@@ -297,8 +284,6 @@ impl Launcher {
             servers: servers_page::Servers::new(),
             internet: internet::Internet::new(),
             root_focus: cx.focus_handle(),
-            palette: None,
-            palette_leaving: None,
             toast_seen: None,
             accounts: Accounts::load(),
             #[cfg(target_os = "linux")]
@@ -322,12 +307,9 @@ impl Launcher {
             pre_launch_stop: None,
             play_when_prepared: None,
             auto_prepared: None,
-            friend_code: line_edit::LineEdit::new(String::new(), 256, 32),
-            friend_focused: false,
             window_width: 0.,
             window_long_side: 0.,
             scale_factor: 1.,
-            friend_focus: cx.focus_handle(),
             joining: None,
             quick_play: None,
             client_run: None,
@@ -347,13 +329,11 @@ impl Launcher {
             download_seen: None,
             home_tab: home_tabs::HomeTab::from_env(),
             mods_back_home: false,
-            home_menu: Default::default(),
-            folder_hovered: false,
             list_hover: None,
+            manage_picked: None,
+            manage_sticky: sticky::Sticky::default(),
             list_menu: None,
-            home_strip: Default::default(),
             instance_mods: Default::default(),
-            mod_preview: Default::default(),
             project_icons: Default::default(),
             play_pressed: None,
             play_spawned: None,
@@ -371,8 +351,6 @@ impl Launcher {
             pack_busy: false,
             pack_log: VecDeque::new(),
             pack_error: None,
-            found_packs: Vec::new(),
-            found_scanning: false,
             starting_pack: None,
             starting_work: None,
             porting: None,
@@ -391,7 +369,6 @@ impl Launcher {
             world_packs: datapacks_page::WorldPacks::default(),
             export: None,
             launch: None,
-            memory_slider: Default::default(),
             importing: Default::default(),
             console: Default::default(),
             aside: while_playing::Aside::new(window.window_handle()),
@@ -411,9 +388,8 @@ impl Launcher {
         if this.bench.is_some() {
             this.perf.keep_local_log(false);
         }
-        // The motion specimen is a local UI check; skip startup network, keychain and
-        // background install work while it is open.
-        if !specimen::wanted() {
+        // Window tests in a child process start no network, keychain or install work.
+        if !(cfg!(test) && std::env::var_os("HORIZON_TEST_NO_STARTUP").is_some()) {
             let tx = this.tx.clone();
             this.read_owner();
             std::thread::spawn(move || {
@@ -428,6 +404,7 @@ impl Launcher {
             this.check_held();
             this.check_updates(ReleaseCheck::Load);
             this.mods_auto_update();
+            this.fetch_release_notes();
             let (visibility, visible) = tokio::sync::watch::channel(window.is_visible());
             cx.observe_window_visibility(window, move |_, state, _, _| {
                 visibility.send_replace(state.is_visible());
@@ -441,17 +418,9 @@ impl Launcher {
                     .cloned()
                     .zip(this.selected_instance().map(|i| i.id.clone()));
             }
-            // `HORIZON_LAUNCHER_PAGE=new-instance`: the dialog open on Modded, for screenshots
-            // (`new-instance-horizon`, `new-instance-vanilla`: on those).
-            let kind = match std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() {
-                Ok("new-instance") => Some(new_instance::NewKind::Modded),
-                Ok("new-instance-horizon") => Some(new_instance::NewKind::Horizon),
-                Ok("new-instance-vanilla") => Some(new_instance::NewKind::Vanilla),
-                _ => None,
-            };
-            if let Some(kind) = kind {
+            // `HORIZON_LAUNCHER_PAGE=new-instance`: the dialog open, for screenshots.
+            if std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() == Ok("new-instance") {
                 this.open_instance_dialog(None);
-                this.pick_kind(kind, cx);
             }
             if std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() == Ok("edit-instance") {
                 this.sheet_tab = glass_sheet::SheetTab::from_env().unwrap_or_default();
@@ -466,7 +435,6 @@ impl Launcher {
                 this.wardrobe_preview();
             }
             // What the game and the launcher kept, if the player allows it and there is a server.
-            this.mod_preview_from_env();
             telemetry::send_in_background();
             if horizon_telemetry::endpoint().is_some() {
                 cx.on_next_frame(window, move |this, _, cx| {
@@ -549,7 +517,7 @@ impl Launcher {
                 .px(px(theme::PAGE_GUTTER))
                 .py(px(12.))
                 .child(
-                    crate::plate::plate(&t.night)
+                    crate::glass::plate(horizon_theme::glass::radius::POPOVER)
                         .flex()
                         .items_center()
                         .gap(px(16.))
@@ -611,8 +579,7 @@ impl Launcher {
         self.wardrobe_reload |= matches!(page, Page::Wardrobe | Page::Shop);
         // The glass look's Settings is a dialog over the page: opening or closing it keeps the
         // page under it as it was (its scroll, no fade).
-        let dialog = self.theme.glass
-            && (page == Page::Settings || (self.page == Page::Settings && page == self.behind));
+        let dialog = page == Page::Settings || (self.page == Page::Settings && page == self.behind);
         if page != Page::Settings {
             self.behind = page;
         }
@@ -624,8 +591,8 @@ impl Launcher {
             self.content_scroll = Scrollbar::default();
             // A bounce on the page left behind isn't carried to the new one.
             self.rubber = glide::Rubber::default();
-            self.long_list = cull::Cull::default();
             self.mods_sticky.reset();
+            self.manage_sticky.reset();
             if page == Page::Mods {
                 self.mods.reset_lists();
             }
@@ -636,55 +603,11 @@ impl Launcher {
         self.account_menu = false;
     }
 
-    /// Opens Settings straight on the Updates section (in both Glass and Blocky), clearing any
-    /// active Settings search so Updates is always visible and scrolling after layout completes.
-    pub(crate) fn open_settings_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the glass Settings on one of its pages, with its search cleared.
+    pub(crate) fn open_settings(&mut self, section: usize) {
         self.settings_query.set(String::new());
+        self.settings_open(section);
         self.go(Page::Settings);
-        if self.theme.glass {
-            self.settings_pane
-                .scroll_to_top_of_item(glass_settings::UPDATES_SECTION);
-            cx.notify();
-            // Next-frame callbacks run before that frame paints: two frames ensures Settings has
-            // laid out its sections before scrolling, then a third refreshes the active nav tab.
-            cx.on_next_frame(window, |_, window, cx| {
-                cx.on_next_frame(window, |this, window, cx| {
-                    if this.theme.glass && this.page == Page::Settings {
-                        this.settings_pane
-                            .scroll_to_top_of_item(glass_settings::UPDATES_SECTION);
-                        cx.notify();
-                        cx.on_next_frame(window, |this, _, cx| {
-                            if this.theme.glass
-                                && this.page == Page::Settings
-                                && this.settings_section(glass_settings::SECTION_COUNT)
-                                    != this.settings_marked
-                            {
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-            });
-        } else {
-            self.blocks_updates_top.set(None);
-            cx.notify();
-            cx.on_next_frame(window, |_, window, cx| {
-                cx.on_next_frame(window, |this, _, cx| {
-                    if !this.theme.glass && this.page == Page::Settings {
-                        if let Some(top) = this.blocks_updates_top.get() {
-                            let pane = this.content_scroll.handle.bounds();
-                            let scrolled = -this.content_scroll.handle.offset().y;
-                            let target = (top - pane.top() + scrolled - px(20.)).max(px(0.));
-                            let clamped = target.min(this.content_scroll.handle.max_offset().y);
-                            this.content_scroll
-                                .handle
-                                .set_offset(gpui::point(px(0.), -clamped));
-                            cx.notify();
-                        }
-                    }
-                });
-            });
-        }
     }
 
     pub(crate) fn check_updates(&mut self, check: ReleaseCheck) {
@@ -705,18 +628,6 @@ impl Launcher {
                 });
             let _ = tx.send(Msg::Updates(updates.map(Box::new)));
         });
-    }
-
-    /// A downloaded launcher update's line in both sidebar styles: when it goes in.
-    pub(crate) fn launcher_ready_note(&self, version: &str) -> String {
-        if horizon_launcher::update_handoff::installs_on_close() {
-            trf(
-                "Launcher {version} installs when you close Horizon",
-                &[("version", version)],
-            )
-        } else {
-            trf("Launcher {version}", &[("version", version)])
-        }
     }
 
     /// Recovery text shared by both sidebar styles and Settings.
@@ -862,10 +773,27 @@ impl Launcher {
     pub(crate) fn fetch_releases(&mut self) {
         self.picker.builds.invalidate();
         self.releases = Load::Loading;
-        self.notes.clear();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Releases(backend::releases_with_links()));
+        });
+    }
+
+    /// Reads what is new for Home, which shows no news when this fails.
+    /// Adds GitHub's notes and times to the release list, whichever of the two arrived last.
+    pub(super) fn note_releases(&mut self) {
+        if let Load::Ready(releases) = &mut self.releases {
+            glass_instance_versions::add_notes(releases, &self.release_notes);
+            horizon_launcher::nightly::note_published(releases);
+        }
+    }
+
+    pub(super) fn fetch_release_notes(&self) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(notes) = backend::recent_notes() {
+                let _ = tx.send(Msg::ReleaseNotes(notes));
+            }
         });
     }
 }

@@ -1,8 +1,8 @@
 //! The Create a server dialog in the glass look (the mockup's `ServerModal`, horizon-site
 //! `components/launcher/server-modal.tsx`): one plate round at 28 over the dimmed page. On the
 //! left, what the server will be (a picture, its name and its rules); on the right, its name,
-//! world, game mode, difficulty, how many players, who may join and whether accounts are
-//! checked; the EULA, Cancel and Create at the foot. Dark appearance only.
+//! world, game mode, difficulty, how many players, the whitelist and online
+//! mode switches; the EULA, Cancel and Create at the foot. Dark appearance only.
 use super::*;
 use crate::a11y::A11yName;
 use crate::glass_instance::{choice, choice_text, list_box, list_choice, section, tick};
@@ -27,11 +27,6 @@ const MODE_NOTES: [&str; 3] = [
     "Fly and build with every block",
     "Play a map the way it was made",
 ];
-
-/// A player name Minecraft accepts: 3 to 16 letters, digits or underscores.
-fn valid_name(name: &str) -> bool {
-    (3..=16).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
 
 /// A click that changes the draft with `f`.
 fn set(
@@ -124,9 +119,9 @@ impl Launcher {
                 &[("max", &c.max_players.to_string())],
             ),
             tr(if c.friends_only {
-                "friends only"
+                "whitelist on"
             } else {
-                "anyone with the address"
+                "whitelist off"
             })
             .to_string(),
         ]
@@ -205,12 +200,6 @@ impl Launcher {
                     .truncate()
                     .child(origin),
             )
-            .child(div().flex_1().min_h(px(32.)))
-            .child(
-                ui::text(13., FontWeight::NORMAL, ink::FAINT)
-                    .line_height(px(20.))
-                    .child(tr("Everything has a default: tick the EULA and Create makes a friends-only survival world. You can change all of it later, from the server's Settings tab.")),
-            )
     }
 
     /// The right column: the title, every choice, and the foot.
@@ -223,7 +212,7 @@ impl Launcher {
         let details = c.details.clone();
         let icons = c.icons.clone();
         let (mode, difficulty, max) = (c.mode, c.difficulty, c.max_players);
-        let (friends_only, check, friends) = (c.friends_only, c.check_accounts, c.friends.clone());
+        let (friends_only, check) = (c.friends_only, c.check_accounts);
         let creating = self.servers.creating;
         // The mockup's `clamp(1.6rem, 2.4vw, 2.1rem)`.
         let size = (self.window_width * 0.024).clamp(25.6, 33.6);
@@ -237,26 +226,15 @@ impl Launcher {
             .pt(px(32.))
             .pb(px(20.))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_family(horizon_theme::glass::DISPLAY_FONT)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(size))
-                            .line_height(px(size * 1.25))
-                            .text_color(white(ink::FULL))
-                            .child(tr("Create a server")),
-                    )
-                    .child(
-                        ui::text(14., FontWeight::NORMAL, ink::NOTE)
-                            .mt(px(6.))
-                            .child(tr(
-                                "The same program a VPS runs, started from here with buttons.",
-                            )),
-                    ),
+                div().flex().flex_col().min_w_0().child(
+                    div()
+                        .font_family(horizon_theme::glass::DISPLAY_FONT)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(size))
+                        .line_height(px(size * 1.25))
+                        .text_color(white(ink::FULL))
+                        .child(tr("Create a server")),
+                ),
             )
             .child(
                 ui::icon_button(
@@ -499,72 +477,35 @@ impl Launcher {
                 div().flex().child(players),
             ));
 
-        // Who may join: friends only (their names, the first an operator) or anyone.
-        let mut who = div().flex().flex_col().child(
+        let switch_row = |label: &'static str, toggle: Stateful<Div>| {
             div()
                 .flex()
-                .gap(px(10.))
-                .child(
-                    card(
-                        "create-friends",
-                        friends_only,
-                        tr("Friends only").into(),
-                        tr("A whitelist of the names below").to_string(),
-                    )
-                    .on_click(set(cx, |c| c.friends_only = true)),
-                )
-                .child(
-                    card(
-                        "create-anyone",
-                        !friends_only,
-                        tr("Anyone with the address").into(),
-                        tr("Keep it on your network or Tailscale").to_string(),
-                    )
-                    .on_click(set(cx, |c| c.friends_only = false)),
-                ),
-        );
-        if friends_only {
-            who = who.child(self.create_friends(&friends, cx)).child(
-                ui::card_note(tr(
-                    "The first one becomes an operator. Add more later on the Players tab.",
-                ))
-                .mt(px(10.)),
-            );
-        }
-
-        // Account checks (not in the mockup's words: Horizon players sign in with Microsoft now).
-        let accounts = div()
+                .items_center()
+                .justify_between()
+                .gap(px(24.))
+                .p(px(16.))
+                .rounded(px(radius::POPOVER))
+                .bg(white(0.04))
+                .child(ui::text(15., FontWeight::SEMIBOLD, ink::FULL).child(tr(label)))
+                .child(toggle)
+        };
+        let switch = |id: &'static str, label: &'static str, on: bool| {
+            ui::toggle(id, tr(label), on, self.look.accent, self.look.on_accent, &t)
+        };
+        let access = div()
             .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(24.))
-            .p(px(16.))
-            .rounded(px(radius::POPOVER))
-            .bg(white(0.04))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(ui::text(15., FontWeight::SEMIBOLD, ink::FULL).child(tr("Check Minecraft accounts")))
-                    .child(
-                        ui::text(13., FontWeight::NORMAL, ink::QUIET)
-                            .mt(px(2.))
-                            .max_w(px(560.))
-                            .line_height(px(19.5))
-                            .child(tr("On: every player signs in with Microsoft, so nobody can join under someone else's name. Turn it off only if a player can't sign in.")),
-                    ),
-            )
-            .child(
-                ui::toggle(
-                    "create-accounts",
-                    tr("Check Minecraft accounts"),
-                    check,
-                    self.look.accent,
-                    self.look.on_accent,
-                    &t,
-                )
+            .flex_col()
+            .gap(px(8.))
+            .child(switch_row(
+                "Whitelist",
+                switch("create-whitelist", "Whitelist", friends_only)
+                    .on_click(set(cx, |c| c.friends_only = !c.friends_only)),
+            ))
+            .child(switch_row(
+                "Online mode",
+                switch("create-online", "Online mode", check)
                     .on_click(set(cx, |c| c.check_accounts = !c.check_accounts)),
-            );
+            ));
 
         let body = div()
             .id("create-body")
@@ -584,140 +525,15 @@ impl Launcher {
             .child(world)
             .child(section(tr("Game mode").into(), None, modes))
             .child(numbers)
-            .child(section(tr("Who can join").into(), None, who))
-            .child(accounts);
+            .child(access);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .child(head)
-            .child(self.servers.create_scroll.wrap(body, &t).flex_1().min_h_0())
+            .child(self.servers.create_scroll.wrap(body).flex_1().min_h_0())
             .child(self.create_foot(cx))
-    }
-
-    /// The friends let in, as chips with their face (the first is an operator), then a field to add one.
-    fn create_friends(&mut self, friends: &[String], cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let own = self
-            .accounts
-            .selected()
-            .map(|a| (a.name.clone(), a.uuid.clone()));
-        let mut chips = div().mt(px(12.)).flex().flex_wrap().gap(px(8.));
-        for (i, name) in friends.iter().enumerate() {
-            let face = match &own {
-                Some((n, uuid)) if n == name => self.head(uuid, 30., 8.),
-                _ => div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.))
-                    .rounded(px(8.))
-                    .bg(white(fill::BUTTON))
-                    .child(ui::icon("user", 16., white(ink::BODY))),
-            };
-            let mut chip = div()
-                .flex()
-                .items_center()
-                .h(px(44.))
-                .rounded(px(radius::ROW))
-                .bg(white(fill::ROW_HOVER))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .pl(px(6.))
-                        .pr(px(12.))
-                        .child(face)
-                        .child(ui::text(14., FontWeight::MEDIUM, ink::FULL).child(name.clone()))
-                        .when(i == 0, |d| {
-                            d.child(
-                                ui::text(12., FontWeight::NORMAL, ink::FULL)
-                                    .text_color(ui::color(self.look.accent_soft))
-                                    .child(tr("Operator")),
-                            )
-                        }),
-                );
-            if i > 0 {
-                let gone = name.clone();
-                chip = chip.child(
-                    ui::icon_button(
-                        SharedString::from(format!("create-friend-remove-{i}")),
-                        trf("Remove {name}", &[("name", name)]),
-                        "cancel-01",
-                        28.,
-                        14.,
-                        8.,
-                        false,
-                        &t,
-                    )
-                    .mr(px(6.))
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            if let Some(c) = &mut this.servers.create {
-                                c.friends.retain(|f| f != &gone);
-                            }
-                            cx.notify();
-                        },
-                    )),
-                );
-            }
-            chips = chips.child(chip);
-        }
-        let typed = self.servers.value(Field::Players).trim().to_string();
-        let ok = valid_name(&typed) && !friends.contains(&typed);
-        let focused = self.servers.focused == Some(Field::Players);
-        let add = keyboard(
-            div()
-                .id("create-friend-add")
-                .flex()
-                .items_center()
-                .h(px(32.))
-                .px(px(12.))
-                .rounded(px(9.))
-                .bg(white(fill::BUTTON))
-                .cursor_pointer()
-                .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
-                .font_family(horizon_theme::glass::FONT)
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(white(ink::FULL))
-                .child(tr("Add")),
-            &t,
-        );
-        let add = if ok {
-            add.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.add_create_friend();
-                cx.notify();
-            }))
-        } else {
-            add.opacity(0.4).cursor_default()
-        };
-        chips.child(
-            div()
-                .flex()
-                .items_center()
-                .h(px(44.))
-                .pr(px(6.))
-                .rounded(px(radius::ROW))
-                .bg(white(if focused { fill::BUTTON } else { 0.04 }))
-                .child(self.field(Field::Players, "Add a friend's name", 170., cx))
-                .child(add),
-        )
-    }
-
-    /// The name typed in the friend field joins the list, if Minecraft would take it.
-    pub(super) fn add_create_friend(&mut self) {
-        let typed = self.servers.value(Field::Players).trim().to_string();
-        let Some(c) = &mut self.servers.create else {
-            return;
-        };
-        if valid_name(&typed) && !c.friends.contains(&typed) {
-            c.friends.push(typed);
-            self.servers.text(Field::Players).set(String::new());
-        }
     }
 
     /// The foot: the EULA and its link, what is happening, Cancel and Create server.
@@ -785,11 +601,10 @@ impl Launcher {
             let last = self.servers.job_log.back().cloned().unwrap_or_default();
             Some(ui::card_note(format!("{} {last}", tr("Creating…"))).truncate())
         } else if let Some(p) = &self.servers.problem {
-            Some(foot_status(p.message.clone().into(), ui::danger()))
+            Some(foot_status(p.message.clone().into()))
         } else if missing {
             Some(foot_status(
                 tr("Tick the EULA box to create the server.").into(),
-                ui::danger(),
             ))
         } else {
             None
@@ -879,14 +694,12 @@ impl Launcher {
 /// across the foot, wrapping over at most two lines with an ellipsis, so however long the
 /// message is the foot keeps its height (#16086: sharing the EULA's row squeezed the message
 /// into a column a word wide, and its wrap swallowed the dialog's body).
-fn foot_status(message: SharedString, color: Hsla) -> Div {
-    ui::text(13., FontWeight::NORMAL, ink::FULL)
-        .text_color(color)
+fn foot_status(message: SharedString) -> Div {
+    ui::error_line(message)
         .debug_selector(|| "create-foot-status".into())
         .w_full()
         .line_clamp(2)
         .text_ellipsis()
-        .child(message)
 }
 
 /// The foot: the message on its own row, then the EULA and its link on the left, the buttons on
@@ -929,21 +742,6 @@ fn create_foot_row(
         )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::valid_name;
-
-    #[test]
-    fn friend_names_follow_minecrafts_rules() {
-        assert!(valid_name("Player46008"));
-        assert!(valid_name("oak_leaf"));
-        assert!(!valid_name("ab"));
-        assert!(!valid_name("seventeen_letters"));
-        assert!(!valid_name("no spaces"));
-        assert!(!valid_name("dash-name"));
-    }
-}
-
 /// #16086: the foot's message used to get whatever width the row's shrink left, down to a
 /// single word per line, and its wrap stretched the foot past the dialog's body. These bounds
 /// come from GPUI's own layout on its test platform (no GPU, no real window); NoopTextSystem
@@ -969,7 +767,7 @@ mod foot_layout {
             div().w(px(760.)).child(create_foot_row(
                 agree,
                 read,
-                Some(foot_status(self.message.clone(), ui::danger())),
+                Some(foot_status(self.message.clone())),
                 buttons,
             ))
         }

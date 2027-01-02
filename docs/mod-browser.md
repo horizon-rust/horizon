@@ -92,11 +92,11 @@ and **Data packs**, each with a search field (Enter searches). The sources for a
 | Resource packs, Data packs | Modrinth (default) or Horizon registry |
 | Shader packs | Horizon registry (default) or Modrinth |
 
-A Java instance searches Modrinth for kinds it accepts and Horizon for the others; no source switch is shown. Data packs install into the world picked under the search. On Horizon's registry, **Filters** lists the kind's categories (`horizon_mod_package::index::page::categories`,
+Data packs install into the world picked under the search. On Horizon's registry, **Filters** lists the kind's categories (`horizon_mod_package::index::page::categories`,
 named and ordered as on playhorizon.dev) and the tags its projects carry (the 30 most used, `#tag`): a result has
 every category and tag picked, and the search words, which also match a project's tags, narrow them further. While
 the panel is closed, what is picked stays in view as chips under **Filters**, each with a cross that removes it, and
-**Clear filters**. A project's page shows its categories. A Java instance searches Modrinth for mods and resource packs for its version and loader. For a Horizon instance, CLI `mods search --kind mod` labels installable Modrinth results **Not checked** in its text output; it does not inspect their jars. Run `mods check <project>` to check compatibility.
+**Clear filters**. A project's page shows its categories. For a Horizon instance, CLI `mods search --kind mod` labels installable Modrinth results **Not checked** in its text output; it does not inspect their jars. Run `mods check <project>` to check compatibility.
 
 **A project by its name.** Searching Modrinth for `#slug` or `#id` (`#pvc-plus`, `#oKsOeGEg`) asks for that one
 project (`GET /project/{id|slug}`), as Prism Launcher does: Modrinth's search leaves unlisted projects out. It is

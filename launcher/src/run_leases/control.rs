@@ -1,5 +1,5 @@
-//! GUI process-group control and startup lifetime registration.
-use crate::backend::{self, Msg, Running, Told};
+//! GUI process-group control.
+use crate::backend::{Msg, Running, Told};
 use std::io::Write;
 use std::sync::mpsc::Sender;
 
@@ -46,11 +46,4 @@ impl Running {
         #[cfg(not(unix))]
         let _ = child.kill();
     }
-}
-
-pub fn startup_cleanup() {
-    if let Err(error) = super::publish_existing() {
-        eprintln!("{}", crate::native_mods::cache_error(error));
-    }
-    backend::cleanup_launcher_updates();
 }

@@ -39,6 +39,8 @@ pub enum Msg {
     OfficialPlayers(Option<u64>),
     Storage(Result<Box<crate::storage::Report>, String>),
     Releases(Result<(Vec<Release>, Links), String>),
+    /// The newest releases with their notes, for Home's What's new.
+    ReleaseNotes(Vec<Release>),
     Progress(String, f32),
     Installed(String, Result<(), String>),
     /// A version's files are gone (or could not be deleted).
@@ -102,8 +104,6 @@ pub enum Msg {
     PackDone(Result<Box<crate::modpacks::Imported>, String>),
     /// The imported packs, read on a thread for the window's read of that number.
     ImportedPacks(u64, Vec<crate::modpacks::Imported>),
-    /// The modpacks other launchers keep on this computer (`modpacks::found_on_this_computer`).
-    FoundPacks(Vec<crate::other_launchers::Found>),
     /// Where the native-mods build is (`native_mods::Step::label`), and how far along.
     NativeProgress(String, crate::native_mods::Progress),
     NativeRegistryConsent(
@@ -119,12 +119,4 @@ pub enum Msg {
     HeldUpdated(Box<Result<Option<crate::held_update::Again>, String>>),
     /// An imported game build is installed (`build_import::import`): its version, or why not.
     Imported(Result<String, String>),
-    /// A Java instance's game started from its start's thread (`java_game`, wrapped, then
-    /// `start_game`): the instance's id and game folder, and the game with its variables for the
-    /// post-exit command, or why it didn't start.
-    JavaGame(
-        String,
-        PathBuf,
-        Result<(Launched, crate::launch::Vars), String>,
-    ),
 }

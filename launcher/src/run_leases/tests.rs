@@ -614,7 +614,7 @@ fn command_without_snapshot_reads_resources_from_its_own_words() {
     assert!(argument_paths(&tool).unwrap().is_empty());
 }
 
-/// A Java instance's command with an odd number of words, as `backend::java_game` builds it:
+/// A Java instance's command with an odd number of words, as an older launcher recorded it:
 /// under the engine's grammar `--versionType` takes `release` and the extra JVM argument is left
 /// without a value (#19719).
 fn java_game_with_odd_words(home: &Path, logs: &Path) -> Command {

@@ -77,13 +77,9 @@ impl Launcher {
             }
         });
         let said = match current {
-            WhilePlaying::Stay => "The launcher stays open while you play.",
-            WhilePlaying::Minimize => {
-                "The launcher goes down when the game starts, and comes back when it closes."
-            }
-            WhilePlaying::Hide => {
-                "The launcher hides when the game starts, and comes back when it closes."
-            }
+            WhilePlaying::Stay => "Stays open while you play.",
+            WhilePlaying::Minimize => "Minimizes while you play.",
+            WhilePlaying::Hide => "Hides while you play.",
         };
         index_row(
             n,

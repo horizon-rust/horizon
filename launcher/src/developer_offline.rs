@@ -141,9 +141,6 @@ pub fn validate(cmd: &Command) -> Result<(), String> {
 pub fn selected() -> bool {
     selected_when_opted_in(opted_in(), || {
         let instance = crate::instances::selected();
-        if instance.java.is_some() {
-            return None;
-        }
         let installed = crate::backend::installed();
         let settings = crate::backend::Settings::load();
         instance.installed_version(&installed, settings.selected.as_deref())

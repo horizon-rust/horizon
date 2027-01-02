@@ -1,34 +1,21 @@
 //! The instance dialog in the glass look (the mockup's `InstanceModal`, horizon-site
 //! `components/launcher/instance-modal.tsx`): one plate round at 28 over the dimmed page. On the
-//! left, what the instance will be (its icon, name and what it plays) and its kind; on the right,
+//! left, what the instance will be (its icon, name and what it plays); on the right,
 //! what it plays, its name and group, and its icon; Cancel and Create at the foot. Dark
 //! appearance only: the light look keeps `instance_dialog`.
 use super::*;
 use crate::glass_ui::{self as ui, white};
 use horizon_launcher::instances::{self, Icon, Instance};
-use horizon_launcher::loaders::Kind as Loader;
 use horizon_theme::glass::{fill, ink, radius};
-use new_instance::{NewKind, VersionList};
 use servers_page::Field;
 use std::sync::Arc;
 
-/// The loaders Prism Launcher offers, in the mockup's order. Those `loaders::Kind` can install
-/// are shown; the others join when the launcher learns them.
-const LOADERS: [&str; 5] = ["fabric", "quilt", "neoforge", "forge", "liteloader"];
 /// Logos offered as icons (the mockup's `LOGO_ICONS`, but Minecraft's, which is Mojang's).
 const LOGO_ICONS: [&str; 4] = ["neoforge", "fabric", "quilt", "forge"];
 /// The colours offered (`ICON_COLORS`).
 pub(super) const COLOURS: [u32; 8] = [
     0x6b4bff, 0x3b82f6, 0x14b8a6, 0x22c55e, 0xeab308, 0xf97316, 0xef4444, 0x8b8a99,
 ];
-
-/// The loaders a new modded instance can use now.
-pub(super) fn loaders() -> Vec<Loader> {
-    LOADERS
-        .iter()
-        .filter_map(|id| Loader::parse(id).ok())
-        .collect()
-}
 
 /// A choice card (`CHOICE`): round at 16, white at 12 % when chosen, else 4 %, 7 % under the
 /// pointer.
@@ -195,9 +182,9 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         if let Some(d) = &self.instances.dialog {
-            // Editing an instance is the sheet down the right side; a new one is this dialog.
+            // Editing an instance is a page beside the sidebar (`frame.rs`); a new one is this.
             if d.editing.is_some() {
-                return self.instance_sheet(cx);
+                return None;
             }
             self.instances.leaving = None;
             let p = motion::toward("instance-dialog", true, motion::PAGE);
@@ -231,9 +218,8 @@ impl Launcher {
             .as_ref()
             .and_then(|id| self.instances.list.iter().find(|i| &i.id == id))
             .cloned();
-        let kind = d.java.kind;
-        let aside = crate::pad_nav::viewport_scope(self.instance_aside(editing.as_ref(), kind, cx));
-        let main = self.instance_main(editing.as_ref(), kind, cx);
+        let aside = crate::pad_nav::viewport_scope(self.instance_aside(editing.as_ref(), cx));
+        let main = self.instance_main(editing.as_ref(), cx);
         let close = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
             if !busy {
                 this.instances.close_dialog();
@@ -304,23 +290,6 @@ impl Launcher {
         )
     }
 
-    /// The loader a modded instance plays (or will).
-    pub(super) fn draft_loader(&self) -> Loader {
-        self.instances
-            .dialog
-            .as_ref()
-            .map_or(Loader::Fabric, |d| d.java.loader)
-    }
-
-    /// The Minecraft version a Java instance plays (or will), once Mojang's list says.
-    pub(super) fn draft_minecraft(&self) -> Option<String> {
-        let versions = match &self.instances.versions {
-            VersionList::Ready(v) => Some(v),
-            _ => None,
-        };
-        self.instances.dialog.as_ref()?.java.minecraft(versions)
-    }
-
     /// The Horizon version an instance plays: the one it keeps, else the one it follows.
     pub(super) fn draft_horizon(&self) -> Option<String> {
         let d = self.instances.dialog.as_ref()?;
@@ -360,37 +329,8 @@ impl Launcher {
             .cloned()
     }
 
-    /// The mark an instance shows when nothing is chosen: Horizon's, the grass block, its
-    /// loader's logo.
-    fn auto_mark(&mut self, kind: NewKind, loader: Loader, size: f32) -> AnyElement {
-        let mark = match kind {
-            NewKind::Horizon => return self.horizon_mark(size),
-            NewKind::Vanilla => self.grass_mark(size),
-            NewKind::Modded => self.loader_logo(loader.id(), size),
-        };
-        match mark {
-            Some(image) if kind == NewKind::Vanilla => {
-                instance_icons::centred(image, size, self.scale).into_any_element()
-            }
-            Some(image) => tile_image(image, size),
-            None => {
-                let name = match kind {
-                    NewKind::Vanilla => "Vanilla",
-                    _ => loader.name(),
-                };
-                letter_tile(white(fill::BUTTON), name, size).into_any_element()
-            }
-        }
-    }
-
     /// The icon the instance will show, `size` px.
-    fn draft_icon(
-        &mut self,
-        editing: Option<&Instance>,
-        kind: NewKind,
-        name: &str,
-        size: f32,
-    ) -> AnyElement {
+    fn draft_icon(&mut self, editing: Option<&Instance>, name: &str, size: f32) -> AnyElement {
         let Some(d) = self.instances.dialog.as_ref() else {
             return div().into_any_element();
         };
@@ -429,18 +369,14 @@ impl Launcher {
                 Some(image) => tile_image(image, size),
                 None => letter_tile(ui::color(self.look.accent), name, size).into_any_element(),
             },
-            None => {
-                let loader = self.draft_loader();
-                self.auto_mark(kind, loader, size)
-            }
+            None => self.horizon_mark(size),
         }
     }
 
-    /// The left column: the instance as it will be, and its kind.
+    /// The left column: the instance as it will be.
     fn instance_aside(
         &mut self,
         editing: Option<&Instance>,
-        kind: NewKind,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = self.theme;
@@ -450,159 +386,56 @@ impl Launcher {
         } else {
             typed
         };
-        let loader = self.draft_loader();
-        let minecraft = trf(
-            "Minecraft {version}",
-            &[(
-                "version",
-                &self.draft_minecraft().unwrap_or_else(|| "…".into()),
-            )],
-        );
-        let mut summary = match kind {
-            NewKind::Horizon => match self.draft_horizon() {
-                Some(tag) => format!("Horizon · {}", self.version_label(&tag)),
-                None => "Horizon".into(),
-            },
-            NewKind::Vanilla => format!("{} · {minecraft}", tr("Vanilla")),
-            NewKind::Modded => format!("{} · {minecraft}", loader.name()),
+        let mut summary = match self.draft_horizon() {
+            Some(tag) => format!("Horizon · {}", self.version_label(&tag)),
+            None => "Horizon".into(),
         };
         let group = self.servers.value(Field::InstanceGroup).trim().to_string();
         if !group.is_empty() {
             summary = format!("{summary} · {group}");
         }
-        let icon = self.draft_icon(editing, kind, &name, 88.);
-        let note = match kind {
-            NewKind::Horizon => {
-                tr("Its own worlds and packs. Your options and player name come along.")
-            }
-            _ => tr("Play downloads the game from Mojang the first time, with the Java it needs."),
-        };
-        // One made in the launcher can switch what it plays; the game's home and modpacks
-        // play what they were made with.
-        let switches = editing.is_none_or(|i| i.kind == instances::Kind::Own);
-        let kinds = [NewKind::Horizon, NewKind::Vanilla, NewKind::Modded];
-        let names: Vec<&str> = loaders().iter().map(|l| l.name()).collect();
-        let modded = match names.split_last() {
-            Some((last, [])) => last.to_string(),
-            Some((last, rest)) => trf(
-                "{first} or {last}",
-                &[("first", &rest.join(", ")), ("last", last)],
-            ),
-            None => String::new(),
-        };
-        let mut cards = Vec::new();
-        for k in kinds {
-            let (id, title, note) = match k {
-                NewKind::Horizon => (
-                    "horizon",
-                    tr("Horizon"),
-                    tr("Minecraft rebuilt in Rust, with Horizon mods").to_string(),
-                ),
-                NewKind::Vanilla => (
-                    "vanilla",
-                    tr("Vanilla"),
-                    tr("Minecraft as Mojang ships it").to_string(),
-                ),
-                NewKind::Modded => ("modded", tr("Modded"), modded.clone()),
-            };
-            let tile = match k {
-                NewKind::Modded => div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(42.))
-                    .rounded(px(11.))
-                    .bg(white(fill::BUTTON))
-                    .child(ui::icon("puzzle", 21., white(0.85)))
-                    .into_any_element(),
-                _ => self.auto_mark(k, loader, 42.),
-            };
-            let card = choice(format!("new-kind-{id}"), k == kind, &t)
-                .items_center()
-                .gap(px(14.))
-                .p(px(12.))
-                .child(tile)
-                .child(choice_text(title, note));
-            cards.push(if !switches {
-                card.cursor_default().when(k != kind, |c| c.opacity(0.5))
-            } else {
-                card.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.pick_kind(k, cx);
-                    cx.notify();
-                }))
-            });
-        }
-        // A modpack becomes an instance by being imported, on the Mods page. Edit offers it too,
-        // as the mockup's does.
-        let import = (!self.instances.dialog.as_ref().is_some_and(|d| d.busy)).then(|| {
+        let icon = self.draft_icon(editing, &name, 88.);
+        let note = tr("Its own worlds and packs. Your options and player name come along.");
+        // The default instance was removed: the way back to its worlds, where a player who
+        // misses it looks to add one.
+        let removed = self.instances.removed.clone();
+        let busy = self.instances.dialog.as_ref().is_some_and(|d| d.busy);
+        let restore = removed.filter(|_| editing.is_none() && !busy).map(|name| {
             keyboard(
                 div()
-                    .id("instance-import")
+                    .id("instance-restore")
                     .relative()
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .h(px(40.))
-                    .px(px(8.))
+                    .p(px(8.))
                     .rounded(px(radius::CONTROL))
                     .cursor_pointer()
-                    .font_family(horizon_theme::glass::FONT)
-                    .text_size(px(14.))
-                    .text_color(white(ink::BODY))
-                    .hover(|s| s.text_color(white(ink::FULL)))
                     .child(ui::back_tint(radius::CONTROL, white(fill::ROW_HOVER)))
-                    .child(ui::icon("package-01", 18., white(ink::BODY)).relative())
-                    .child(div().relative().child(tr("Import a modpack…"))),
+                    .child(ui::icon("refresh", 18., white(ink::BODY)).relative())
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                ui::text(14., FontWeight::NORMAL, ink::FULL)
+                                    .truncate()
+                                    .child(trf("Restore {name}", &[("name", &name)])),
+                            )
+                            .child(
+                                ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
+                                    .child(tr("You removed it. Its worlds are still here.")),
+                            ),
+                    ),
                 &t,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.instances.close_dialog();
-                this.show_modpack(None);
+                this.restore_default();
                 cx.notify();
             }))
         });
-        // The default instance was removed: the way back to its worlds, where a player who
-        // misses it looks to add one.
-        let removed = self.instances.removed.clone();
-        let restore = removed
-            .filter(|_| editing.is_none() && import.is_some())
-            .map(|name| {
-                keyboard(
-                    div()
-                        .id("instance-restore")
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .p(px(8.))
-                        .rounded(px(radius::CONTROL))
-                        .cursor_pointer()
-                        .child(ui::back_tint(radius::CONTROL, white(fill::ROW_HOVER)))
-                        .child(ui::icon("refresh", 18., white(ink::BODY)).relative())
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    ui::text(14., FontWeight::NORMAL, ink::FULL)
-                                        .truncate()
-                                        .child(trf("Restore {name}", &[("name", &name)])),
-                                )
-                                .child(
-                                    ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
-                                        .child(tr("You removed it. Its worlds are still here.")),
-                                ),
-                        ),
-                    &t,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.restore_default();
-                    cx.notify();
-                }))
-            });
         div()
             .id("instance-aside")
             .flex()
@@ -660,17 +493,8 @@ impl Launcher {
                     .line_height(px(20.))
                     .child(note),
             )
-            .child(
-                div()
-                    .mt(px(32.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .children(cards),
-            )
             .child(div().flex_1().min_h(px(32.)))
             .children(restore)
-            .children(import)
     }
 }
 
@@ -766,7 +590,7 @@ impl Launcher {
                 "entry-custom",
                 "plus-sign",
                 "Create custom",
-                "Pick the game and version",
+                "Pick a version",
                 true,
             ))
             .child(
@@ -788,7 +612,7 @@ impl Launcher {
                     "entry-import",
                     "download-04",
                     "Import an instance",
-                    "A file, or another launcher",
+                    "A .mrpack or .zip file",
                     false,
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -844,22 +668,15 @@ fn native_base(tag: &str) -> Option<String> {
 impl Launcher {
     /// The right column: the title, what the instance plays, its name and group, its icon, and
     /// the foot.
-    fn instance_main(
-        &mut self,
-        editing: Option<&Instance>,
-        kind: NewKind,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn instance_main(&mut self, editing: Option<&Instance>, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let Some(d) = self.instances.dialog.as_ref() else {
             return div();
         };
         let (busy, copy, error) = (d.busy, d.copy, d.error.clone());
-        let title = match (editing, kind) {
-            (Some(i), _) => trf("Edit {name}", &[("name", &i.name)]),
-            (None, NewKind::Horizon) => tr("A new Horizon instance").into(),
-            (None, NewKind::Vanilla) => tr("A new vanilla instance").into(),
-            (None, NewKind::Modded) => tr("A new modded instance").into(),
+        let title = match editing {
+            Some(i) => trf("Edit {name}", &[("name", &i.name)]),
+            None => tr("A new Horizon instance").into(),
         };
         let sub = match editing {
             Some(_) => tr("Changes apply the next time it starts. Worlds stay where they are."),
@@ -925,9 +742,7 @@ impl Launcher {
             .px(px(36.))
             .pb(px(32.))
             .overflow_y_scroll();
-        if let Some(i) = editing {
-            body = body.children(self.switch_notice(i));
-        } else {
+        if editing.is_none() {
             body = body.child(self.new_entry(cx));
         }
         // The name first, where focus starts: the version lists below are bounded, so it and
@@ -945,23 +760,11 @@ impl Launcher {
             None,
             div().flex().gap(px(10.)).child(name).child(group),
         ));
-        if kind == NewKind::Horizon {
-            body = body.child(self.horizon_versions(cx));
-            if editing.is_none() {
-                body = body.child(self.start_from(copy, cx));
-            }
-        } else {
-            self.load_versions(cx);
-            body = body.child(self.minecraft_versions(cx));
-            if kind == NewKind::Modded {
-                body = body.child(self.loader_choice(cx));
-            }
+        body = body.child(self.horizon_versions(cx));
+        if editing.is_none() {
+            body = body.child(self.start_from(copy, cx));
         }
-        body = body.child(self.icon_choice(editing, kind, cx));
-        // The memory it may use, kept with the instance (not in the mockup, kept here).
-        if editing.is_some() {
-            body = body.children(self.glass_memory_row(cx));
-        }
+        body = body.child(self.icon_choice(editing, cx));
         div()
             .flex()
             .flex_col()
@@ -1067,10 +870,7 @@ impl Launcher {
             .bg(white(0.03))
             // Why Create failed takes the folder's place, by the buttons.
             .child(match error {
-                Some(e) => ui::text(13., FontWeight::NORMAL, ink::FULL)
-                    .min_w_0()
-                    .text_color(ui::danger())
-                    .child(e),
+                Some(e) => ui::error_line(e),
                 None => ui::text(13., FontWeight::NORMAL, ink::FAINT)
                     .min_w_0()
                     .truncate()
@@ -1135,7 +935,6 @@ impl Launcher {
     pub(super) fn icon_choice(
         &mut self,
         editing: Option<&Instance>,
-        kind: NewKind,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -1200,8 +999,7 @@ impl Launcher {
                 );
             }
         }
-        let loader = self.draft_loader();
-        let auto = self.auto_mark(kind, loader, 40.);
+        let auto = self.horizon_mark(40.);
         first.push(
             icon_choice(
                 "icon-auto",

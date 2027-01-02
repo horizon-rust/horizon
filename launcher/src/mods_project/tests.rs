@@ -26,29 +26,23 @@ fn filter_sections_match_each_browse_context() {
             game_version: everything,
             ..FilterSections::default()
         };
-        let java_mods = FilterSections {
-            environment: true,
-            ..FilterSections::default()
-        };
-        for (kind, modrinth, java_instance) in [
-            (PackKind::Mod, &external, &java_mods),
-            (PackKind::Modpack, &external, &FilterSections::default()),
-            (PackKind::ResourcePack, &resource_packs, &grouped),
-            (PackKind::Shader, &grouped, &FilterSections::default()),
-            (PackKind::DataPack, &data_packs, &FilterSections::default()),
+        for (kind, modrinth) in [
+            (PackKind::Mod, &external),
+            (PackKind::Modpack, &external),
+            (PackKind::ResourcePack, &resource_packs),
+            (PackKind::Shader, &grouped),
+            (PackKind::DataPack, &data_packs),
         ] {
-            for (source, horizon, java_instance) in [
-                (SourceId::Horizon, &registry, &registry),
-                (SourceId::Modrinth, modrinth, java_instance),
-                (SourceId::CurseForge, &external, java_instance),
+            for (source, expected) in [
+                (SourceId::Horizon, &registry),
+                (SourceId::Modrinth, modrinth),
+                (SourceId::CurseForge, &external),
             ] {
-                for (java, expected) in [(false, horizon), (true, java_instance)] {
-                    assert_eq!(
-                        &FilterSections::for_browse(source, kind, java, everything),
-                        expected,
-                        "{source:?} {kind:?}, Java={java}, Show everything={everything}"
-                    );
-                }
+                assert_eq!(
+                    &FilterSections::for_browse(source, kind, everything),
+                    expected,
+                    "{source:?} {kind:?}, Show everything={everything}"
+                );
             }
         }
     }

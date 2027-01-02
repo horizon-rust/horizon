@@ -1,30 +1,22 @@
 //! Home's Mods tab (docs/design-system.md, "Night"; plan R0, screens 5 and 6): every mod of the
 //! selected instance, the browser's and those put in its folder by hand, with its version, where
-//! it comes from, an update when the browser found one, and a switch. A Java instance turns a mod
-//! off by renaming its jar (`.disabled`, as `java_instance` does); a Horizon instance's mods are
+//! it comes from, an update when the browser found one, and a switch. Its mods are
 //! the registry's, switched as the game's Options > Mods does. Adding mods is the Mods page's.
 //!
 //! Each row shows the mod's own icon: Modrinth's for what the browser installed from it (the URLs
 //! asked for in one request and kept beside the image cache, the images through the Mods page's
 //! cache at the row's size), else the package's icon or the one its jar names, else a generic glyph.
 use super::*;
-use crate::a11y::A11yName;
 use crate::plate::alpha;
-use crate::shell::{c, Action};
+use crate::shell::c;
 use build_mode::ModKind;
 use horizon_launcher::browser::{
-    horizon, images, installed, java, java_instance::switch_jar, modrinth, Kind as PackKind,
-    SourceId,
+    horizon, images, installed, java, modrinth, Kind as PackKind, SourceId,
 };
-use servers_page::Field;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-use theme::night;
-
-/// A turned-off jar's suffix, which the loaders don't read.
-const OFF: &str = ".disabled";
 
 /// A mod as the tab lists it.
 #[derive(Clone)]
@@ -61,12 +53,6 @@ fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
 }
 
 impl ModRow {
-    /// Whether it is a native mod in the format from before the SDK, which asks for no build:
-    /// its note says so ([`native_status::legacy_note`], set as the list is read).
-    pub(super) fn legacy(&self) -> bool {
-        self.error.as_deref() == Some(native_status::legacy_note())
-    }
-
     /// Its mod id when it is a native mod: one that builds, needs the native permission and has
     /// a build log. A hand-copied `.hmod` in `horizon-mods/` is not one.
     pub(super) fn native_id(&self) -> Option<&str> {
@@ -87,25 +73,6 @@ impl ModRow {
     /// Not while it is off: the route kept for it is for when it returns.
     pub(super) fn shows_route(&self) -> bool {
         self.on && self.has_switch()
-    }
-
-    /// The native mod the Blocks row's route chip is about, if it has one.
-    fn route_chip_id(&self) -> Option<&str> {
-        self.kind
-            .as_ref()
-            .filter(|(kind, _)| *kind == ModKind::Native)
-            // Its menu can turn the mod off: not from a row that may not switch that id.
-            .filter(|_| self.shows_route())
-            .map(|(_, id)| id.as_str())
-    }
-
-    /// Its file on disk: a turned-off Java jar is stored with `.disabled`.
-    pub(super) fn actual_file(&self) -> String {
-        if !self.on && self.file.ends_with(".jar") {
-            format!("{}{OFF}", self.file)
-        } else {
-            self.file.clone()
-        }
     }
 }
 
@@ -267,7 +234,7 @@ impl InstanceMods {
         Some(files)
     }
 
-    fn invalidate(&mut self) {
+    pub(super) fn invalidate(&mut self) {
         self.fresh = false;
         self.failed = None;
         // An explicit invalidation (the player toggled a mod, an install ended) reads at once,
@@ -307,7 +274,6 @@ impl InstanceMods {
         self.force_read = false;
         self.fingerprint_since = None;
         self.settle_wake = None;
-        self.cull.reset();
         self.pending_names.clear();
         self.fingerprint.clone()
     }
@@ -317,7 +283,19 @@ impl InstanceMods {
         self.reading = false;
         if self.home.as_deref() == Some(home) {
             self.pending_names.clear();
-            self.cull.reset();
+            // A switch made during this scan already changed both the file and the
+            // displayed row. Keep that state until its follow-up scan arrives.
+            if self.force_read || self.fingerprint != fingerprint {
+                return;
+            }
+            if !self
+                .list
+                .iter()
+                .map(|r| &r.file)
+                .eq(list.iter().map(|r| &r.file))
+            {
+                self.cull.reset();
+            }
             let (selected, changed) = selection_after_read(&self.selected, &self.list, &list);
             if changed || selected.is_empty() {
                 self.confirm_remove_selected = false;
@@ -326,7 +304,7 @@ impl InstanceMods {
             self.list = list;
             self.failed = None;
             self.read_once = true;
-            self.fresh = self.fingerprint == fingerprint;
+            self.fresh = true;
         }
     }
 
@@ -335,7 +313,8 @@ impl InstanceMods {
     /// notice. A read a newer fingerprint has overtaken is just dropped.
     fn fail_read(&mut self, home: &Path, fingerprint: &str, error: String) -> Option<String> {
         self.reading = false;
-        if self.home.as_deref() == Some(home) && self.fingerprint == fingerprint {
+        if self.home.as_deref() == Some(home) && !self.force_read && self.fingerprint == fingerprint
+        {
             self.pending_names.clear();
             self.fresh = false;
             self.failed = Some(error.clone());
@@ -408,178 +387,85 @@ impl InstanceMods {
     }
 }
 
-/// The mods of the instance at `home`: a Java one's jars in `mods/` (on or off), a Horizon one's
-/// registry mods. Each jar names itself (`fabric.mod.json`, `quilt.mod.json`...), else its file.
-fn read_reporting(
-    home: &Path,
-    java_instance: bool,
-    mut found: impl FnMut(&str),
-) -> Result<Vec<ModRow>, String> {
+/// The mods of the instance at `home`: its registry mods and those put in its folder by hand.
+fn read_reporting(home: &Path, mut found: impl FnMut(&str)) -> Result<Vec<ModRow>, String> {
     let installed = installed::Installed::load(home)?;
     let entries: Vec<installed::Entry> = installed
         .entries
         .into_iter()
         .filter(|e| e.kind == PackKind::Mod)
         .collect();
-    let mut rows: Vec<ModRow> = if java_instance {
-        let Ok(dir) = std::fs::read_dir(home.join("mods")) else {
-            return Ok(Vec::new());
-        };
-        dir.flatten()
-            .filter_map(|f| {
-                let name = f.file_name().to_string_lossy().into_owned();
-                let on = name.ends_with(".jar");
-                let jar = name.strip_suffix(OFF).unwrap_or(&name);
-                (jar.ends_with(".jar") && f.path().is_file()).then(|| {
-                    let file = format!("mods/{jar}");
-                    let entry = entries.iter().find(|e| e.file == file).cloned();
-                    let (name, version) = match &entry {
-                        Some(e) => (e.title.clone(), e.number.clone()),
-                        None => horizon_port_pack::jar::read(&f.path())
-                            .map(|j| (j.name, j.version))
-                            .unwrap_or_default(),
-                    };
-                    // A jar that can't be read, or names nothing, goes by its file.
-                    let name = match name.trim().is_empty() {
-                        true => jar.trim_end_matches(".jar").into(),
-                        false => name,
-                    };
-                    let icon = images::jar_icon(&f.path(), images::ROW)
-                        .map(|png| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)));
-                    ModRow {
-                        file,
-                        name,
-                        version,
-                        on,
-                        entry,
-                        icon,
-                        error: None,
-                        missing: false,
-                        native: None,
-                        internals: Vec::new(),
-                        kind: None,
-                        required_by: Vec::new(),
-                        missing_deps: Vec::new(),
-                        stamp: None,
-                    }
-                })
-            })
-            .inspect(|row| found(&row.name))
-            .collect()
-    } else {
-        entries
-            .into_iter()
-            .map(|e| {
-                let missing = installed::file_missing(home, &e);
-                let package =
-                    horizon_platform::mod_package::manifest::Package::read(&home.join(&e.file));
-                let icon = mod_icons::load(package.as_ref().map(|p| p.icon.as_ref()));
-                // An old-format native mod says what it needs, not the package reader's refusal.
-                let error = icon.error.map(|error| {
-                    match native_status::legacy_format(&home.join(&e.file)) {
+    let mut rows: Vec<ModRow> = entries
+        .into_iter()
+        .map(|e| {
+            let missing = installed::file_missing(home, &e);
+            let package =
+                horizon_platform::mod_package::manifest::Package::read(&home.join(&e.file));
+            let icon = mod_icons::load(package.as_ref().map(|p| p.icon.as_ref()));
+            // An old-format native mod says what it needs, not the package reader's refusal.
+            let error =
+                icon.error.map(
+                    |error| match native_status::legacy_format(&home.join(&e.file)) {
                         true => native_status::legacy_note().to_owned(),
                         false => error,
-                    }
-                });
-                ModRow {
-                    stamp: stamp(&home.join(&e.file)),
-                    file: e.file.clone(),
-                    name: e.title.clone(),
-                    version: e.number.clone(),
-                    on: horizon::mod_id(&e).is_some_and(|id| java::is_enabled(home, id)),
-                    entry: Some(e),
-                    icon: icon.image,
-                    error: error.filter(|_| !missing),
-                    missing,
-                    native: None,
-                    internals: package
-                        .as_ref()
-                        .map(|p| native_status::declared_internals(&p.manifest))
-                        .unwrap_or_default(),
-                    kind: package
-                        .as_ref()
-                        .ok()
-                        .map(|p| (ModKind::of(&p.manifest), p.manifest.id.clone())),
-                    required_by: Vec::new(),
-                    missing_deps: Vec::new(),
-                }
-            })
-            .inspect(|row| found(&row.name))
-            .collect()
-    };
-    if !java_instance {
-        let untracked = native_status::untracked_reporting(home, found);
-        rows.extend(untracked.into_iter().map(|native| {
-            let icon = mod_icons::load(native.icon.as_ref().map(|i| i.as_deref()));
-            // A hand-copied `.hmod` in `horizon-mods/` is wasm or content: its manifest says which.
-            let kind = if native.native() {
-                Some(ModKind::Native)
-            } else {
-                horizon_platform::mod_package::manifest::Package::read(&home.join(&native.file))
-                    .ok()
-                    .map(|p| ModKind::of(&p.manifest))
-            };
+                    },
+                );
             ModRow {
-                stamp: stamp(&home.join(&native.file)),
-                file: native.file.clone(),
-                name: native.id.clone(),
-                version: native.version.clone(),
-                on: java::is_enabled(home, &native.id),
-                entry: None,
+                stamp: stamp(&home.join(&e.file)),
+                file: e.file.clone(),
+                name: e.title.clone(),
+                version: e.number.clone(),
+                on: horizon::mod_id(&e).is_some_and(|id| java::is_enabled(home, id)),
+                entry: Some(e),
                 icon: icon.image,
-                error: native.note().map(String::from).or(icon.error),
-                missing: false,
-                kind: kind.map(|kind| (kind, native.id.clone())),
-                internals: native.internals.clone(),
-                native: Some(native),
+                error: error.filter(|_| !missing),
+                missing,
+                native: None,
+                internals: package
+                    .as_ref()
+                    .map(|p| native_status::declared_internals(&p.manifest))
+                    .unwrap_or_default(),
+                kind: package
+                    .as_ref()
+                    .ok()
+                    .map(|p| (ModKind::of(&p.manifest), p.manifest.id.clone())),
                 required_by: Vec::new(),
                 missing_deps: Vec::new(),
             }
-        }));
-    }
+        })
+        .inspect(|row| found(&row.name))
+        .collect();
+    let untracked = native_status::untracked_reporting(home, found);
+    rows.extend(untracked.into_iter().map(|native| {
+        let icon = mod_icons::load(native.icon.as_ref().map(|i| i.as_deref()));
+        // A hand-copied `.hmod` in `horizon-mods/` is wasm or content: its manifest says which.
+        let kind = if native.native() {
+            Some(ModKind::Native)
+        } else {
+            horizon_platform::mod_package::manifest::Package::read(&home.join(&native.file))
+                .ok()
+                .map(|p| ModKind::of(&p.manifest))
+        };
+        ModRow {
+            stamp: stamp(&home.join(&native.file)),
+            file: native.file.clone(),
+            name: native.id.clone(),
+            version: native.version.clone(),
+            on: java::is_enabled(home, &native.id),
+            entry: None,
+            icon: icon.image,
+            error: native.note().map(String::from).or(icon.error),
+            missing: false,
+            kind: kind.map(|kind| (kind, native.id.clone())),
+            internals: native.internals.clone(),
+            native: Some(native),
+            required_by: Vec::new(),
+            missing_deps: Vec::new(),
+        }
+    }));
     populate_row_dependencies(home, &mut rows);
     rows.sort_by_key(|r| r.name.to_lowercase());
     Ok(rows)
-}
-
-fn holders(rows: &[ModRow]) -> impl Iterator<Item = &installed::Entry> {
-    rows.iter()
-        .filter(|r| r.on)
-        .filter_map(|r| r.entry.as_ref())
-        .filter(|e| !e.pinned_deps.is_empty())
-}
-
-/// What a Java instance's rows depend on: its manifest and its jars. The
-/// Horizon fingerprint names the manifest but not a Java instance's jars,
-/// whose folder a hand install changes without any launcher action.
-fn java_fingerprint(home: &Path) -> String {
-    let mut out = format!("{}\n", home.display());
-    for path in [home.join("mod-browser.json"), home.join("horizon-mods.txt")] {
-        let meta = path.symlink_metadata().ok();
-        let time = meta.as_ref().and_then(|m| m.modified().ok());
-        out += &format!(
-            "\n{} {:?} {time:?}",
-            path.display(),
-            meta.as_ref().map(|m| m.len())
-        );
-    }
-    if let Ok(entries) = std::fs::read_dir(home.join("mods")) {
-        let mut names: Vec<String> = entries
-            .flatten()
-            .map(|e| {
-                let meta = e.metadata().ok();
-                let time = meta.as_ref().and_then(|m| m.modified().ok());
-                format!(
-                    "{} {:?} {time:?}",
-                    e.file_name().to_string_lossy(),
-                    meta.map(|m| m.len())
-                )
-            })
-            .collect();
-        names.sort();
-        out += &names.join("\n");
-    }
-    out
 }
 
 /// Computes `required_by` and `missing_deps` for each `ModRow` from tracked entry metadata,
@@ -688,21 +574,17 @@ impl Launcher {
         self.recheck_held();
     }
 
-    /// Whether the selected instance has mods to show: Horizon's always, a Java one with a loader.
+    /// Whether an instance is selected, so there are mods to show.
     pub(super) fn has_mods_tab(&self) -> bool {
-        self.selected_instance()
-            .is_some_and(|i| i.java.as_ref().is_none_or(|j| j.loader.is_some()))
+        self.selected_instance().is_some()
     }
 
     /// Reads the selected instance's mods off the UI thread, once until something changes them.
     fn load_instance_mods(&mut self, cx: &mut Context<Self>) {
-        if self.mod_preview.active {
-            return;
-        }
         let Some(i) = self.selected_instance() else {
             return;
         };
-        let (home, java_instance) = (i.home.clone(), i.java.is_some());
+        let home = i.home.clone();
         let m = &mut self.instance_mods;
         if m.home.as_ref() != Some(&home) {
             *m = InstanceMods {
@@ -711,20 +593,19 @@ impl Launcher {
                 ..InstanceMods::default()
             };
         }
+        if self.mods.saving_switches(&home) {
+            return;
+        }
         let busy = self.mods.busy.is_some();
         if m.was_busy && !busy {
             m.invalidate();
         }
         m.was_busy = busy;
-        let fingerprint = if java_instance {
-            java_fingerprint(&home)
-        } else {
-            native_status::fingerprint(&home, None)
-        };
+        let fingerprint = native_status::fingerprint(&home, None);
         let now = Instant::now();
         m.observe_fingerprint(fingerprint, now);
         if m.fresh || m.reading || m.failed.is_some() {
-            if m.fresh && !java_instance {
+            if m.fresh {
                 self.check_wasm_mods(home, cx);
             }
             return;
@@ -744,7 +625,7 @@ impl Launcher {
         let read_fingerprint = m.begin_read();
         let (names, mut pending) = tokio::sync::mpsc::unbounded_channel();
         let task = cx.background_executor().spawn(async move {
-            let list = read_reporting(&home, java_instance, |name| {
+            let list = read_reporting(&home, |name| {
                 let _ = names.send(name.to_owned());
             });
             (home, list)
@@ -766,11 +647,6 @@ impl Launcher {
             let _ = this.update(cx, |this, cx| {
                 match list {
                     Ok(list) => {
-                        // A rename outside the launcher leaves mod-browser.json unchanged.
-                        let old = &this.instance_mods;
-                        if java_instance && old.read_once && holders(&old.list).ne(holders(&list)) {
-                            this.mods.request_update_check();
-                        }
                         this.instance_mods
                             .complete_read(&home, &read_fingerprint, list);
                         let ids = this
@@ -903,7 +779,7 @@ impl Launcher {
             (None, Some(image)) => tile.child(gpui::img(image).size(px(side)).rounded(px(r))),
             (None, None) => tile
                 .bg(alpha(n.card_hi, n.card_hi_alpha))
-                .child(blocks::icon("box", side * 0.5, c(n.muted))),
+                .child(parts::icon("box", side * 0.5, c(n.muted))),
         }
     }
 
@@ -973,368 +849,9 @@ impl Launcher {
     }
 
     pub(super) fn switch_mod(&mut self, row: &ModRow) {
-        // A row kept up while the folder is read again may be stale: a registry mod's switch
-        // flips what is on disk, which could be the other way from what the row shows. It
-        // waits for the read.
-        if !self.instance_mods.fresh {
-            return;
+        if let Some(entry) = &row.entry {
+            self.mods_switch(entry, !row.on);
         }
-        self.mods.message = None;
-        let home = self.instance_mods.home.clone().unwrap_or_default();
-        let java_instance = self.selected_instance().is_some_and(|i| i.java.is_some());
-        match &row.entry {
-            Some(e) if !java_instance => self.mods_switch(e),
-            _ => {
-                // switch_jar waits for the home lock, which a background
-                // install holds across its download: never block the click
-                // handler on it. Try once, like Forget missing does.
-                match horizon_launcher::browser::try_lock_home(&home) {
-                    Some(_lock) => match &row.entry {
-                        Some(e) => self.mods.switch_java(&home, e, !row.on),
-                        None => {
-                            self.mods.message = switch_jar(&home, &row.file, !row.on).err().map(Err)
-                        }
-                    },
-                    None => {
-                        self.mods.message =
-                            Some(Err(tr("Wait for the current operation to finish.").into()));
-                    }
-                }
-            }
-        }
-        // A failed switch leaves the row as it was: read the message before saying it.
-        self.mark_switched(!row.on, |r| r.file == row.file);
-        self.say_switch();
-        self.instance_mods.invalidate();
-    }
-
-    /// The Mods tab: its buttons (beside the tabs) and the list.
-    pub(super) fn instance_mods_tab(&mut self, cx: &mut Context<Self>) -> (Div, Div) {
-        let t = self.theme;
-        let n = t.night;
-        let busy = self.mods.busy.is_some();
-        let updates = self.mods_updatable().len();
-        let missing = self.missing_mods();
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .children((missing > 0 && !busy).then(|| {
-                shell::action("instance-mods-remove-missing", Action::Raised, &t)
-                    .a11y_name(trf(
-                        "Remove missing ({count})",
-                        &[("count", &missing.to_string())],
-                    ))
-                    .child(shell::label(trf(
-                        "Remove missing ({count})",
-                        &[("count", &missing.to_string())],
-                    )))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.forget_missing_mods(None);
-                        cx.notify();
-                    }))
-            }))
-            .children((updates > 0 && !busy).then(|| {
-                shell::action("instance-mods-update-all", Action::Raised, &t)
-                    .a11y_name(trf(
-                        "Update all ({count})",
-                        &[("count", &updates.to_string())],
-                    ))
-                    .child(shell::label(trf(
-                        "Update all ({count})",
-                        &[("count", &updates.to_string())],
-                    )))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.mods_update_all();
-                        cx.notify();
-                    }))
-            }))
-            .child(
-                shell::action("instance-mods-add", Action::Raised, &t)
-                    .a11y_name(tr("Add mods"))
-                    .child(shell::label(tr("Add mods").to_string()))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.go(Page::Mods);
-                        cx.notify();
-                    })),
-            );
-        let loader = self
-            .selected_instance()
-            .and_then(|i| i.java.as_ref())
-            .map(|j| j.loader.as_ref().map(|l| l.kind.name()));
-        let title = match loader {
-            Some(Some(loader)) => trf("{loader} mods", &[("loader", loader)]),
-            _ => tr("Horizon mods").to_string(),
-        };
-        let filter = self
-            .servers
-            .value(Field::InstanceModsFilter)
-            .trim()
-            .to_lowercase();
-        let field = self.field(Field::InstanceModsFilter, tr("Filter installed"), 240., cx);
-        let m = &self.instance_mods;
-        let rows: Vec<ModRow> = m
-            .list
-            .iter()
-            .filter(|r| filter.is_empty() || r.name.to_lowercase().contains(&filter))
-            .cloned()
-            .collect();
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(16.))
-            .px(px(18.))
-            .py(px(14.))
-            .child(
-                shell::text(night::UI, c(n.ink))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(field);
-        let empty = |s: &str| {
-            shell::text(night::UI, c(n.muted))
-                .px(px(18.))
-                .py(px(16.))
-                .child(tr(s).to_string())
-        };
-        let rule = |row: AnyElement| div().child(row);
-        let body = if !m.listed() {
-            rule(empty("Reading the mods…").into_any_element())
-                .child(m.pending_list(&self.content_scroll.handle))
-        } else if m.list.is_empty() {
-            rule(empty("No mods yet: Add mods finds some for this instance.").into_any_element())
-        } else if rows.is_empty() {
-            rule(empty("No mod matches.").into_any_element())
-        } else {
-            let shown = (rows.len(), filter);
-            if self.instance_mods.shown != shown {
-                self.instance_mods.shown = shown;
-                self.instance_mods.cull.reset();
-            }
-            let (cull, scroll) = (
-                self.instance_mods.cull.clone(),
-                self.content_scroll.handle.clone(),
-            );
-            let native_snapshot = rows
-                .iter()
-                .any(|r| matches!(r.kind, Some((ModKind::Native, _))) && r.has_switch())
-                .then(|| self.native_row_snapshot(cx));
-            let mods_list = rows
-                .iter()
-                .any(|r| !r.missing && r.native.is_some())
-                .then(|| java::mods_list(&self.mods.home()));
-            cull.column(
-                &scroll,
-                rows.len(),
-                0.,
-                |_| false,
-                |i| {
-                    rule(
-                        self.mod_row(
-                            rows[i].clone(),
-                            native_snapshot.as_ref(),
-                            mods_list.as_deref(),
-                            busy,
-                            cx,
-                        )
-                        .into_any_element(),
-                    )
-                },
-            )
-        };
-        let native = self.mods.java.is_none()
-            && (native_status::asks_for_build(
-                self.instance_mods
-                    .list
-                    .iter()
-                    .filter_map(|r| r.native.as_ref()),
-            ) || self.instance_mods.list.iter().any(|r| {
-                !r.legacy()
-                    && r.entry
-                        .as_ref()
-                        .is_some_and(|e| native_status::is_native_file(&e.file))
-            }));
-        let build = native.then(|| self.native_build(cx)).flatten();
-        let card = plate::cut(
-            night::PIXEL_CORNER,
-            2,
-            // Nearly opaque: a list reads over the sunset.
-            Some(alpha(n.card, 0.94)),
-        )
-        .flex()
-        .flex_col()
-        .child(header)
-        .children(build)
-        .child(body);
-        (
-            actions,
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .children(self.mods_busy_plate())
-                .child(card),
-        )
-    }
-
-    fn mod_row(
-        &mut self,
-        row: ModRow,
-        native_snapshot: Option<&build_mode::NativeRowSnapshot>,
-        mods_list: Option<&str>,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let t = self.theme;
-        let n = t.night;
-        let icon = self.mod_icon(
-            row.entry.as_ref(),
-            row.icon.clone(),
-            40.,
-            night::RADIUS_CONTROL,
-        );
-        let chip = row
-            .route_chip_id()
-            .and_then(|id| native_snapshot.and_then(|snap| self.route_chip_in(id, snap, cx)));
-        let controls = if row.missing {
-            // A missing file has nothing to switch: its one action is Remove.
-            let doomed = row.clone();
-            let remove = shell::action(
-                SharedString::from(format!("mod-remove-missing-{}", row.file)),
-                Action::Raised,
-                &t,
-            )
-            .a11y_name(trf("Remove {name}", &[("name", &row.name)]))
-            .child(shell::label(tr("Remove").to_string()));
-            div().child(match busy {
-                true => remove.opacity(theme::DISABLED),
-                false => remove.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.forget_missing_mods(Some(&doomed.file));
-                    cx.notify();
-                })),
-            })
-        } else if let Some(native) = &row.native {
-            self.native_mod_actions(native, mods_list, busy, cx)
-        } else {
-            let switch_row = row.clone();
-            div().child(
-                switch(format!("mod-switch-{}", row.file), row.on, &t).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.switch_mod(&switch_row);
-                        cx.notify();
-                    },
-                )),
-            )
-        };
-        let source = if row.missing {
-            tr("File missing").to_string()
-        } else if let Some(error) = &row.error {
-            error.clone()
-        } else if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
-            trf("from GitHub: {source}", &[("source", &origin.label())])
-        } else {
-            match &row.entry {
-                Some(e) if e.dependency => trf(
-                    "{source} · needed by another mod",
-                    &[("source", e.source.label())],
-                ),
-                Some(e) => e.source.label().to_string(),
-                None => trf(
-                    "Local file · {file}",
-                    &[("file", row.file.trim_start_matches("mods/"))],
-                ),
-            }
-        };
-        let held = row.entry.as_ref().and_then(|e| self.mods.held_label(e));
-        let version = held.unwrap_or(row.version);
-        let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
-            let key = (e.source, e.project.clone());
-            let offer = self.mods.update_offer(&key)?;
-            let (source, id): (SourceId, String) = key;
-            let label = match offer.back {
-                true => offer.label(),
-                false => trf("Update {version}", &[("version", &offer.number)]),
-            };
-            let chip = div()
-                .id(SharedString::from(format!("mod-update-{id}")))
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(24.))
-                .px(px(10.))
-                .rounded(px(night::RADIUS_CONTROL))
-                .bg(alpha(n.warn, 0.16))
-                .cursor_pointer()
-                .hover(move |s| s.bg(alpha(n.warn, 0.26)))
-                .child(
-                    shell::text(night::CAPTION, c(n.warn))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label.clone()),
-                );
-            let chip = crate::a11y::control(
-                SharedString::from(format!("mod-update-{id}")),
-                crate::keyboard(chip, &t),
-                gpui::Role::Button,
-                label,
-            );
-            Some(match busy {
-                true => chip.opacity(theme::DISABLED),
-                false => chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods_install(crate::mods_page::InstallRequest::Installed(
-                        source,
-                        id.clone(),
-                    ));
-                    cx.notify();
-                })),
-            })
-        });
-        div()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .px(px(18.))
-            .py(px(12.))
-            .child(icon)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(6.))
-                            .child(
-                                shell::text(night::UI, c(n.ink))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(row.name.clone()),
-                            )
-                            .child(shell::text(night::CAPTION, c(n.muted)).child(version)),
-                    )
-                    .child(
-                        shell::text(
-                            night::CAPTION,
-                            c(if row.missing {
-                                n.warn
-                            } else if row.error.is_some() {
-                                n.danger
-                            } else {
-                                n.muted
-                            }),
-                        )
-                        .truncate()
-                        .child(source),
-                    ),
-            )
-            .children(row.kind.as_ref().map(|(kind, _)| self.kind_badge(*kind)))
-            .children(chip)
-            .children(self.internals_chip(&row.file, &row.internals))
-            .children(update)
-            .child(controls)
     }
 }
 

@@ -258,10 +258,7 @@ recognize an exact release name like `26.3` in the reply, or a range like
 `Joining <address> as a 26.3 server` confirms which adapter Horizon selected.
 
 If detection fails and you know the server runs 26.3, open the launch
-options for your instance in the launcher.
-
-- **Glass** — Open **Instance settings → Launch commands**.
-- **Blocks** (including Nord) — On **Home**, select **Launch…** in the **Instance** row.
+options for your instance in the launcher: **Instance settings → Launch commands**.
 
 Add `HORIZON_SERVER_PROTOCOL=777` to **Environment variables**, save and restart the game.
 This overrides detection for other servers in that instance too. Remove the

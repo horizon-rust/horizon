@@ -574,15 +574,11 @@ pub(super) fn content_with(
 ) -> Div {
     if edit.text.is_empty() && !focused {
         // The glass look's placeholders are white at 40 % (`.hzl input::placeholder`).
-        let color = if t.glass {
-            crate::glass_ui::white(horizon_theme::glass::ink::PLACEHOLDER)
-        } else {
-            t.muted
-        };
+        let color = crate::glass_ui::white(horizon_theme::glass::ink::PLACEHOLDER);
         return div().text_color(color).child(placeholder);
     }
     // A focused empty glass field keeps its placeholder after the caret, as a browser's does.
-    if edit.text.is_empty() && t.glass {
+    if edit.text.is_empty() {
         let color = crate::glass_ui::white(horizon_theme::glass::ink::PLACEHOLDER);
         return div()
             .flex()
@@ -613,7 +609,7 @@ pub(super) fn content_with(
         .when(!selected.is_empty(), |d| {
             d.child(
                 text(selected)
-                    .rounded(px(if crate::glass_ui::on() { 2. } else { 0. }))
+                    .rounded(px(2.))
                     .bg(t.accent.opacity(theme::SELECTION)),
             )
         })

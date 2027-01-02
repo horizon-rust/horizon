@@ -63,7 +63,6 @@ const SERVER_LAUNCH: [(Field, &str); 4] = [
 pub(super) enum Field {
     Name,
     Seed,
-    Players,
     Command,
     AddPlayer,
     Motd,
@@ -94,7 +93,6 @@ pub(super) enum Field {
     ServerAfter,
     ServerEnv,
     /// Home's memory row (`launch_page.rs`).
-    MemoryLimit,
     DeleteServer,
     /// Settings' accent as hex (`themes_page.rs`).
     AccentHex,
@@ -102,10 +100,8 @@ pub(super) enum Field {
     ShopGift,
     /// The Wardrobe's search through what the player owns (`wardrobe_page.rs`).
     WardrobeSearch,
-    /// A Java instance's own JVM arguments and window size (the instance sheet's Launch).
-    JavaArgs,
-    WindowWidth,
-    WindowHeight,
+    /// A Horizon instance's game arguments (the instance sheet's Launch).
+    GameArgs,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -115,13 +111,6 @@ pub(super) enum Tab {
     Settings,
     Backups,
 }
-
-const TABS: [(Tab, &str); 4] = [
-    (Tab::Overview, "Overview"),
-    (Tab::Players, "Players"),
-    (Tab::Settings, "Settings"),
-    (Tab::Backups, "Backups"),
-];
 
 const MODES: [(&str, &str); 3] = [
     ("survival", "Survival"),
@@ -235,8 +224,7 @@ pub(super) struct Create {
     eula: bool,
     /// Create was pressed without the EULA ticked.
     eula_missing: bool,
-    /// The glass dialog's friends let in, the first an operator (the light one types them in
-    /// `Field::Players`).
+    /// Whitelisted from the start: the player's own name, so they can join.
     friends: Vec<String>,
 }
 
@@ -279,14 +267,6 @@ impl Servers {
             }
             None => tr("Stopped").to_string(),
         }
-    }
-
-    pub(super) fn sidebar_list(&self) -> Option<&[Entry]> {
-        self.loaded.then_some(&self.list[..])
-    }
-
-    pub(super) fn is_up(&self, dir: &std::path::Path) -> bool {
-        self.statuses.get(dir).is_some_and(|s| s.phase == "running")
     }
 }
 
@@ -403,15 +383,6 @@ impl Servers {
 
     pub(super) fn value(&self, f: Field) -> &str {
         self.texts.get(&f).map_or("", LineEdit::text)
-    }
-
-    /// Mark a field invalid without an explanatory message, or clear its previous error.
-    pub(super) fn set_field_invalid(&mut self, field: Field, invalid: bool) {
-        if invalid {
-            self.invalid = Some((field, ""));
-        } else if self.invalid.is_some_and(|(current, _)| current == field) {
-            self.invalid = None;
-        }
     }
 
     /// Whether this field has the keyboard, as of this frame.

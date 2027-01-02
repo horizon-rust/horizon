@@ -487,10 +487,7 @@ impl Session {
         if self.game.is_none() && !self.isolated && !backend::no_ai() {
             // The selected instance's version, as Play starts it.
             let selected = instances::for_control_discovery().ok()?;
-            let tag = match selected.java {
-                None => selected.resolve_version(None),
-                Some(_) => backend::resolve_version(None),
-            };
+            let tag = selected.resolve_version(None);
             self.game = tag.and_then(|tag| GameTools::start(&tag)).ok();
         }
         self.game.as_mut()

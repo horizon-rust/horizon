@@ -1,5 +1,4 @@
 //! Pointer-operated scrollbars for the launcher's vertical scroll areas.
-use crate::theme::Theme;
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, App, Bounds, Div, HitboxBehavior, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, ScrollHandle, Stateful, Window,
@@ -8,9 +7,6 @@ use std::{cell::Cell, rc::Rc};
 
 /// A handler that sees a wheel step before the page does.
 type WheelWatch = dyn Fn(&ScrollEvent, &mut Window, &mut App);
-
-/// Space reserved beside scroll content for the track and its padding.
-pub const GUTTER: f32 = 16.;
 
 /// Smallest move, in pixels, that counts as the list having moved.
 const MOVED: f32 = 0.01;
@@ -107,8 +103,8 @@ impl Geometry {
 
 impl Scrollbar {
     /// Wrap the scroll container, reserving a narrow gutter so the bar never covers controls.
-    pub fn wrap(&self, content: Stateful<Div>, theme: &Theme) -> Div {
-        self.wrap_watched(content, theme, None)
+    pub fn wrap(&self, content: Stateful<Div>) -> Div {
+        self.wrap_watched(content, None)
     }
 
     /// [`Self::wrap`], with `watch` told of every wheel step over the container
@@ -117,10 +113,9 @@ impl Scrollbar {
     pub fn wrap_watching(
         &self,
         content: Stateful<Div>,
-        theme: &Theme,
         watch: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
     ) -> Div {
-        self.wrap_watched(content, theme, Some(Box::new(watch)))
+        self.wrap_watched(content, Some(Box::new(watch)))
     }
 
     /// The vertical offset the latest wheel step found, before any handler moved it.
@@ -128,12 +123,7 @@ impl Scrollbar {
         self.wheel_before.get()
     }
 
-    fn wrap_watched(
-        &self,
-        content: Stateful<Div>,
-        theme: &Theme,
-        watch: Option<Box<WheelWatch>>,
-    ) -> Div {
+    fn wrap_watched(&self, content: Stateful<Div>, watch: Option<Box<WheelWatch>>) -> Div {
         let state = self.clone();
         // Nested scroll areas must not also move the page behind them, but at their ends the
         // wheel goes on to it. Listeners bubble backwards, so `watch`, added after, runs first.
@@ -143,11 +133,7 @@ impl Scrollbar {
             None => content,
         };
         // Dark wears the glass look's thin bar: white at 14 % on no track (`scrollbar-color`).
-        let (track_color, thumb_color) = if theme.glass {
-            (gpui::transparent_black(), crate::glass_ui::white(0.14))
-        } else {
-            (theme.well, theme.muted)
-        };
+        let (track_color, thumb_color) = (gpui::transparent_black(), crate::glass_ui::white(0.14));
         div()
             .relative()
             .flex()
@@ -159,7 +145,7 @@ impl Scrollbar {
                     .track_scroll(&self.handle)
                     // The glass look's bar lies over the page's own margin, as an overlay
                     // scrollbar does; the old look keeps a gutter for its track.
-                    .mr(px(if theme.glass { 0. } else { GUTTER })),
+                    .mr(px(0.)),
             ))
             .child(
                 canvas(

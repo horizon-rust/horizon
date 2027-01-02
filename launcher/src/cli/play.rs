@@ -42,34 +42,6 @@ pub(super) fn run(options: Options) -> Result<i32, String> {
         horizon_launcher::launch::wrap(cmd, &instance.launch)
             .and_then(|cmd| attached_with_recheck(cmd, recheck))
     };
-    if instance.java.is_some() {
-        if version.is_some() || world.is_some() || join.is_some() || creative || account.is_some() {
-            return Err(format!(
-                "{} plays Minecraft: Java Edition: --version, --world, --creative, \
-                         --join and --account are for Horizon instances.",
-                instance.name
-            ));
-        }
-        let server = server.map(|server| {
-            let list = server_list::List::load(&instance.home);
-            server_list::find(&list, &server).map_or(server, |(_, s)| s.ip)
-        });
-        let cmd = backend::java_game(&instance, server.as_deref(), &|line| eprintln!("{line}"));
-        if let Some(e) = account::take_unsaved() {
-            eprintln!("{e}");
-        }
-        let mut cmd = cmd?;
-        cmd.args(arg);
-        let vars = instance.vars(cmd.get_program());
-        cmd.envs(vars.iter().map(|(k, v)| (k, v)));
-        let started = std::time::Instant::now();
-        let played = play(cmd, None);
-        if let Err(e) = instances::record_play(&instance.id, started.elapsed()) {
-            eprintln!("Play time not saved: {e}");
-        }
-        after_exit(&instance, &vars);
-        return played;
-    }
     // Who plays this launch only.
     let who = match account {
         Some(who) => Some(
@@ -105,9 +77,10 @@ pub(super) fn run(options: Options) -> Result<i32, String> {
     if creative {
         cmd.arg("--creative");
     }
+    backend::append_game_args(&mut cmd, &instance.launch);
     cmd.args(arg);
     let started = std::time::Instant::now();
-    let vars = instance.vars(cmd.get_program());
+    let vars = instance.vars();
     cmd.envs(vars.iter().map(|(k, v)| (k, v)));
     horizon_launcher::jars::prepare_launch(
         &mut cmd,
@@ -127,12 +100,8 @@ pub(super) fn prepare(
     download: bool,
     version: Option<String>,
 ) -> Result<i32, String> {
-    // What Play would start: the selected instance's version (a Java one has none).
-    let selected = instances::selected();
-    let tag = match selected.java {
-        None => selected.resolve_version(version.as_deref())?,
-        Some(_) => backend::resolve_version(version.as_deref())?,
-    };
+    // What Play would start: the selected instance's version.
+    let tag = instances::selected().resolve_version(version.as_deref())?;
     let minecraft = backend::minecraft_dir(minecraft)?;
     let from = if download {
         backend::MinecraftFrom::Mojang

@@ -58,10 +58,10 @@ impl Line {
             ),
             Self::Signed(true) => tr("Signed by its author: Horizon checks it really is theirs").to_owned(),
             Self::Signed(false) => tr(
-                "Not signed by its author: Horizon checks the download arrives complete and unchanged",
+                "Unsigned: Horizon only checks that the download is intact",
             ).to_owned(),
             Self::Native => tr(
-                "Native code: it is built into the game and runs with full access to your computer. Its source was reviewed before it was listed",
+                "Native code with full access to your computer. Its source was reviewed before listing",
             ).to_owned(),
             Self::Capability(what) => trf("May {what}", &[("what", tr(what))]),
             Self::LogOnly => tr("Asks for nothing beyond its own log").to_owned(),

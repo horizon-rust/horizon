@@ -91,10 +91,6 @@ fn entries_at(file: &Path) -> Result<Vec<Entry>, String> {
     }
 }
 
-fn save_list(entries: &[Entry]) -> Result<(), String> {
-    save_list_at(&list_file(), entries)
-}
-
 fn save_list_at(path: &Path, entries: &[Entry]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -134,13 +130,6 @@ fn forget_in(file: &Path, dir: &Path) -> Result<(), String> {
     let mut all = entries_at(file)?;
     all.retain(|e| e.host.is_some() || e.dir != dir);
     save_list_at(file, &all)
-}
-
-/// Takes a server on another computer off the list; nothing there changes.
-pub fn forget_remote(host: &str, dir: &Path) -> Result<(), String> {
-    let mut all = entries_at(&list_file())?;
-    all.retain(|e| e.host.as_deref() != Some(host) || e.dir != dir);
-    save_list(&all)
 }
 
 /// Removes a registered, stopped server, retaining its files in the system trash.
@@ -561,7 +550,7 @@ pub fn runtime_release() -> Option<String> {
 }
 
 mod runtime_setup;
-pub use runtime_setup::{can_host, game_files, game_files_ready, set_up, set_up_in};
+pub use runtime_setup::{game_files, game_files_ready, set_up, set_up_in};
 #[cfg(test)]
 pub(crate) use runtime_setup::{game_files_ready_in, set_up_from_versions};
 
@@ -1144,7 +1133,7 @@ pub fn create(spec: &NewServer, tag: Option<&str>, log: &dyn Fn(String)) -> Resu
     }
     if program().is_none() || !game_files_ready() {
         let tag = tag.ok_or_else(|| {
-            Problem::plain("Install a Horizon version first (Versions page), then prepare it.")
+            Problem::plain("Install a Horizon version first (Instance settings → Installation), then prepare it.")
         })?;
         log(format!("Setting up the server programs from Horizon {tag}"));
         set_up(tag)?;

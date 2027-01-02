@@ -7,15 +7,12 @@
 //! 24 px blur has nothing finer), kept while the pages that drew them may still be on screen.
 use crate::scene::{Backdrop, Model};
 use gpui::{
-    canvas, div, prelude::*, px, rgb, AnyElement, Bounds, Corners, Div, Pixels, RenderImage, Size,
-    Window,
+    canvas, div, prelude::*, px, rgb, AnyElement, Bounds, Corners, Div, Pixels, RenderImage, Window,
 };
 use horizon_theme::glass::Glass;
 use horizon_theme::night::Night;
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// Logical pixels per texel of a plate's piece of backdrop.
@@ -215,11 +212,6 @@ pub fn frost_done(Frosted(key, backdrop): Frosted) {
 
 /// The scene was built again (a new window size or tint), or the blur changed: plates take
 /// their pieces from this backdrop.
-/// How far below the top bar the pages' scroll area starts, so what scrolls up stops short of the
-/// bar instead of running into it. The pages' heads hold that much less above their titles, so
-/// nothing moves at rest.
-pub const CONTENT_INSET: f32 = 14.;
-
 pub fn set_backdrop(model: &Model, tint: Option<u32>, blur: f32, fast: bool) {
     let backdrop = Backdrop::new(model, blur as f64, fast);
     put_backdrop(backdrop, tint);
@@ -355,29 +347,6 @@ pub fn backdrop(kind: Kind, radius: f32) -> AnyElement {
     .into_any_element()
 }
 
-/// How far a section's corners round at most: sections are grounded in the pane, not cards
-/// floating over it.
-pub const SECTION_RADIUS: f32 = 10.;
-
-/// The frame's fill: the top bar and the rail, solid along the window's top and left edges (the
-/// look's plate in the dark, a light plate's white in the light).
-pub fn frame_fill() -> gpui::Hsla {
-    PIECES.with_borrow(|p| solid_fill(p, Kind::Glass))
-}
-
-/// A section's ground on the scene: the frame's colour, all but opaque, so the scene's shapes
-/// don't show through the controls on it (they read as a second layer fighting the first).
-/// Flat: no blur.
-fn section_ground() -> gpui::Hsla {
-    PIECES.with_borrow(|p| {
-        if p.light {
-            gpui::white().opacity(0.94)
-        } else {
-            gpui::Hsla::from(rgb(p.look.plate)).opacity(0.95)
-        }
-    })
-}
-
 /// A no-op paint marker: place inside content so a frame that paints that content acknowledges it,
 /// including non-glass themes. Cached scroll-layer replay skips paint, so this stays silent then.
 pub fn content_paint_ack() -> impl IntoElement {
@@ -388,49 +357,9 @@ pub fn content_paint_ack() -> impl IntoElement {
         .size_full()
 }
 
-/// How round the page's corner is where it meets the frame.
-pub const FRAME_RADIUS: f32 = 16.;
-
-/// The frame's inside corner, where the top bar meets the rail: the frame's colour filling the
-/// square of [`FRAME_RADIUS`] outside a quarter circle, so the page's corner is round instead of
-/// cut square. Put it, absolute, at the page's top-left.
-pub fn fillet() -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        |bounds, (), window, _| {
-            let r = f32::from(bounds.size.width.min(bounds.size.height));
-            if r <= 0. {
-                return;
-            }
-            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let at = |dx: f32, dy: f32| gpui::point(px(x + dx), px(y + dy));
-            // A fan from the corner through the arc, centred r in from it.
-            let mut path = gpui::Path::new(at(0., 0.));
-            const STEPS: usize = 16;
-            for i in 0..=STEPS {
-                let a = std::f32::consts::FRAC_PI_2 * i as f32 / STEPS as f32;
-                path.line_to(at(r - r * a.sin(), r - r * a.cos()));
-            }
-            window.paint_path(path, frame_fill());
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size(px(FRAME_RADIUS))
-}
-
-/// A `relative` div for a section of the page: a flat ground over the scene
-/// ([`section_ground`]), its corners at most [`SECTION_RADIUS`]. No outline, no shadow and no
-/// blur, so it lies in the page rather than floating over it.
+/// A `relative` div on the glass with `radius` corners: a section of the page, the sidebar, and
+/// what floats over the page (dialogs). No outline.
 pub fn plate(radius: f32) -> Div {
-    let r = radius.min(SECTION_RADIUS);
-    div().relative().rounded(px(r)).bg(section_ground())
-}
-
-/// A `relative` div on the glass itself with `radius` corners: the pane under the launcher, the
-/// rail, and what floats over the page (popovers, dialogs). No outline.
-pub fn glass_plate(radius: f32) -> Div {
     div()
         .relative()
         .rounded(px(radius))
@@ -541,30 +470,6 @@ fn paint(bounds: Bounds<Pixels>, kind: Kind, corners: Corners<Pixels>, window: &
     }
 }
 
-/// The tabbed panel's ground: one flat section under the tab strip and the panel together, as
-/// [`plate`] draws, its corners at [`SECTION_RADIUS`].
-pub fn tabbed() -> impl IntoElement {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .rounded(px(SECTION_RADIUS))
-        .bg(section_ground())
-}
-
-/// Records the size of the element it sits in (absolute, filling it).
-pub fn measure(into: Rc<Cell<Option<Size<Pixels>>>>) -> impl IntoElement {
-    canvas(
-        move |bounds, _, _| into.set(Some(bounds.size)),
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
 /// How many texels a piece `w` × `h` logical pixels has across and down.
 fn texels(w: f32, h: f32) -> (u32, u32) {
     (
@@ -576,6 +481,7 @@ fn texels(w: f32, h: f32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     fn generation() -> u32 {
         PIECES.with_borrow(|p| p.generation)
@@ -682,7 +588,7 @@ mod tests {
         });
 
         // Building plates and backdrops must not acknowledge content paint.
-        let _ = (plate(8.), glass_plate(8.), float(8.));
+        let _ = (plate(8.), float(8.));
 
         assert!(!PIECES.with_borrow(|p| p.painted));
         assert!(PIECES.with_borrow_mut(|p| take_retired(p).is_none()));

@@ -42,7 +42,7 @@ fn read_json(path: &Path) -> Value {
 }
 
 #[test]
-fn settings_servers_and_java_homes_move_only_under_managed_roots() {
+fn settings_and_server_paths_move_only_under_managed_roots() {
     let fixture = Fixture::new();
     let source = fixture.roots("source");
     let stage = fixture.roots("staging");
@@ -52,6 +52,8 @@ fn settings_servers_and_java_homes_move_only_under_managed_roots() {
     // A sibling with the same text prefix is not inside the game root.
     let sibling = source.game.with_file_name("game-other").join("server");
     let command = format!("run --home {}", source.game.display());
+    // The game cache is not copied by the migration.
+    let cached = source.game.join(".horizon-cache/server");
     let settings = json!({
         "minecraft_dir": source.launcher.join("minecraft"),
         "server_dir": source.game.join("servers/main"),
@@ -63,22 +65,10 @@ fn settings_servers_and_java_homes_move_only_under_managed_roots() {
         {"dir": source.game.join("servers/main"), "name": source.game},
         {"dir": external},
         {"dir": sibling},
-        {"dir": "relative/server"}
+        {"dir": "relative/server"},
+        {"dir": cached}
     ]);
-    let instances = json!({"instances": {
-        "managed": {"java": {"home": source.build.join("jdk")},
-            "java_kept": {"home": source.game.join(".horizon-cache/jdk-kept")},
-            "launch": {"env": {"CUSTOM_HOME": source.game}, "wrapper": command}},
-        "kept": {"java_kept": {"home": source.build.join("jdk-kept")}},
-        "external": {"java": {"home": external}, "java_kept": {"home": external}},
-        "automatic": {"java": {"home": null}},
-        "future": {"unknown": source.launcher}
-    }});
-    for (name, value) in [
-        ("settings.json", &settings),
-        ("servers.json", &servers),
-        ("instances.json", &instances),
-    ] {
+    for (name, value) in [("settings.json", &settings), ("servers.json", &servers)] {
         write_json(&stage.launcher.join(name), value);
     }
 
@@ -97,19 +87,6 @@ fn settings_servers_and_java_homes_move_only_under_managed_roots() {
         read_json(&stage.launcher.join("servers.json")),
         expected_servers
     );
-    let mut expected_instances = instances;
-    expected_instances["instances"]["managed"]["java"]["home"] = json!(target.build.join("jdk"));
-    // The kept home under the game cache is not copied by the migration, so
-    // it keeps naming the source folder it still lives in.
-    expected_instances["instances"]["managed"]["java_kept"]["home"] =
-        json!(source.game.join(".horizon-cache/jdk-kept"));
-    // A kept home under a copied root does remap, like the active `java` home.
-    expected_instances["instances"]["kept"]["java_kept"]["home"] =
-        json!(target.build.join("jdk-kept"));
-    assert_eq!(
-        read_json(&stage.launcher.join("instances.json")),
-        expected_instances
-    );
 }
 
 #[test]
@@ -124,8 +101,7 @@ fn nested_build_path_uses_the_most_specific_root() {
         &stage.launcher.join("settings.json"),
         &json!({
             "minecraft_dir": source.build.join("jdk"),
-            "server_dir": source.game,
-            "background": source.launcher.join("background.png")
+            "server_dir": source.launcher.join("servers")
         }),
     );
 
@@ -137,12 +113,14 @@ fn nested_build_path_uses_the_most_specific_root() {
         .unwrap()
         .remove("server_dir")
         .unwrap();
-    assert_eq!(Path::new(server_dir.as_str().unwrap()), target.game);
+    assert_eq!(
+        Path::new(server_dir.as_str().unwrap()),
+        target.launcher.join("servers")
+    );
     assert_eq!(
         actual,
         json!({
-            "minecraft_dir": target.build.join("jdk"),
-            "background": target.launcher.join("background.png")
+            "minecraft_dir": target.build.join("jdk")
         })
     );
 }

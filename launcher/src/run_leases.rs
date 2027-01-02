@@ -214,9 +214,8 @@ fn argument_paths(command: &Command) -> std::io::Result<Vec<std::path::PathBuf>>
             .map(|pair| cwd.join(pair[1]))
             .collect()
     };
-    // Only Horizon's own game ([`mark`]ed) has the engine's argument grammar. A Java instance's
-    // command (`java … --versionType release`) doesn't pair up, and its instance already knows
-    // its game folder (#19719); prepare_command also runs non-game commands (including hooks and
+    // Only Horizon's own game ([`mark`]ed) has the engine's argument grammar. A `java …`
+    // command (`java … --versionType release`) doesn't pair up (#19719); prepare_command also runs non-game commands (including hooks and
     // tools), whose arguments are not the game's either.
     let Some(game) = game_snapshot(command)?.filter(|_| is_horizon(command)) else {
         return Ok(resources());
@@ -657,58 +656,6 @@ pub(crate) fn publish(path: &Path) -> Result<(), Error> {
                 .lock(&directory, LockMode::Shared)
                 .map_err(|error| error.on(&unit))?,
         );
-    }
-    Ok(())
-}
-
-/// Register older installations before startup can offer cleanup. Never scan Cargo artifacts.
-pub(crate) fn publish_existing() -> Result<(), Error> {
-    let data = crate::backend::data_dir();
-    if !data.try_exists()? {
-        return Ok(());
-    }
-    let mut units = vec![crate::backend::build_dir().join("native/target")];
-    for collection in [
-        data.join("versions"),
-        data.join("instances"),
-        crate::backend::build_dir().join("native/server-builds"),
-    ] {
-        match fs::read_dir(collection) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry?;
-                    if entry.file_type()?.is_dir() {
-                        let path = entry.path();
-                        units.push(path.clone());
-                        for relative in [
-                            ".local/horizon-client/26.3",
-                            "resources",
-                            ".horizon-cache",
-                            "wasm-cache",
-                            "cache",
-                            "logs",
-                            "crash-reports",
-                        ] {
-                            units.push(path.join(relative));
-                        }
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    for profile in ["debug", "release", "fast", "developer"] {
-        units.push(
-            crate::backend::build_dir()
-                .join("native/target")
-                .join(profile),
-        );
-    }
-    for unit in units {
-        if unit.try_exists()? {
-            publish(&unit)?;
-        }
     }
     Ok(())
 }

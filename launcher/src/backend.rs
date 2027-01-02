@@ -23,7 +23,6 @@ pub const REPO: &str = "horizon-rust/horizon";
 pub fn issues_url() -> String {
     horizon_addresses::ISSUES.to_owned()
 }
-pub const README_URL: &str = horizon_addresses::LAUNCHER_README;
 /// The players' page on connecting an AI agent (https://playhorizon.dev/docs/agents).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
@@ -76,7 +75,7 @@ mod release_assets;
 mod release_notes;
 pub use play_step_log::{format_play_duration, play_step, PlayStepFailure, PlayStepTimer};
 pub use release_assets::PLATFORMS;
-pub use release_notes::{markdown_to_text, notes_summary};
+pub use release_notes::markdown_to_text;
 
 /// `a == b`, in a const context.
 const fn same(a: &str, b: &str) -> bool {
@@ -444,7 +443,7 @@ pub fn game_architecture_launch_error(tag: &str) -> Option<String> {
         .unwrap_or_else(|| crate::i18n::tr("Unknown").to_string());
     let selected = label(target);
     Some(crate::i18n::trf(
-        "This version has a {installed} game build, but Settings selects {selected}. Install the selected build from Versions before launching.",
+        "This version has a {installed} game build, but {selected} is selected. Install the selected build in Instance settings → Installation before launching.",
         &[("installed", &installed), ("selected", &selected)],
     ))
 }
@@ -498,16 +497,6 @@ pub(crate) fn agent(url: &str) -> ureq::Agent {
         url,
     )
     .build()
-}
-
-/// A file's body, from the network as the launcher reaches it.
-pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let mut body = Vec::new();
-    get(url)?
-        .into_reader()
-        .read_to_end(&mut body)
-        .map_err(|e| e.to_string())?;
-    Ok(body)
 }
 
 pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
@@ -799,6 +788,47 @@ fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
 
 pub(crate) fn release_list() -> Result<crate::dist::Snapshot, String> {
     release_list_with(false)
+}
+
+/// The newest releases of the game and the launcher as GitHub shows them, newest first, for the
+/// notes and dates the signed list leaves out. Only shown: nothing is installed from these.
+pub fn recent_notes() -> Result<Vec<Release>, String> {
+    let url = format!("{}?per_page=100", horizon_addresses::GITHUB_RELEASES_API);
+    let list = get(&url)?.into_json().map_err(|e| e.to_string())?;
+    Ok(recent_notes_in(&list))
+}
+
+fn recent_notes_in(list: &serde_json::Value) -> Vec<Release> {
+    let text = |r: &serde_json::Value, key: &str| r[key].as_str().unwrap_or_default().to_owned();
+    let mut notes: Vec<_> = (list.as_array().into_iter().flatten())
+        .map(|r| {
+            (
+                text(r, "published_at"),
+                text(r, "tag_name"),
+                text(r, "body"),
+            )
+        })
+        .filter(|(_, tag, _)| {
+            let nightly = tag == "nightly" || tag.starts_with("nightly-");
+            nightly || is_game_tag(tag) || launcher_version(tag).is_some()
+        })
+        .collect();
+    // GitHub orders them by their commits' dates.
+    notes.sort_by(|a, b| b.0.cmp(&a.0));
+    (notes.into_iter())
+        .map(|(published, tag, body)| Release {
+            name: String::new(),
+            body,
+            date: published.get(..10).unwrap_or_default().to_owned(),
+            time: published.get(11..16).unwrap_or_default().to_owned(),
+            asset: None,
+            withdrawn: false,
+            prerelease: false,
+            nightly: tag.starts_with("nightly").then(|| tag.clone()),
+            minecraft: None,
+            tag,
+        })
+        .collect()
 }
 
 /// The tags in `list` that pass `keep`, newest first, with the file named `asset`.
@@ -1793,22 +1823,6 @@ fn sounds_in(resources: &Path) -> bool {
     resources.join("assets/minecraft/sounds.json").is_file()
 }
 
-/// What the Play page says of a version's resources.
-pub fn resources_summary(prepared: bool, sounds: bool, version: &str) -> String {
-    match (prepared, sounds) {
-        (false, _) => trf(
-            "Not prepared. Horizon needs the files of your own Minecraft {version}.",
-            &[("version", version)],
-        ),
-        (true, true) => trf("Prepared for Minecraft {version}", &[("version", version)]),
-        (true, false) => trf(
-            "Prepared for Minecraft {version}, without its sounds: the game will be silent. \
-             Prepare again to copy them from your Minecraft install.",
-            &[("version", version)],
-        ),
-    }
-}
-
 /// Whether the resources `from` prepared are the ones preparing `to` would make: both pin the same
 /// Minecraft jars (research-lock.json) and their preparers make the same output. A preparer
 /// declares what it makes with `OUTPUT_VERSION` (crates/horizon-prepare/src/lib.rs, whose sources
@@ -2787,118 +2801,6 @@ fn download_for_owner(
         Err(e) if verified => OwnerDownload::Failed(e),
         Err(e) => OwnerDownload::Unavailable(e),
     }
-}
-
-/// Downloads Minecraft `id` (any version on Mojang's list, its version file's sha1 from it) into
-/// Horizon's own game folder, in the official launcher's layout, for an account that owns the
-/// game (asked again now). Returns that folder.
-pub fn download_version_for_owner(
-    id: &str,
-    manifest_sha1: &str,
-    log: &dyn Fn(String),
-) -> Result<PathBuf, String> {
-    let dir = data_dir().join("minecraft");
-    let fetch = crate::downloads::install_metadata;
-    let pins = sources::Pins::for_version(id, manifest_sha1);
-    download_for_owner(&pins, &dir, &fetch, &mojang::CANCEL, log)
-        .into_result()
-        .map_err(|e| e.trim_start_matches("\n  • ").to_string())?;
-    Ok(dir)
-}
-
-/// The command that starts a Java instance's Minecraft, for an account that owns the game: its
-/// version downloaded from Mojang the first time (then it starts offline too), the Java it needs
-/// (the instance's own, else one found here, else Mojang's, downloaded), and the game in the
-/// instance's folder. The caller wraps it (`launch::wrap`) and never logs it: it holds the token.
-/// A Java instance's game, ready to start; `server` (`host[:port]`) is joined once it has.
-pub fn java_game(
-    instance: &crate::instances::Instance,
-    server: Option<&str>,
-    log: &dyn Fn(String),
-) -> Result<Command, String> {
-    let game = instance.java.as_ref().ok_or_else(|| {
-        format!(
-            "{} plays Horizon, not Minecraft: Java Edition",
-            instance.name
-        )
-    })?;
-    let player = account::java_player()?;
-    let minecraft = data_dir().join("minecraft");
-    let id = mojang::relative(&game.minecraft)?;
-    let natives = minecraft.join("natives").join(&id);
-    // Each version and loader profile is fetched once; it then starts offline too.
-    let downloaded = |id: &str| -> Result<PathBuf, String> {
-        Ok(minecraft
-            .join("versions")
-            .join(mojang::relative(id)?)
-            .join(".downloaded"))
-    };
-    let marker = downloaded(&game.minecraft)?;
-    if !marker.is_file() {
-        let listed = crate::minecraft_versions::load()?;
-        let version = listed.find(&game.minecraft)?;
-        download_version_for_owner(&version.id, &version.sha1, log)?;
-        fs::write(&marker, "").map_err(|e| format!("{}: {e}", marker.display()))?;
-    }
-    // The Java the game needs, which also runs a loader's installer.
-    let file = |id: &str| -> Result<PathBuf, String> {
-        Ok(minecraft
-            .join("versions")
-            .join(mojang::relative(id)?)
-            .join(format!("{id}.json")))
-    };
-    let vanilla = crate::java_launch::read(&file(&game.minecraft)?)?;
-    let need = crate::java::Need::of(&crate::java_launch::resolve(vanilla, &minecraft)?);
-    let found = crate::java::pick(
-        &need,
-        game.home.as_deref(),
-        &crate::java::mojang_runtimes(&crate::java::runtimes_dir()),
-        &crate::java::installed(),
-    )?;
-    let runtime = match found {
-        Some(runtime) => runtime,
-        None => {
-            log(format!("Downloading Java {} from Mojang", need.major));
-            crate::java::install(&need, log)?
-        }
-    };
-    let mut start = game.minecraft.clone();
-    if let Some(loader) = &game.loader {
-        start = loader.kind.profile_id(&loader.version, &game.minecraft);
-        let marker = downloaded(&start)?;
-        if !marker.is_file() {
-            start = crate::loaders::install(
-                loader,
-                &game.minecraft,
-                &minecraft,
-                &runtime.java(),
-                &get_bytes,
-                log,
-            )?;
-            fs::write(downloaded(&start)?, "").map_err(|e| e.to_string())?;
-        }
-    }
-    let version =
-        crate::java_launch::resolve(crate::java_launch::read(&file(&start)?)?, &minecraft)?;
-    let jvm_args = split_args(&game.jvm_args);
-    fs::create_dir_all(&instance.home).map_err(|e| format!("{}: {e}", instance.home.display()))?;
-    crate::java_launch::command(
-        &version,
-        &crate::java_launch::Launch {
-            minecraft: &minecraft,
-            game_dir: &instance.home,
-            natives: &natives,
-            java: &runtime.java(),
-            memory_mb: game
-                .memory_mb
-                .unwrap_or(crate::instances::DEFAULT_MEMORY_MB),
-            jvm_args: &jvm_args,
-            player: &player,
-            os: crate::java_launch::os_name(),
-            window: game.window,
-            server,
-        },
-    )
 }
 
 /// What [`download_for_owner`] does with the owner gate's answer: Mojang's files only for its
@@ -3986,14 +3888,10 @@ pub fn read_logs(lines: usize, crash: bool) -> Result<(PathBuf, String), String>
 
 pub use horizon_server_launch::launch::split_args;
 
-/// The extra game arguments the player set in Settings, split into words.
-pub fn game_args() -> Vec<String> {
-    split_args(&Settings::load().game_args)
-}
-
-/// Appends the player's extra game arguments, so they add to the launcher's own or override them.
-pub fn append_game_args(cmd: &mut Command) {
-    cmd.args(game_args());
+/// Appends the extra game arguments of the instance `launch` belongs to, after the launcher's
+/// own, so they add to them or override them.
+pub fn append_game_args(cmd: &mut Command, launch: &crate::launch::Launch) {
+    cmd.args(split_args(launch.game_args(&Settings::load().game_args)));
 }
 
 /// Renderer workarounds a player may have exported to start the launcher itself (a transparent
@@ -5913,7 +5811,6 @@ pub enum Told {
     Ended,
 }
 
-pub use crate::run_leases::control::startup_cleanup;
 pub use play_log::{prepare_command, starting, RuntimeGuard};
 
 /// Spawn a terminal-attached game through the same lifetime protocol as GUI launches.
@@ -5939,68 +5836,35 @@ mod tests {
     use super::*;
     use crate::test_lock::poison_lock;
 
-    /// Try again asks the network even right after a failure, automatic checks still wait, and
-    /// presses while a request runs share its answer.
-    #[test]
-    fn try_again_asks_for_the_lists_at_once_and_never_twice_at_a_time() {
-        use std::time::{Duration, Instant};
-        let asks = ListAsks::new();
-        let failed = || Err::<(), _>("No connection");
-        assert!(asks.ask(None, failed).is_some());
-        assert!(asks.ask(None, failed).is_none());
-        assert!(asks.ask(Some(Instant::now()), failed).is_some());
-        assert!(asks.ask(None, failed).is_none());
-
-        let (sent, second) = std::sync::mpsc::channel();
-        std::thread::scope(|threads| {
-            let asked = asks.ask(Some(Instant::now()), || {
-                let pressed = Some(Instant::now());
-                for _ in 0..3 {
-                    let (asks, sent) = (&asks, sent.clone());
-                    threads.spawn(move || asks.ask(pressed, || sent.send(())));
-                }
-                second.recv_timeout(Duration::from_millis(100)).is_err()
-            });
-            assert_eq!(asked, Some(true), "a second request ran beside the first");
-        });
-        assert!(second.try_recv().is_err(), "a press asked once more");
+    /// A file's body, from the network as the launcher reaches it.
+    fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+        let mut body = Vec::new();
+        get(url)?
+            .into_reader()
+            .read_to_end(&mut body)
+            .map_err(|e| e.to_string())?;
+        Ok(body)
     }
 
     #[test]
-    fn only_a_reused_mojang_manifest_is_passed_to_both_older_commands() {
-        let scratch = tempfile::tempdir().unwrap();
-        let dir = scratch.path();
-        let source = dir.join(PREPARER_CRATE).join("src/main.rs");
-        let manifest = dir.join(".local/minecraft/9.9/manifest.json");
-        fs::create_dir_all(source.parent().unwrap()).unwrap();
-        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        let mojang = br#"{"id":"9.9"}"#;
-        let prism = br#"{"id":"9.9","mainJar":{}}"#;
-        let mut pins = sources::Pins::for_version("9.9", "original");
-        pins.manifests.push(sources::sha1_hex(mojang));
-        for (bytes, import, supports, expected) in [
-            (mojang.as_slice(), false, true, true),
-            (prism.as_slice(), false, true, false),
-            (mojang.as_slice(), true, true, false),
-            (mojang.as_slice(), false, false, false),
-        ] {
-            fs::write(&source, if supports { "--version-json" } else { "" }).unwrap();
-            fs::write(&manifest, bytes).unwrap();
-            let jar = import.then_some(Path::new("server.jar"));
-            let (prepare, sounds) =
-                external_prepare_commands(Path::new("preparer"), dir, dir, &pins, jar);
-            for command in [prepare, sounds] {
-                let mut args = command.get_args();
-                assert_eq!(
-                    args.any(|arg| arg == "--version-json"),
-                    expected,
-                    "{command:?}"
-                );
-                if expected {
-                    assert_eq!(args.next().map(Path::new), Some(manifest.as_path()));
-                }
-            }
-        }
+    fn release_notes_are_the_games_and_launchers_newest_first() {
+        let list = serde_json::json!([
+            {"tag_name": "launcher@0.2.150", "published_at": "2026-12-28T19:16:12Z", "body": "a"},
+            {"tag_name": "sdk-a397cae", "published_at": "2026-12-29T01:00:00Z", "body": "b"},
+            {"tag_name": "nightly", "published_at": "2026-12-29T04:01:43Z", "body": null},
+        ]);
+        let notes = recent_notes_in(&list);
+        let told: Vec<_> = (notes.iter())
+            .map(|r| (r.tag.as_str(), r.date.as_str(), r.body.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("nightly", "2026-12-29", ""),
+                ("launcher@0.2.150", "2026-12-28", "a")
+            ]
+        );
+        assert!(recent_notes_in(&serde_json::json!({"message": "Not Found"})).is_empty());
     }
 
     #[test]
@@ -6828,9 +6692,9 @@ mod tests {
         assert_eq!(
             remedies,
             "\n  • Play 26.3 once in the official Minecraft launcher, or in Prism Launcher, \
-             MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then prepare again.\
-             \n  • Or choose the folder where your launcher keeps Minecraft 26.3 (Minecraft \
-             folder › Choose… in the launcher, --minecraft on the command line).\
+             MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then press Play again.\
+             \n  • Or point Horizon at the folder where your launcher keeps Minecraft 26.3, from \
+             a terminal: horizon-launcher settings minecraft-dir <folder>\
              \n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to download \
              26.3 from Mojang."
         );
@@ -7053,30 +6917,6 @@ pub fn {f}("
         assert!(error.contains(&base), "{error}");
         fs::remove_dir_all(&native_dir).unwrap();
         assert!(!crate::native_mods::resource_dependents(&base));
-    }
-
-    #[test]
-    fn resources_without_sounds_are_reported() {
-        let dir = std::env::temp_dir().join(format!("horizon-no-sounds-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("assets/minecraft/textures")).unwrap();
-        fs::write(dir.join(RESOURCES_MANIFEST), "{}").unwrap();
-        assert!(!sounds_in(&dir));
-        fs::write(dir.join("assets/minecraft/sounds.json"), "{}").unwrap();
-        assert!(sounds_in(&dir));
-        fs::remove_dir_all(&dir).unwrap();
-
-        assert_eq!(
-            resources_summary(true, true, "26.3"),
-            "Prepared for Minecraft 26.3"
-        );
-        let silent = resources_summary(true, false, "26.3");
-        assert!(silent.contains("without its sounds") && silent.contains("Prepare again"));
-        // Not prepared says only that, sounds or not.
-        assert_eq!(
-            resources_summary(false, false, "26.3"),
-            resources_summary(false, true, "26.3")
-        );
     }
 
     #[test]
@@ -8211,34 +8051,12 @@ pub fn {f}("
     }
 
     #[test]
-    fn glass_and_blur_default_to_the_mockups_and_stay_in_range() {
-        let unset = Settings::parse("{}");
-        assert_eq!((unset.glass_tint(), unset.glass_blur()), (0.06, 24.));
-        let set = Settings::parse(r#"{"glass": 12, "blur": 8.5}"#);
-        assert_eq!((set.glass_tint(), set.glass_blur()), (0.12, 8.5));
-        let wild = Settings::parse(r#"{"glass": 90, "blur": -3}"#);
-        assert_eq!((wild.glass_tint(), wild.glass_blur()), (0.16, 0.));
-        // Not a number: the default, and the other settings survive.
-        let wrong = Settings::parse(r#"{"glass": "frosty", "blur": null, "game_args": "--x"}"#);
-        assert_eq!(
-            (
-                wrong.glass_tint(),
-                wrong.glass_blur(),
-                wrong.game_args.as_str()
-            ),
-            (0.06, 24., "--x")
-        );
-    }
-
-    #[test]
     fn the_accent_is_violet_unless_picked_and_an_unknown_one_keeps_the_rest() {
         use crate::themes::Accent;
         assert_eq!(Settings::parse("{}").accent, Accent::VIOLET);
-        let teal =
-            Settings::parse(r#"{"accent": "teal", "background": "background-0123456789ab.png"}"#);
         assert_eq!(
-            (teal.accent, teal.background.as_deref()),
-            (Accent::TEAL, Some("background-0123456789ab.png"))
+            Settings::parse(r#"{"accent": "teal"}"#).accent,
+            Accent::TEAL
         );
         let future = Settings::parse(r#"{"accent": "plaid", "game_args": "--x"}"#);
         assert_eq!(
@@ -8269,22 +8087,22 @@ pub fn {f}("
         }
         // Dark and the system's keep the saved theme's look.
         for appearance in ["dark", "system"] {
-            let text = format!(r#"{{"appearance": "{appearance}", "theme": "nord"}}"#);
+            let text = format!(r#"{{"appearance": "{appearance}", "theme": "sunrise"}}"#);
             let kept = Settings::parse(&text);
             assert_eq!(
                 (kept.appearance, kept.theme.as_deref()),
-                (Appearance::Dark, Some("nord"))
+                (Appearance::Dark, Some("sunrise"))
             );
         }
         let future =
-            Settings::parse(r#"{"appearance": "sepia", "theme": "nord", "game_args": "--x"}"#);
+            Settings::parse(r#"{"appearance": "sepia", "theme": "sunrise", "game_args": "--x"}"#);
         assert_eq!(
             (
                 future.appearance,
                 future.theme.as_deref(),
                 future.game_args.as_str()
             ),
-            (Appearance::Dark, Some("nord"), "--x")
+            (Appearance::Dark, Some("sunrise"), "--x")
         );
         // Saved back as dark, so a migrated light stays on Taiga only until the player picks.
         let text = serde_json::to_string(&Settings::parse(r#"{"appearance": "light"}"#)).unwrap();

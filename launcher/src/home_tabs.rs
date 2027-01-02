@@ -56,85 +56,17 @@ impl Launcher {
         let counts = self.pack_counts(cx);
         tabs.push((HomeTab::Packs, counts.map(|(resource, _)| resource)));
         tabs.push((HomeTab::Shaders, counts.map(|(_, shader)| shader)));
-        let every = self.theme.glass;
-        let shots = self.screenshots_count();
-        if every || shots > 0 {
-            tabs.push((HomeTab::Screenshots, Some(shots)));
-        }
+        tabs.push((HomeTab::Screenshots, Some(self.screenshots_count())));
         tabs.push((HomeTab::Console, None));
         tabs
     }
 
-    /// The tab strip and the open tab's content; `overview` is what Play needs (Home's rows).
-    pub(super) fn home_tabs(&mut self, overview: Div, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let tabs = self.home_tab_list(cx);
-        // A tab that went away (no screenshots left, another instance) falls back to Overview.
-        let open = tabs
-            .iter()
-            .map(|(tab, _)| *tab)
+    /// The tab Home has open. One that went away (no screenshots left, another instance) falls
+    /// back to Overview.
+    pub(super) fn open_home_tab(&mut self, cx: &mut Context<Self>) -> HomeTab {
+        (self.home_tab_list(cx).into_iter())
+            .map(|(tab, _)| tab)
             .find(|tab| *tab == self.home_tab)
-            .unwrap_or(HomeTab::Overview);
-        let strip = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(4.))
-            .children(tabs.into_iter().map(|(tab, count)| {
-                let name = match tab {
-                    HomeTab::Overview => tr("Overview"),
-                    HomeTab::Mods => tr("Installed mods"),
-                    HomeTab::Worlds => tr("Worlds"),
-                    HomeTab::Multiplayer => tr("Saved servers"),
-                    HomeTab::Packs => tr("Resource packs"),
-                    HomeTab::Shaders => tr("Shaders"),
-                    HomeTab::Screenshots => tr("Screenshots"),
-                    HomeTab::Console => tr("Console"),
-                };
-                let label = match count {
-                    Some(n) if n > 0 => format!("{name} {n}"),
-                    _ => name.to_string(),
-                };
-                shell::tab(format!("home-tab-{tab:?}"), &label, tab == open, &t).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.home_tab = tab;
-                        cx.notify();
-                    }),
-                )
-            }));
-        // The open tab's own buttons sit at the strip's end, as a list's header would.
-        let (actions, body) = match open {
-            HomeTab::Overview => (None, Some(overview.into_any_element())),
-            HomeTab::Mods => {
-                let (actions, body) = split(self.instance_mods_tab(cx));
-                (Some(actions), Some(body))
-            }
-            HomeTab::Worlds => (
-                None,
-                self.worlds_section(cx).map(IntoElement::into_any_element),
-            ),
-            HomeTab::Multiplayer => self.multiplayer_section(cx).map(split).unzip(),
-            HomeTab::Packs | HomeTab::Shaders => self.packs_section(cx).map(split).unzip(),
-            HomeTab::Screenshots => self.screenshots_section(cx).map(split).unzip(),
-            HomeTab::Console => self.console_section(cx).map(split).unzip(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
-                    .child(strip)
-                    .children(actions.flatten()),
-            )
-            .children(body)
+            .unwrap_or_default()
     }
-}
-
-/// A tab's buttons and content, as the strip and the page take them.
-fn split(tab: (Div, impl IntoElement)) -> (Option<Div>, AnyElement) {
-    (Some(tab.0), tab.1.into_any_element())
 }

@@ -1,6 +1,5 @@
 //! The blocky look's building blocks and the hover tracking every look shares.
 use super::*;
-use crate::a11y::A11yName;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Kind {
@@ -203,20 +202,6 @@ pub(crate) fn text(step: theme::Step) -> Div {
     }
 }
 
-/// A release's tag as a title: mono, so its digits read at a glance.
-pub(crate) fn version_tag(tag: &str) -> Div {
-    div()
-        .font_family(theme::MONO)
-        .text_size(px(22.))
-        .line_height(px(28.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(
-            horizon_launcher::nightly::label(tag)
-                .or_else(|| build_import::label(tag))
-                .unwrap_or_else(|| tag.trim_start_matches('v').to_string()),
-        )
-}
-
 /// Horizon's mark: two stems, their reflection below, and the horizon across in the accent.
 pub(crate) fn mark(size: f32, t: &Theme) -> Div {
     let u = size / 16.;
@@ -315,81 +300,7 @@ pub(crate) fn button(
     let id: SharedString = id.into();
     let label: SharedString = label.into();
     let label = SharedString::from(tr(&label).to_string());
-    let name = label.clone();
-    let a11y_id = id.clone();
-    if t.glass {
-        return glass_ui::button(id, label, kind, t);
-    }
-    let t = *t;
-    // The hover fill rides GPUI's own `:hover` style (composited over the face here), not a
-    // tracked overlay layer: the layer is only drawn while tracked hover says the pointer is
-    // on the button, and that state flipping under a still pointer flickers the button
-    // (#23838). A `:hover` background never changes the button's size.
-    let hover = match kind {
-        Kind::Primary => t.on_face.opacity(0.10),
-        Kind::Secondary => t.bevel.opacity(if t.glass { 0.10 } else { 0.35 }),
-        Kind::Ghost => t.raised,
-    };
-    let hover_bg = match kind {
-        Kind::Primary => t.face.blend(hover.opacity(hover.a)),
-        Kind::Secondary => t.button.blend(hover.opacity(hover.a)),
-        Kind::Ghost => hover.opacity(hover.a),
-    };
-    // The face moves inside the stateful button, so the press can ease it down and back without
-    // changing the button's layout or the element callers attach `on_click` to.
-    let face = div()
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(px(theme::CONTROL))
-        .px(px(14.))
-        .font_family(theme::PIXEL)
-        .text_size(px(15.))
-        .font_weight(FontWeight::MEDIUM);
-    let face = match kind {
-        Kind::Primary => face
-            .children(blocks::edges(t.face_bevel, t.face_lip, theme::LIP))
-            .bg(t.face)
-            .hover(move |s| s.bg(hover_bg))
-            .text_color(t.on_face),
-        Kind::Secondary => face
-            .children(blocks::edges(t.button_bevel, t.lip, theme::LIP))
-            .bg(t.button)
-            .hover(move |s| s.bg(hover_bg))
-            .text_color(t.ink),
-        Kind::Ghost => face
-            .text_color(t.muted)
-            .hover(move |s| s.bg(hover_bg).text_color(t.ink)),
-    };
-    // The label sits on the block's face, above its lip; pressing pushes it down.
-    let face = face.child(
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pb(px(if kind == Kind::Ghost { 0. } else { 2. }))
-            .child(label),
-    );
-    let face = press_fade(&id, face, move |d, p| {
-        d.top(px(motion::PRESS * p))
-            .opacity(1. - (1. - theme::PRESSED) * p)
-    });
-    let base = div()
-        .id(id.clone())
-        .relative()
-        .flex()
-        .flex_none()
-        .cursor_pointer()
-        .child(face);
-    crate::a11y::control(
-        a11y_id,
-        keyboard(track_hover(track_press(base, id.clone()), id), &t),
-        gpui::Role::Button,
-        name,
-    )
+    glass_ui::button(id, label, kind, t)
 }
 
 /// Bytes of a copied single line shown whole in a confirmation toast; a longer line is cut
@@ -620,49 +531,13 @@ fn offer_to_clipboard_tool(
 
 /// An on/off switch: a square knob sliding in a sunk track that turns violet when on.
 pub(crate) fn switch(id: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful<Div> {
-    keyboard(switch_face(id, on, t), t)
+    keyboard(switch_face(id, on), t)
 }
 
 /// The switch inside a control that provides its own keyboard focus.
-pub(crate) fn switch_face(id: impl Into<SharedString>, on: bool, t: &Theme) -> Stateful<Div> {
-    if t.glass {
-        let look = glass_ui::look();
-        return glass_ui::toggle_face(id, on, look.accent, look.on_accent);
-    }
-    let t = *t;
-    let id: SharedString = id.into();
-    let a11y_id = id.clone();
-    let knob = if on { t.on_face } else { t.muted };
-    let d = div()
-        .id(id.clone())
-        .relative()
-        .flex_none()
-        .w(px(44.))
-        .h(px(24.))
-        .cursor_pointer()
-        .bg(if on { t.face } else { t.well })
-        .child(
-            div()
-                .absolute()
-                .top(px(2.))
-                .size(px(16.))
-                .bg(knob)
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.))
-                        .bg(if on { t.face_lip } else { t.lip }),
-                )
-                .with_animation(
-                    ElementId::named_usize(id, on as usize),
-                    Animation::new(theme::MOVE).with_easing(ease_out_quint()),
-                    move |d, p| d.left(px(if on { 2. + 20. * p } else { 22. - 20. * p })),
-                ),
-        );
-    crate::a11y::switch(a11y_id, d, on)
+pub(crate) fn switch_face(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let look = glass_ui::look();
+    glass_ui::toggle_face(id, on, look.accent, look.on_accent)
 }
 
 /// A section's title inside a page: a pixel icon in the accent and the name in the pixel face.
@@ -674,9 +549,9 @@ pub(crate) fn section_title(label: &'static str, icon: &'static str, t: &Theme) 
         .flex()
         .items_center()
         .gap(px(10.))
-        .child(blocks::icon(icon, 20., t.accent))
+        .child(parts::icon(icon, 20., t.accent))
         .child(
-            blocks::pixel(18., FontWeight::SEMIBOLD)
+            parts::pixel(18., FontWeight::SEMIBOLD)
                 .text_color(t.ink)
                 .child(tr(label)),
         )
@@ -690,44 +565,7 @@ pub(crate) fn segments<T: Copy + PartialEq + 'static>(
     t: &Theme,
     on_pick: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
-    if t.glass {
-        return glass_ui::segments(id, options, current, t, on_pick);
-    }
-    let t = *t;
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .p(px(2.))
-        .gap(px(2.))
-        .bg(t.well)
-        .children(options.iter().map(|&(value, label)| {
-            let active = current == value;
-            let pick = on_pick.clone();
-            keyboard(div().id(SharedString::from(format!("{id}-{label}"))), &t)
-                .relative()
-                .flex()
-                .items_center()
-                .h(px(theme::SEGMENT))
-                .px(px(14.))
-                .pb(px(2.))
-                .font_family(theme::PIXEL)
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .when(active, |d| {
-                    d.bg(t.button).text_color(t.ink).children(blocks::edges(
-                        t.button_bevel,
-                        t.lip,
-                        3.,
-                    ))
-                })
-                .when(!active, |d| {
-                    d.text_color(t.muted).hover(move |s| s.text_color(t.ink))
-                })
-                .child(div().relative().child(tr(label)))
-                .on_click(move |_: &ClickEvent, window, cx| pick(value, window, cx))
-        }))
+    glass_ui::segments(id, options, current, t, on_pick)
 }
 
 /// What the Play button does for the selected version.
@@ -739,39 +577,6 @@ pub(crate) enum PlayPress {
     PrepareThenPlay,
     /// Not prepared and no owner (signing in comes first), or busy preparing or playing.
     Nothing,
-}
-
-/// Account state uses the same semantic colors as the launcher's other notices. Keep a
-/// distinct icon and the full label so color is never the only way to recognize a state.
-pub(crate) fn account_status_line(
-    status: Option<&account::session::Status>,
-    progress: Option<&str>,
-    t: &Theme,
-) -> Div {
-    use account::session::State;
-    let (icon, color, label) = if let Some(progress) = progress {
-        ("clock", t.muted, progress)
-    } else {
-        let (icon, color) = match status.map(|s| s.state) {
-            Some(State::Ready) => ("check", t.success),
-            Some(State::NeedsRefresh | State::Retry) => ("reload", t.warn),
-            Some(State::SignInRequired) => ("user", t.danger),
-            Some(State::OwnershipRequired) => ("info-box", t.danger),
-            None => ("info-box", t.muted),
-        };
-        (
-            icon,
-            color,
-            status.map_or("Sign-in not checked", |s| s.label()),
-        )
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_color(color)
-        .child(blocks::icon(icon, 14., color))
-        .child(tr(label).to_owned())
 }
 
 /// Polling must handle each sign-in transition once. Replaying a completed sign-in
@@ -905,64 +710,8 @@ pub(crate) fn removable(
         && !removing.iter().any(|t| t == tag)
 }
 
-/// The row menu a press on a sidebar row leaves open: that row's, or none when it was already
-/// that row's (the ⋮ and a right click on the row toggle the same way).
-pub(crate) fn row_menu_after_press(
-    open: Option<(String, bool)>,
-    id: &str,
-) -> Option<(String, bool)> {
-    if open.as_ref().is_some_and(|(current, _)| current == id) {
-        return None;
-    }
-    Some((id.to_owned(), false))
-}
-
-/// The row menu a press on row `id` leaves open when that same press may first have closed
-/// a menu from outside it: `closed_at` is where the press went down and whose menu it
-/// closed, `press_at` where this row's press went down. A press on the row whose menu just
-/// closed leaves it closed; a press on another row moves the menu there; any other press
-/// (a new one, at another position, or a keyboard click) toggles as
-/// [`row_menu_after_press`] does.
-pub(crate) fn row_menu_after_press_closed(
-    open: Option<(String, bool)>,
-    closed_at: Option<(Point<Pixels>, String)>,
-    press_at: Option<Point<Pixels>>,
-    id: &str,
-) -> Option<(String, bool)> {
-    let closed_owner = closed_at
-        .filter(|(at, _)| press_at.as_ref() == Some(at))
-        .map(|(_, owner)| owner);
-    match closed_owner.as_deref() {
-        Some(owner) if owner == id => None,
-        Some(_) => Some((id.to_owned(), false)),
-        None => row_menu_after_press(open, id),
-    }
-}
-
 pub(crate) fn disabled(b: Stateful<Div>) -> Stateful<Div> {
     b.opacity(theme::DISABLED).cursor_default().tab_stop(false)
-}
-
-/// A page's title in the pixel face and one line on what it is for.
-pub(crate) fn page_header(title: &str, description: &str, t: &Theme) -> Div {
-    if t.glass {
-        return glass_ui::page_head(tr(title), tr(description));
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            blocks::pixel(36., FontWeight::SEMIBOLD)
-                .text_color(t.ink)
-                .child(tr(title).to_string()),
-        )
-        .child(
-            text(theme::UI)
-                .max_w(px(520.))
-                .text_color(t.muted)
-                .child(tr(description).to_string()),
-        )
 }
 
 /// One row of a list, as its own panel: a name in the pixel face with an optional detail under
@@ -999,7 +748,7 @@ pub(crate) fn slot_radius() -> f32 {
     }
 }
 
-/// A row with an icon slot (`blocks::slot`, round at [`slot_radius`]) on its left: a project in the Mods page's lists.
+/// A row with an icon slot (`parts::slot`, round at [`slot_radius`]) on its left: a project in the Mods page's lists.
 pub(crate) fn slot_row(
     slot: Option<Div>,
     name: impl IntoElement,
@@ -1022,7 +771,7 @@ pub(crate) fn slot_row(
                     .flex_1(),
             );
     }
-    blocks::panel(t)
+    parts::panel()
         .flex()
         .items_center()
         .gap(px(16.))
@@ -1039,7 +788,7 @@ pub(crate) fn slot_row(
                 .min_w_0()
                 .gap(px(2.))
                 .child(
-                    blocks::pixel(16., FontWeight::MEDIUM)
+                    parts::pixel(16., FontWeight::MEDIUM)
                         .text_color(t.ink)
                         .child(name),
                 )
@@ -1053,44 +802,14 @@ pub(crate) fn slot_row(
         .children(right)
 }
 
-/// Microsoft account actions go below the profile in the fixed-width glass card.
-pub(crate) fn account_row(
-    slot: Option<Div>,
-    name: impl IntoElement,
-    detail: Option<AnyElement>,
-    actions: Div,
-    t: &Theme,
-) -> Div {
-    if glass_ui::flat() {
-        return div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .child(slot_row(slot, name, detail, None, t))
-            .child(actions.flex_wrap().px(px(16.)).pb(px(12.)));
-    }
-    slot_row(slot, name, detail, Some(actions.into_any_element()), t)
-}
-
 /// A plate that stands apart from the page: notices, the console, the agents note.
-pub(crate) fn plate(t: &Theme) -> Div {
-    blocks::panel(t)
-}
-
-pub(crate) fn tab_action(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    t: &Theme,
-) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    shell::action(id, shell::Action::Raised, t)
-        .a11y_name(tr(&label).to_string())
-        .child(shell::label(tr(&label).to_string()))
+pub(crate) fn plate() -> Div {
+    parts::panel()
 }
 
 /// Floating text with no background
 pub(crate) fn quiet_note(text_: impl Into<SharedString>, t: &Theme) -> Div {
-    plate(t)
+    plate()
         .px(px(12.))
         .py(px(8.))
         .child(text(theme::CAPTION).text_color(t.muted).child(text_.into()))
@@ -1107,32 +826,7 @@ pub(crate) fn notice_copy_id(text: &str) -> String {
 }
 
 pub(crate) fn notice(text_: String, t: &Theme) -> Div {
-    let copied = text_.clone();
-    let copy_id = notice_copy_id(&text_);
-    plate(t)
-        .flex()
-        .gap(px(12.))
-        .p(px(16.))
-        .text_size(px(theme::UI.px))
-        .line_height(px(21.))
-        .text_color(t.ink)
-        .border_l(px(6.))
-        .child(
-            div()
-                .absolute()
-                .top(px(-2.))
-                .bottom(px(-2.))
-                .left(px(-6.))
-                .w(px(6.))
-                .bg(t.danger),
-        )
-        .child(blocks::icon("info-box", 20., t.danger))
-        .child(div().flex_1().min_w_0().child(text_))
-        .child(
-            button(copy_id, "Copy error", Kind::Ghost, t).on_click(move |_, _, cx| {
-                copy_to_clipboard(cx, gpui::ClipboardItem::new_string(copied.clone()));
-            }),
-        )
+    crate::glass_home::play_notice(text_, t)
 }
 
 /// An empty state: a short sentence, and the one thing to do about it.
@@ -1162,12 +856,9 @@ pub(crate) fn thousands(n: u64) -> String {
 /// A mono line in upper case: the status above a title, the footer's links.
 pub(crate) fn caps(s: impl AsRef<str>) -> Div {
     // The glass look writes these as the mockup's small headings (`h3`): 13 px, medium.
-    if glass_ui::on() {
-        return glass_ui::text(13., FontWeight::MEDIUM, horizon_theme::glass::ink::BODY)
-            .line_height(px(19.5))
-            .child(s.as_ref().to_string());
-    }
-    text(theme::MICRO).child(s.as_ref().to_uppercase())
+    glass_ui::text(13., FontWeight::MEDIUM, horizon_theme::glass::ink::BODY)
+        .line_height(px(19.5))
+        .child(s.as_ref().to_string())
 }
 
 pub(crate) fn short(path: &std::path::Path) -> String {
@@ -1223,7 +914,7 @@ pub(crate) fn progress_bar(fraction: Option<(f32, f32)>, t: &Theme) -> Div {
         .top_0()
         .bottom_0()
         .bg(plate::alpha(n.accent, 1.))
-        .when(t.glass, |d| {
+        .map(|d| {
             d.rounded_full()
                 .bg(glass_ui::color(glass_ui::look().accent_soft))
         });
@@ -1233,7 +924,7 @@ pub(crate) fn progress_bar(fraction: Option<(f32, f32)>, t: &Theme) -> Div {
         .h(px(6.))
         .bg(plate::alpha(n.card_hi, n.card_hi_alpha))
         .cut_straight()
-        .when(t.glass, |d| {
+        .map(|d| {
             d.h(px(4.))
                 .rounded_full()
                 .bg(glass_ui::white(horizon_theme::glass::fill::ACTIVE))

@@ -182,10 +182,10 @@ fn cause(last: &[&str], code: Option<i32>) -> Option<String> {
 
 /// The crash card's line on what to report: with a crash report, without one, or after a lease
 /// refusal. The game refuses before its log starts, so then the launcher's log is the one to
-/// share; `glass` picks the label the look gives its tab (`home_tabs`, `glass_home_tabs`).
-pub fn crash_help(report: bool, refused: bool, glass: bool) -> String {
+/// share.
+pub fn crash_help(report: bool, refused: bool) -> String {
     if refused {
-        let tab = if glass { tr("Log") } else { tr("Console") };
+        let tab = tr("Log");
         return trf(
             "If this repeats, open the {tab} tab, press Share log… and post the link on Discord.",
             &[("tab", tab)],
@@ -427,17 +427,13 @@ mod tests {
     }
 
     #[test]
-    fn the_crash_card_names_the_tab_the_look_has() {
+    fn the_crash_card_names_the_log_tab() {
         assert_eq!(
-            crash_help(false, true, true),
+            crash_help(false, true),
             "If this repeats, open the Log tab, press Share log… and post the link on Discord."
         );
-        assert_eq!(
-            crash_help(false, true, false),
-            "If this repeats, open the Console tab, press Share log… and post the link on Discord."
-        );
-        assert!(crash_help(false, false, true).contains("attach latest.log"));
-        assert!(crash_help(true, false, false).contains("Copy report"));
+        assert!(crash_help(false, false).contains("attach latest.log"));
+        assert!(crash_help(true, false).contains("Copy report"));
     }
 
     #[test]

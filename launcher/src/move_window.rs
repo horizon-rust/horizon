@@ -69,7 +69,7 @@ pub fn run(worker: Worker) -> i32 {
     let seen = shown.clone();
     let lost = stop.clone();
     gpui_platform::application()
-        .with_assets(crate::blocks::Assets)
+        .with_assets(crate::parts::Assets)
         .run(move |cx: &mut App| {
             // Windows and Linux would otherwise quit with the last window, before the timer
             // below can open it again.

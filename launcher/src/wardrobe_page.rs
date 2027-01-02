@@ -1214,32 +1214,18 @@ impl Launcher {
             .filter(|w| matches!(w.status, Status::Loading | Status::Ready))
             .and_then(|w| w.saved.me.as_ref())
             .is_some_and(|me| me.owned.is_empty());
-        let header = page_header(
-            "Wardrobe",
-            "What you wear in every Horizon world and server. Changes reach other players the next \
-             time they see you.",
-            &t,
-        );
-        // The button sits beside the title, level with it.
-        let header = div()
+        let page = div()
             .flex()
-            .items_start()
-            .justify_between()
+            .flex_col()
             .gap(px(24.))
-            .child(header.flex_1().min_w_0())
             .when(!owns_nothing, |d| {
                 d.child(
                     div()
-                        .flex_none()
-                        .pt(px(if t.glass {
-                            40. - glass::CONTENT_INSET + 5.
-                        } else {
-                            4.
-                        }))
+                        .flex()
+                        .justify_end()
                         .child(self.shop_link("wardrobe-shop", cx)),
                 )
             });
-        let page = div().flex().flex_col().gap(px(24.)).child(header);
         if signed_out {
             return page.child(self.wardrobe_sign_in(cx));
         }
@@ -1624,7 +1610,7 @@ impl Launcher {
             &t,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.go(Page::Settings);
+            this.open_settings(glass_settings::ACCOUNTS_SECTION);
             this.start_sign_in();
             cx.notify();
         }));

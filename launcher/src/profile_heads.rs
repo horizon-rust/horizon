@@ -109,7 +109,7 @@ impl Heads {
             .justify_center();
         match image {
             Some(image) => d.child(img(image).size(px(size)).rounded(px(r))),
-            None => d.child(blocks::icon("user", size * 0.6, t.muted)),
+            None => d.child(parts::icon("user", size * 0.6, t.muted)),
         }
     }
 }

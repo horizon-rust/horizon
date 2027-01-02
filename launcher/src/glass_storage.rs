@@ -265,7 +265,7 @@ impl Launcher {
             card = card.child(tr("A build or storage operation is running."));
         }
         if let Some(error) = &self.storage_error {
-            card = card.child(error.clone());
+            card = card.child(ui::error_line(error.clone()));
         }
         if let Some(asked) = self.storage_confirm {
             card = card.child(self.storage_confirmation(asked, cx));
@@ -403,11 +403,9 @@ impl Launcher {
                 ),
             };
             // A Turn off that didn't finish says so here, where it was pressed.
-            let detail = div().child(detail).children(
-                self.storage_revoke_error
-                    .clone()
-                    .map(|error| div().text_color(ui::danger()).child(error)),
-            );
+            let detail = div()
+                .child(detail)
+                .children(self.storage_revoke_error.clone().map(ui::error_line));
             card = card.child(ui::setting_row(
                 tr("Native mods"),
                 Some(detail.into_any_element()),
@@ -421,11 +419,7 @@ impl Launcher {
                         .child(tr(
                             "Not allowed: Horizon asks before it builds the first one.",
                         ))
-                        .children(
-                            self.storage_revoke_error
-                                .clone()
-                                .map(|error| div().text_color(ui::danger()).child(error)),
-                        )
+                        .children(self.storage_revoke_error.clone().map(ui::error_line))
                         .into_any_element(),
                 ),
                 None,

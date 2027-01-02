@@ -51,7 +51,6 @@ fn maker(root: &Path) -> impl Fn(&str) -> Result<Instance, String> + '_ {
             played: Duration::ZERO,
             last_played: None,
             launch: Default::default(),
-            java: None,
         })
     }
 }
@@ -335,36 +334,6 @@ fn client_overrides_win_over_overrides_in_any_archive_order() {
 }
 
 #[test]
-fn a_java_pack_cannot_plant_the_browsers_list() {
-    let dir = scratch("planted-list");
-    let made = dir.join("instances");
-    let pack = dir.join("planted.mrpack");
-    let list = br#"{"entries":[{"source":"modrinth","project":"p","slug":"p","title":"p",
-        "kind":"mod","version":"1","number":"1","file":"mods/a.jar",
-        "checksum":"SHA-512:00","page":""}]}"#;
-    zip_file(
-        &pack,
-        &[
-            (
-                "modrinth.index.json",
-                br#"{"name":"Planted","files":[],"dependencies":{"fabric-loader":"0.16"}}"#,
-            ),
-            ("overrides/mod-browser.json", list),
-            ("client-overrides/Mod-Browser.json", list),
-            ("overrides/mods/a.jar", b"jar"),
-        ],
-    );
-    let i = import_mrpack_into(&pack, NONE, &maker(&made)).unwrap();
-    assert!(i.home.join("mods/a.jar").is_file());
-    let names: Vec<_> = fs::read_dir(&i.home)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names, ["mods"]);
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn a_zip_bomb_stops_at_the_limit_and_leaves_nothing() {
     let dir = scratch("bomb");
     let made = dir.join("instances");
@@ -378,8 +347,7 @@ fn a_zip_bomb_stops_at_the_limit_and_leaves_nothing() {
         ],
     );
     assert!(fs::metadata(&bomb).unwrap().len() < 4 << 10);
-    let refused =
-        import_any(&bomb, NONE, &maker(&made), false, 16 << 10, download::fetch).unwrap_err();
+    let refused = import_any(&bomb, NONE, &maker(&made), 16 << 10, download::fetch).unwrap_err();
     assert!(refused.contains("more than 16 KiB"), "{refused}");
     assert!(!made.join("bomb").exists(), "the half-made instance goes");
     // Under the limit, all of it comes in; the limit counts every file together.
@@ -391,7 +359,7 @@ fn a_zip_bomb_stops_at_the_limit_and_leaves_nothing() {
             ("servers.dat", &[2u8; 8 << 10]),
         ],
     );
-    let i = import_any(&two, NONE, &maker(&made), false, 16 << 10, download::fetch).unwrap();
+    let i = import_any(&two, NONE, &maker(&made), 16 << 10, download::fetch).unwrap();
     assert_eq!(fs::read(i.home.join("servers.dat")).unwrap().len(), 8 << 10);
     let three = dir.join("three.zip");
     zip_file(
@@ -401,21 +369,13 @@ fn a_zip_bomb_stops_at_the_limit_and_leaves_nothing() {
             ("servers.dat", &[2u8; 8 << 10 | 1]),
         ],
     );
-    assert!(import_any(
-        &three,
-        NONE,
-        &maker(&made),
-        false,
-        16 << 10,
-        download::fetch
-    )
-    .is_err());
+    assert!(import_any(&three, NONE, &maker(&made), 16 << 10, download::fetch).is_err());
     fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn a_mrpack_bomb_stops_at_the_limit_too() {
-    // import_mrpack_into takes every path a pack carries (a Java instance): the same cap applies.
+    // A pack's overrides count against the same cap.
     let dir = scratch("mrpack-bomb");
     let made = dir.join("instances");
     let pack = dir.join("bomb.mrpack");
@@ -424,13 +384,12 @@ fn a_mrpack_bomb_stops_at_the_limit_too() {
         &[
             (
                 "modrinth.index.json",
-                br#"{"name":"Bomb","files":[],"dependencies":{"fabric-loader":"0.16"}}"#,
+                br#"{"name":"Bomb","files":[],"dependencies":{"minecraft":"26.3"}}"#,
             ),
-            ("overrides/kubejs/data.bin", &[0u8; 64 << 10]),
+            ("overrides/config/data.bin", &[0u8; 64 << 10]),
         ],
     );
-    let refused =
-        import_any(&pack, NONE, &maker(&made), true, 16 << 10, download::fetch).unwrap_err();
+    let refused = import_any(&pack, NONE, &maker(&made), 16 << 10, download::fetch).unwrap_err();
     assert!(refused.contains("more than 16 KiB"), "{refused}");
     assert!(!made.join("bomb").exists(), "the half-made instance goes");
     fs::remove_dir_all(&dir).unwrap();
@@ -513,15 +472,7 @@ fn a_mrpack_tries_the_next_source_after_a_bad_download() {
     let dir = tempfile::tempdir().unwrap();
     let pack = dir.path().join("sources.mrpack");
     pack_with_sources(&pack, &base, &["/bad", "/good"]);
-    let instance = import_any(
-        &pack,
-        NONE,
-        &maker(dir.path()),
-        false,
-        MAX_IMPORT,
-        fetch_loopback,
-    )
-    .unwrap();
+    let instance = import_any(&pack, NONE, &maker(dir.path()), MAX_IMPORT, fetch_loopback).unwrap();
 
     let folder = instance.home.join("resourcepacks");
     assert_eq!(fs::read(folder.join("fixture.zip")).unwrap(), b"abc");
@@ -539,15 +490,7 @@ fn a_mrpack_with_no_working_source_reports_the_last_failure_and_cleans_up() {
     let pack = dir.path().join("sources.mrpack");
     let made = dir.path().join("instances");
     pack_with_sources(&pack, &base, &["/gone", "/gone", "/busy"]);
-    let error = import_any(
-        &pack,
-        NONE,
-        &maker(&made),
-        false,
-        MAX_IMPORT,
-        fetch_loopback,
-    )
-    .unwrap_err();
+    let error = import_any(&pack, NONE, &maker(&made), MAX_IMPORT, fetch_loopback).unwrap_err();
 
     assert_eq!(
         error,
@@ -569,15 +512,8 @@ fn a_mrpack_stops_after_five_distinct_sources() {
     let dir = tempfile::tempdir().unwrap();
     let pack = dir.path().join("sources.mrpack");
     pack_with_sources(&pack, &base, &["/1", "/2", "/3", "/4", "/5", "/6"]);
-    let error = import_any(
-        &pack,
-        NONE,
-        &maker(dir.path()),
-        false,
-        MAX_IMPORT,
-        fetch_loopback,
-    )
-    .unwrap_err();
+    let error =
+        import_any(&pack, NONE, &maker(dir.path()), MAX_IMPORT, fetch_loopback).unwrap_err();
 
     assert_eq!(
         error,
@@ -629,21 +565,12 @@ fn a_mrpacks_listed_files_count_against_the_limit_before_any_download() {
         ],
         &[],
     );
-    let refused =
-        import_any(&big, NONE, &maker(&made), false, 16 << 10, download::fetch).unwrap_err();
+    let refused = import_any(&big, NONE, &maker(&made), 16 << 10, download::fetch).unwrap_err();
     assert!(refused.contains("more than 16 KiB"), "{refused}");
     assert!(!made.join("listed").exists(), "no instance is made");
     // A listed file giving no size counts as the most one download may take.
     let no_size = pack("Unsized", &[entry("resourcepacks/a.zip", None, false)], &[]);
-    let refused = import_any(
-        &no_size,
-        NONE,
-        &maker(&made),
-        false,
-        16 << 10,
-        download::fetch,
-    )
-    .unwrap_err();
+    let refused = import_any(&no_size, NONE, &maker(&made), 16 << 10, download::fetch).unwrap_err();
     assert!(refused.contains("more than 16 KiB"), "{refused}");
     assert!(!made.join("unsized").exists(), "no instance is made");
     // Listed files and overrides together: 10 KiB listed beside 8 KiB of overrides is over.
@@ -652,15 +579,7 @@ fn a_mrpacks_listed_files_count_against_the_limit_before_any_download() {
         &[entry("resourcepacks/a.zip", Some(10 << 10), false)],
         &[("overrides/options.txt", &[1u8; 8 << 10])],
     );
-    let refused = import_any(
-        &mixed,
-        NONE,
-        &maker(&made),
-        false,
-        16 << 10,
-        download::fetch,
-    )
-    .unwrap_err();
+    let refused = import_any(&mixed, NONE, &maker(&made), 16 << 10, download::fetch).unwrap_err();
     assert!(refused.contains("more than 16 KiB"), "{refused}");
     assert!(!made.join("mixed").exists(), "the half-made instance goes");
     // Under the limit, the files go on to the download -- and fail there, on the host check:
@@ -673,15 +592,7 @@ fn a_mrpacks_listed_files_count_against_the_limit_before_any_download() {
         ],
         &[],
     );
-    let refused = import_any(
-        &small,
-        NONE,
-        &maker(&made),
-        false,
-        16 << 10,
-        download::fetch,
-    )
-    .unwrap_err();
+    let refused = import_any(&small, NONE, &maker(&made), 16 << 10, download::fetch).unwrap_err();
     assert!(refused.contains("isn't on Modrinth's"), "{refused}");
     assert!(!refused.contains("more than"), "{refused}");
     assert!(!made.join("small").exists(), "the half-made instance goes");
@@ -695,15 +606,7 @@ fn a_mrpacks_listed_files_count_against_the_limit_before_any_download() {
         ],
         &[],
     );
-    let refused = import_any(
-        &skipped,
-        NONE,
-        &maker(&made),
-        false,
-        16 << 10,
-        download::fetch,
-    )
-    .unwrap_err();
+    let refused = import_any(&skipped, NONE, &maker(&made), 16 << 10, download::fetch).unwrap_err();
     assert!(refused.contains("isn't on Modrinth's"), "{refused}");
     assert!(!refused.contains("more than"), "{refused}");
     fs::remove_dir_all(&dir).unwrap();

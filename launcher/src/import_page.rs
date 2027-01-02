@@ -160,7 +160,7 @@ impl Launcher {
                 .right(px(24.))
                 .w(px(440.))
                 .child(
-                    plate(&t)
+                    plate()
                         .w_full()
                         .flex()
                         .items_center()
@@ -168,7 +168,7 @@ impl Launcher {
                         .px(px(16.))
                         .py(px(12.))
                         .bg(t.page)
-                        .child(blocks::icon("download", 18., t.accent))
+                        .child(parts::icon("download", 18., t.accent))
                         .child(div().flex_1().min_w_0().child(line))
                         .child(button("import-close", "Close", Kind::Ghost, &t).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| {

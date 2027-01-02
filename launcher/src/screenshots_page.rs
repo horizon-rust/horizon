@@ -10,8 +10,6 @@ use std::path::PathBuf;
 
 /// Thumbnails shown before "Show all".
 pub(super) const FIRST: usize = 8;
-const THUMB_W: f32 = 196.;
-const THUMB_H: f32 = THUMB_W * 9. / 16.;
 
 #[derive(Default)]
 pub(super) struct Screenshots {
@@ -133,81 +131,6 @@ impl Launcher {
         self.screenshots.list.len()
     }
 
-    /// Home's Screenshots tab, for the selected instance: its buttons (beside the tabs) and its
-    /// pictures; None while it has none.
-    pub(super) fn screenshots_section(&mut self, cx: &mut Context<Self>) -> Option<(Div, Div)> {
-        let t = self.theme;
-        let home = self.selected_instance()?.home.clone();
-        self.load_screenshots(home.clone());
-        let list = self.screenshots.list.clone();
-        if list.is_empty() {
-            return None;
-        }
-        let shown = if self.screenshots.all {
-            list.len()
-        } else {
-            FIRST
-        };
-        let folder = screenshots::folder(&home);
-        let mut buttons = div().flex().items_center().gap(px(8.));
-        if list.len() > FIRST {
-            let label = match self.screenshots.all {
-                true => tr("Show fewer").to_string(),
-                false => trf("Show all {count}", &[("count", &list.len().to_string())]),
-            };
-            buttons = buttons.child(
-                tab_action("screenshots-all", label, &t)
-                    .aria_expanded(self.screenshots.all)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.screenshots.all = !this.screenshots.all;
-                        cx.notify();
-                    })),
-            );
-        }
-        buttons = buttons.child(
-            tab_action("screenshots-folder", "Open folder", &t)
-                .on_click(move |_, _, cx| crate::glass_toast::open(cx, &folder)),
-        );
-        let thumb = Look::Fit(self.thumb_side());
-        let pictures: Vec<_> = list
-            .iter()
-            .take(shown)
-            .map(|shot| self.picture(&shot.path, thumb, cx))
-            .collect();
-        let grid =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(10.))
-                .children(pictures.into_iter().enumerate().map(|(i, picture)| {
-                    div()
-                        .id(SharedString::from(format!("screenshot-{i}")))
-                        .flex_none()
-                        .w(px(THUMB_W))
-                        .h(px(THUMB_H))
-                        .bg(t.well)
-                        .cursor_pointer()
-                        .children(picture.map(|image| {
-                            gpui::img(image)
-                                .size_full()
-                                .object_fit(gpui::ObjectFit::Cover)
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.screenshots.viewing = Some(i);
-                            this.screenshots.confirm_delete = false;
-                            this.screenshots.note = None;
-                            cx.notify();
-                        }))
-                }));
-        let mut section = div().flex().flex_col().gap(px(8.));
-        if self.screenshots.viewing.is_none() {
-            if let Some(Err(e)) = &self.screenshots.note {
-                section = section.child(notice(e.clone(), &t));
-            }
-        }
-        Some((buttons, section.child(grid)))
-    }
-
     /// The viewer over the whole window, while a picture is open.
     pub(super) fn screenshot_viewer(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let t = self.theme;
@@ -283,8 +206,8 @@ impl Launcher {
                     );
         }
         let note = match &self.screenshots.note {
-            Some(Ok(m)) => Some(text(theme::CAPTION).text_color(t.muted).child(m.clone())),
-            Some(Err(e)) => Some(text(theme::CAPTION).text_color(t.danger).child(e.clone())),
+            Some(Ok(_)) => None,
+            Some(Err(e)) => Some(crate::glass_ui::error_line(e.clone())),
             None => None,
         };
         let top = div()
@@ -298,7 +221,7 @@ impl Launcher {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        blocks::pixel(17., FontWeight::MEDIUM)
+                        parts::pixel(17., FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .child(taken.format("%Y-%m-%d %H:%M:%S").to_string()),
                     )

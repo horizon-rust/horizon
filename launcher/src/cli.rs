@@ -32,9 +32,7 @@ use horizon_launcher::github_mods;
 use horizon_launcher::held_update;
 use horizon_launcher::i18n::{tr, trf};
 use horizon_launcher::instances;
-use horizon_launcher::loaders;
 use horizon_launcher::native_mods;
-use horizon_launcher::other_launchers;
 use horizon_launcher::server_list;
 use horizon_launcher::storage::Storage;
 use std::io::IsTerminal;
@@ -60,7 +58,7 @@ pub fn new_window_requested() -> bool {
 }
 
 /// The keys `settings` sets.
-const SETTING_KEYS: [&str; 14] = [
+const SETTING_KEYS: [&str; 13] = [
     "selected-version",
     "minecraft-dir",
     "server-dir",
@@ -73,7 +71,6 @@ const SETTING_KEYS: [&str; 14] = [
     "while-playing",
     "language",
     "accent",
-    "background",
     "cache-limit-gib",
 ];
 
@@ -133,15 +130,6 @@ fn set_setting(s: &mut backend::Settings, key: &str, value: &str) -> Result<(), 
                     names.join(", ")
                 )
             })?
-        }
-        "background" => {
-            s.background = match value.trim() {
-                "default" | "" => None,
-                file => Some(horizon_launcher::themes::keep_background(
-                    &backend::data_dir(),
-                    std::path::Path::new(file),
-                )?),
-            }
         }
         "language" => {
             use horizon_launcher::i18n::Language;
@@ -601,7 +589,6 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
         }
         Cmd::Servers { action } => system::servers(action.unwrap_or(ServersCmd::List), as_json)?,
         Cmd::Rust { action } => system::rust(action.unwrap_or(RustCmd::Status), as_json)?,
-        Cmd::Java { action } => system::java(action.unwrap_or(JavaCmd::List), as_json)?,
         Cmd::Mcp => unreachable!(),
     }
     Ok(0)

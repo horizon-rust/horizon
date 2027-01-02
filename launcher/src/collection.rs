@@ -106,7 +106,6 @@ fn json_view(view: &(String, String), t: &Theme, scroll: &Scrollbar) -> Div {
                     .line_height(px(18.))
                     .text_color(t.ink_soft)
                     .children(view.1.lines().map(|l| div().child(l.to_string()))),
-                t,
             ),
         )
 }
@@ -313,14 +312,14 @@ impl Launcher {
                     },
                 )),
             );
-        let card = plate(&t)
+        let card = plate()
             .flex()
             .flex_col()
             .w_full()
             .max_w(px(680.))
             .max_h_full()
             .bg(t.page)
-            .child(self.collection.body_scroll.wrap(body, &t))
+            .child(self.collection.body_scroll.wrap(body))
             .children(self.collection.note.clone().map(|note| {
                 text(theme::UI)
                     .px(px(28.))
@@ -475,25 +474,18 @@ impl Launcher {
         ));
         // In the glass look the section is already titled Data & privacy, and its text lines up
         // with the rows' (14 px inside a 1 px edge).
-        let inset = if t.glass { 15. } else { 0. };
+        let inset = 15.;
         div()
             .flex()
             .flex_col()
             .gap(px(16.))
-            .when(!t.glass, |d| {
-                d.child(
-                    text(theme::HEADING)
-                        .text_color(t.ink)
-                        .child(tr("Data collection")),
-                )
-            })
             .child(
                 text(theme::UI)
                     .px(px(inset))
                     .max_w(px(600.))
                     .text_color(t.muted)
                     .child(trf(
-                        "{opening} What each one sends is below it; the privacy page on playhorizon.dev says how long it is kept.",
+                        "{opening} playhorizon.dev's privacy page says how long data is kept.",
                         &[("opening", tr(telemetry::OPENING))],
                     )),
             )

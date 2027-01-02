@@ -11,7 +11,6 @@
 //!   a placeholder stands in until one arrives.
 use super::mods_page::{Checking, Event};
 use super::*;
-use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
 use gpui::img;
 use horizon_launcher::browser::{
@@ -218,15 +217,10 @@ struct FilterSections {
 }
 
 impl FilterSections {
-    fn for_browse(source: SourceId, kind: PackKind, java: bool, everything: bool) -> Self {
+    fn for_browse(source: SourceId, kind: PackKind, everything: bool) -> Self {
         match (source, kind) {
             (SourceId::Horizon, _) => Self {
                 tags: true,
-                ..Self::default()
-            },
-            (_, _) if java => Self {
-                environment: kind == PackKind::Mod,
-                group_categories: kind == PackKind::ResourcePack,
                 ..Self::default()
             },
             (SourceId::Modrinth, PackKind::ResourcePack) => Self {
@@ -582,7 +576,7 @@ impl Launcher {
             .icon
             .clone()
             .and_then(|url| self.mods_image(&url, images::ICON));
-        blocks::slot(path.map(gpui::ImageSource::from), &p.title, side, r, &t).into_any_element()
+        parts::slot(path.map(gpui::ImageSource::from), &p.title, side, r, &t).into_any_element()
     }
 
     /// The values the filters can take for the current kind and source, asked for once.
@@ -619,130 +613,11 @@ impl Launcher {
             .collect()
     }
 
-    /// The registry's bar: only the sort, since it has no categories, loaders or versions to filter.
-    pub(super) fn mods_sort_bar(&mut self, cx: &mut Context<Self>) -> Div {
-        let sorts = self.mods_sorts();
-        let current = self.mods.browse.filters.sort;
-        div()
-            .flex()
-            .child(self.mods_sort_dropdown(&sorts, current, cx))
-    }
-
-    /// The "Sort by" dropdown: the chosen order on a button, the choices in a list below it.
-    fn mods_sort_dropdown(
-        &self,
-        sorts: &[(Option<Sort>, &'static str)],
-        current: Option<Sort>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let t = self.theme;
-        // A sort the source can't do (Follows, picked on Modrinth) reads as the default.
-        let name = sorts
-            .iter()
-            .find(|(value, _)| *value == current)
-            .or(sorts.first())
-            .map_or("", |(_, label)| *label);
-        let sort_trigger = keyboard(div().id("mods-sort"), &t)
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .h(px(theme::CONTROL_LARGE))
-            .px(px(14.))
-            // The button's bottom lip isn't part of its face: centre the text on the face.
-            .pb(px(theme::LIP))
-            .bg(t.button)
-            .children(blocks::edges(t.button_bevel, t.lip, theme::LIP))
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.raised))
-            .child(
-                div()
-                    .font_family(theme::PIXEL)
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.ink)
-                    .child(trf("Sort by: {order}", &[("order", tr(name))])),
-            )
-            .child(blocks::icon("chevron-down", 16., t.muted))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.mods.browse.sort_menu = !this.mods.browse.sort_menu;
-                cx.notify();
-            }));
-        let sort_trigger =
-            crate::a11y::disclosure("mods-sort", sort_trigger, self.mods.browse.sort_menu)
-                .a11y_name(tr("Sort"));
-        let mut wrap = div().relative().flex_none().child(sort_trigger);
-        if self.mods.browse.sort_menu {
-            let mut menu = div()
-                .id("mods-sort-menu")
-                .absolute()
-                .top(px(theme::CONTROL_LARGE + 4.))
-                .left_0()
-                .w(px(220.))
-                .p(px(6.))
-                .bg(t.surface)
-                .flex()
-                .flex_col()
-                .occlude();
-            for &(value, label) in sorts {
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("mods-sort-pick-{label}")))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .h(px(30.))
-                        .px(px(10.))
-                        .rounded(px(theme::RADIUS))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.plate_soft))
-                        .child(text(theme::LABEL).text_color(t.ink).child(tr(label)))
-                        .when(
-                            value == current
-                                || (current.is_some()
-                                    && value.is_none()
-                                    && !sorts.iter().any(|(v, _)| *v == current)),
-                            |d| d.child(div().size(px(6.)).bg(t.accent)),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.mods.browse.sort_menu = false;
-                            this.mods_filter(|f| f.sort = value);
-                            cx.notify();
-                        })),
-                );
-            }
-            wrap = wrap.child(gpui::deferred(menu).with_priority(1));
-        }
-        wrap
-    }
-
-    /// The Blocks filter bar. Horizon's registry has its own sort control.
-    pub(super) fn mods_filters(&mut self, cx: &mut Context<Self>) -> Div {
-        let sort = (self.mods.source() != SourceId::Horizon).then(|| {
-            self.mods_sort_dropdown(&self.mods_sorts(), self.mods.browse.filters.sort, cx)
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.))
-                    .children(sort)
-                    .child(self.mods_filters_trigger(cx)),
-            )
-            .children(self.mods_filters_body(cx))
-    }
-
     pub(super) fn mods_filters_trigger(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let active = self.mods.browse.filters.picked();
         let shown = self.mods.browse.show_filters;
-        let toggle = if t.glass {
+        let toggle = {
             let icon = div()
                 .flex()
                 .flex_none()
@@ -776,18 +651,6 @@ impl Launcher {
             )
             .child(icon.relative())
             .child(div().relative().child(tr("Filters")))
-        } else {
-            button(
-                "mods-filters",
-                if active > 0 {
-                    trf("Filters ({count})", &[("count", &active.to_string())])
-                } else {
-                    tr("Filters").to_string()
-                },
-                if shown { Kind::Secondary } else { Kind::Ghost },
-                &t,
-            )
-            .aria_expanded(shown)
         };
         toggle.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.mods.browse.show_filters = !this.mods.browse.show_filters;
@@ -805,12 +668,7 @@ impl Launcher {
         }
         let f = f.clone();
         let kind = self.mods.kind;
-        let sections = FilterSections::for_browse(
-            self.mods.source(),
-            kind,
-            self.mods.java_for(kind).is_some(),
-            self.mods.everything,
-        );
+        let sections = FilterSections::for_browse(self.mods.source(), kind, self.mods.everything);
         let Some(tags) = self.mods_tags().cloned() else {
             return Some(caps(tr("Loading filters")).text_color(t.muted));
         };
@@ -1002,11 +860,7 @@ impl Launcher {
         }
         let mut row = div().flex().flex_wrap().items_center().gap(px(6.));
         for (id, label, remove) in picked {
-            let cross = if t.glass {
-                crate::glass_ui::icon("cancel-01", 14., t.ink_soft)
-            } else {
-                blocks::icon("close", 14., t.ink_soft)
-            };
+            let cross = crate::glass_ui::icon("cancel-01", 14., t.ink_soft);
             row = row.child(
                 button(format!("mods-picked-{id}"), label, Kind::Secondary, &t)
                     .gap(px(6.))
@@ -1106,7 +960,7 @@ impl Launcher {
                 div().flex().flex_wrap().gap(px(6.)).children(
                     d.categories
                         .iter()
-                        .map(|c| blocks::badge(category_name(c), t.muted, &t)),
+                        .map(|c| parts::badge(category_name(c), t.muted, &t)),
                 ),
             ),
             _ => None,
@@ -1259,37 +1113,9 @@ impl Launcher {
             page = page.child(what);
         }
         if let Some(Ok(d)) = &details {
-            // For Java instances, prefer the dependencies of the version the instance will
-            // actually install once versions have loaded, enriching names from `d.dependencies`.
-            let java_deps: Vec<Dependency>;
-            let effective_deps = if let Some(about) = self.mods.about(&p) {
-                about.dependencies.as_slice()
-            } else if let (Some(target), Some(Ok(list))) =
-                (self.mods.java.as_ref(), versions.as_ref())
-            {
-                let raw: Vec<browser::Version> = list.iter().map(|v| v.version.clone()).collect();
-                if let Some(picked) = target.pick(p.kind, &raw) {
-                    java_deps = picked
-                        .dependencies
-                        .iter()
-                        .map(|dep| {
-                            let mut dep = dep.clone();
-                            if dep.name.is_none() {
-                                dep.name = d
-                                    .dependencies
-                                    .iter()
-                                    .find(|known| known.id == dep.id)
-                                    .and_then(|known| known.name.clone());
-                            }
-                            dep
-                        })
-                        .collect();
-                    &java_deps[..]
-                } else {
-                    &d.dependencies[..]
-                }
-            } else {
-                &d.dependencies[..]
+            let effective_deps = match self.mods.about(&p) {
+                Some(about) => about.dependencies.as_slice(),
+                None => &d.dependencies[..],
             };
             if !effective_deps.is_empty() && (p.source != SourceId::Horizon || tab != Tab::Versions)
             {
@@ -1485,7 +1311,7 @@ impl Launcher {
                             }
                             let install_earlier = about
                                 .and_then(|about| about.earlier_offer(v))
-                                .filter(|_| v.blocked.is_none() && self.mods.java.is_none())
+                                .filter(|_| v.blocked.is_none())
                                 .map(|offer| {
                                     let install = button(
                                         format!("mods-install-earlier-{i}"),
@@ -1579,7 +1405,7 @@ impl Launcher {
             for dep in deps.iter().filter(|d| d.kind == kind) {
                 let is_installed = self.dependency_is_installed(source, &dep.id);
                 let label = dep.name.as_deref().unwrap_or(&dep.id).to_owned();
-                let mut chip = plate(&t)
+                let mut chip = plate()
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -1592,14 +1418,14 @@ impl Launcher {
                             .text_color(t.muted)
                             .child(ver.clone())
                     }))
-                    .child(blocks::badge(kind.label(), color, &t));
+                    .child(parts::badge(kind.label(), color, &t));
                 if is_installed {
                     let (status_label, status_color) = if kind == DependencyKind::Incompatible {
                         (tr("Installed (conflict)"), t.danger)
                     } else {
                         (tr("Installed"), t.success)
                     };
-                    chip = chip.child(blocks::badge(status_label, status_color, &t));
+                    chip = chip.child(parts::badge(status_label, status_color, &t));
                 }
                 if source == SourceId::Horizon && dep.name.is_some() {
                     let id = dep.id.clone();
@@ -1649,15 +1475,11 @@ impl Launcher {
                 .object_fit(gpui::ObjectFit::Contain)
                 .rounded(px(r))
                 .into_any_element(),
-            None => plate(&t).w(px(w)).h(px(h)).into_any_element(),
+            None => plate().w(px(w)).h(px(h)).into_any_element(),
         };
         let current = &gallery[shot];
         // The plate's own.
-        let corners = if glass_ui::on() {
-            crate::glass::SECTION_RADIUS
-        } else {
-            0.
-        };
+        let corners = horizon_theme::glass::radius::PANEL;
         let large = image(self, &current.url, 760., 428., corners);
         let step = |id: &'static str, back: bool, to: usize| {
             let el = keyboard(
@@ -1670,7 +1492,7 @@ impl Launcher {
                     .size(px(32.))
                     .cursor_pointer()
                     .child(
-                        blocks::icon("chevron-right", 16., t.ink_soft).with_transformation(
+                        parts::icon("chevron-right", 16., t.ink_soft).with_transformation(
                             gpui::Transformation::rotate(gpui::radians(if back {
                                 std::f32::consts::PI
                             } else {
@@ -1693,7 +1515,7 @@ impl Launcher {
             )
         };
         let mut out = div().flex().flex_col().gap(px(10.)).max_w(px(760.)).child(
-            plate(&t)
+            plate()
                 .id("mods-shot")
                 .cut_straight()
                 .cursor_pointer()

@@ -8,7 +8,6 @@
 //! on the face at 4.5:1, the accent at 3:1 on every background.
 use horizon_theme::night::{Land, Mood, Night, SkyArt};
 use horizon_theme::{contrast, Blocks};
-use std::path::{Path, PathBuf};
 
 /// An accent: a hue in degrees, or none for Horizon's violet, whose tokens are the palette's own
 /// and stay untouched; and for a colour typed as hex, that colour (the glass look wears it as
@@ -20,8 +19,7 @@ pub struct Accent {
     rgb: Option<u32>,
 }
 
-/// The accent a launcher theme brings: a hue in degrees (First Light) or one exact colour (Nord's
-/// frost).
+/// The accent a launcher theme brings: a hue in degrees (First Light) or one exact colour.
 #[derive(Clone, Copy, Debug)]
 pub enum ThemeAccent {
     Hue(f32),
@@ -48,8 +46,6 @@ pub enum Look {
     /// The glass pages over the theme's own painted sky (`sky.rs`, with its drifting
     /// [`Mood`](horizon_theme::night::Mood)) instead of the sunset, its plates frosting it.
     Painted,
-    /// The square, solid Blocks look (Nord, kept as it was).
-    Solid,
 }
 
 /// A launcher theme: free for everyone in Settings › Appearance, never sold or claimed. Each
@@ -72,41 +68,6 @@ pub struct Theme {
     pub look: Look,
 }
 
-/// Nord's polar night and snow storm, with the frost accent.
-pub const NORD_DARK: Night = Night {
-    sky: [0x2e3440, 0x2e3440, 0x313845, 0x353d4b, 0x3b4252, 0x434c5e],
-    page: 0x2e3440,
-    side: 0x292e39,
-    card: 0x3b4252,
-    card_alpha: 0.88,
-    card_hi: 0x434c5e,
-    card_hi_alpha: 0.92,
-    stroke: 0xd8dee9,
-    stroke_alpha: 0.10,
-    rule_alpha: 0.10,
-    ink: 0xeceff4,
-    ink_soft: 0xd8dee9,
-    muted: 0xb6bfca,
-    accent: 0x88c0d0,
-    accent_hi: 0x9fd3d3,
-    on_accent: 0x2e3440,
-    success: 0xafc99a,
-    warn: 0xebcb8b,
-    danger: 0xeeb3b8,
-    dark: true,
-    art: SkyArt {
-        sun: [0x8fbcbb, 0x88c0d0, 0x5e81ac],
-        far: 0x3b4252,
-        near: 0x272c36,
-        cloud: [0x3b4252, 0x434c5e, 0x4c566a],
-        lit: [0x4c566a, 0x5e6a7d, 0x81a1c1],
-        shade: 0x272c36,
-        star: 0xeceff4,
-        mood: Mood::Plain,
-        land: Land::Plain,
-    },
-};
-
 /// Old School's sky: the night tokens under the sky just before sunrise.
 pub const OLD_SCHOOL_NIGHT: Night = Night {
     sky: [0x0b1030, 0x18225a, 0x232c66, 0x6f6ab4, 0xe2a0b0, 0xffd6a0],
@@ -123,17 +84,6 @@ pub const FIRST_LIGHT: Theme = Theme {
     accent: ThemeAccent::Hue(246.),
     palette: Some(&OLD_SCHOOL_NIGHT),
     look: Look::Painted,
-};
-
-/// Nord: the Nord palette's polar night, snow storm and frost.
-pub const NORD: Theme = Theme {
-    id: "nord",
-    name: "Nord",
-    description: "Polar night and frost",
-    sky: NORD_DARK.sky,
-    accent: ThemeAccent::Colour(0x88c0d0),
-    palette: Some(&NORD_DARK),
-    look: Look::Solid,
 };
 
 /// Sunrise's night: warm dawn palette (plum canvas, rose and peach, warm white text).
@@ -516,7 +466,7 @@ pub const TAIGA: Theme = Theme {
 pub const HORIZON_DESCRIPTION: &str = "The pixel sunset";
 
 /// The launcher themes past Horizon's own sky: the featured families first, then the older ones.
-pub const THEMES: [Theme; 10] = [
+pub const THEMES: [Theme; 9] = [
     SUNRISE,
     HYPR_NEON,
     DEEP_OCEAN,
@@ -526,7 +476,6 @@ pub const THEMES: [Theme; 10] = [
     OVERWORLD,
     TAIGA,
     FIRST_LIGHT,
-    NORD,
 ];
 
 /// Horizon's own theme's key in `Settings::theme_accents`.
@@ -696,7 +645,7 @@ impl Accent {
             let (_, s, l) = hsl(c);
             (hue, s, l)
         };
-        // The face holds its label: white on a dark face, Nord's ink on a light one. Move the
+        // The face holds its label: white on a dark face, dark ink on a light one. Move the
         // face away from the label until the two read.
         let step = if contrast(p.on_face, 0x000000) < contrast(p.on_face, 0xffffff) {
             1.
@@ -788,56 +737,6 @@ fn fit((h, s, l): (f32, f32, f32), good: impl Fn(u32) -> bool, step: f32) -> u32
         l += step * 0.01;
     }
     from_hsl(h, s, l.clamp(0., 1.))
-}
-
-/// The pictures Home can show: what the decoders read.
-const PICTURES: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
-/// A picture above this is refused: a screen's worth is far less.
-const MAX_BYTES: u64 = 40 << 20;
-
-/// Keeps `file` as Home's background in `dir` (`background-<hash>.<ext>`: a new picture gets a
-/// new name, so the window doesn't show the one it cached), after checking it is a picture, and
-/// returns the kept file's name. An older background goes.
-pub fn keep_background(dir: &Path, file: &Path) -> Result<String, String> {
-    let shown = file.display();
-    let ext = file
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .filter(|e| PICTURES.contains(&e.as_str()))
-        .ok_or_else(|| format!("{shown}: a PNG, JPEG or WebP picture, please."))?;
-    let size = std::fs::metadata(file)
-        .map_err(|e| format!("{shown}: {e}"))?
-        .len();
-    if size > MAX_BYTES {
-        return Err(format!("{shown} is over 40 MB."));
-    }
-    let bytes = std::fs::read(file).map_err(|e| format!("{shown}: {e}"))?;
-    let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .ok_or_else(|| format!("{shown} isn't a picture the launcher can read."))?;
-    if w < 64 || h < 64 {
-        return Err(format!("{shown} is {w}×{h}: too small to fill Home."));
-    }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let hash = crate::sources::sha1_hex(&bytes);
-    let name = format!("background-{}.{ext}", &hash[..12]);
-    std::fs::write(dir.join(&name), &bytes).map_err(|e| format!("{name}: {e}"))?;
-    for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let other = old.file_name().to_string_lossy().into_owned();
-        if other.starts_with("background-") && other != name {
-            let _ = std::fs::remove_file(old.path());
-        }
-    }
-    Ok(name)
-}
-
-/// Home's background, if the player keeps one and it is still there.
-pub fn background(dir: &Path, name: Option<&str>) -> Option<PathBuf> {
-    let name = name.filter(|n| n.starts_with("background-") && !n.contains(['/', '\\']))?;
-    Some(dir.join(name)).filter(|p| p.is_file())
 }
 
 #[cfg(test)]

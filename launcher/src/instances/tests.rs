@@ -143,8 +143,8 @@ fn existing_worlds_stay_where_they_are_and_every_folder_becomes_an_instance() {
     assert_eq!(all[2].home, home.join("ports/small-pack/home"));
 
     // Everything the player can do with instances, then not one byte of theirs has moved.
-    let empty = create_in(&home, &data, "Survival", None, None).unwrap();
-    let copy = create_in(&home, &data, "My copy", Some(&all[0]), None).unwrap();
+    let empty = create_in(&home, &data, "Survival", None).unwrap();
+    let copy = create_in(&home, &data, "My copy", Some(&all[0])).unwrap();
     edit_in(&home, &data, DEFAULT, |m| m.name = Some("Main".into())).unwrap();
     edit_in(&home, &data, "Small Pack", |m| {
         m.icon = Some(Icon::Texture("diamond".into()));
@@ -232,25 +232,21 @@ fn names_stay_unique_and_packs_are_not_copied() {
     let root = scratch("names");
     let (home, data) = (root.join("horizon"), root.join("launcher"));
     player_home(&home);
-    create_in(&home, &data, "Survival", None, None).unwrap();
+    create_in(&home, &data, "Survival", None).unwrap();
     assert_eq!(
-        create_in(&home, &data, "survival", None, None).unwrap_err(),
+        create_in(&home, &data, "survival", None).unwrap_err(),
         "There is already an instance called survival. Choose another name."
     );
-    assert_eq!(
-        name_taken_with_flag("survival"),
-        "There is already an instance called survival. Choose another name. (`--as NAME`)"
-    );
-    assert!(create_in(&home, &data, "  ", None, None).is_err());
+    assert!(create_in(&home, &data, "  ", None).is_err());
     // Another name with the same folder name gets the next free folder.
-    let second = create_in(&home, &data, "Survival!", None, None).unwrap();
+    let second = create_in(&home, &data, "Survival!", None).unwrap();
     assert_eq!(second.id, "survival-2");
     assert_eq!(second.name, "Survival!");
     assert!(edit_in(&home, &data, "survival-2", |m| m.name =
         Some("SURVIVAL".into()))
     .is_err());
     let port = find_in(&list_in(&home, &data), "small-pack").unwrap();
-    assert!(create_in(&home, &data, "Pack copy", Some(&port), None).is_err());
+    assert!(create_in(&home, &data, "Pack copy", Some(&port)).is_err());
     assert!(!home.join("instances/pack-copy").exists());
     // An empty group is no group.
     let grouped = edit_in(&home, &data, "Survival", |m| m.group = Some(" ".into())).unwrap();
@@ -329,7 +325,7 @@ fn copying_refuses_a_world_java_has_a_record_lock_on() {
     let root = scratch("copy-java-lock");
     let (home, data) = (root.join("home"), root.join("data"));
     player_home(&home);
-    let source = create_in(&home, &data, "Source", None, None).unwrap();
+    let source = create_in(&home, &data, "Source", None).unwrap();
     let world = source.home.join("saves/Java");
     fs::create_dir_all(&world).unwrap();
     fs::write(world.join("level.dat"), b"level").unwrap();
@@ -353,7 +349,7 @@ fn copying_refuses_a_world_java_has_a_record_lock_on() {
         "java's record lock is taken"
     );
     assert!(
-        create_in(&home, &data, "Copy", Some(&source), None).is_err(),
+        create_in(&home, &data, "Copy", Some(&source)).is_err(),
         "java's open world is not copied"
     );
     fs::remove_dir_all(&root).unwrap();
@@ -366,7 +362,7 @@ fn copying_an_instance_whose_world_the_game_has_open_is_refused() {
     let root = scratch("copy-open-world");
     let (home, data) = (root.join("home"), root.join("data"));
     player_home(&home);
-    let source = create_in(&home, &data, "Source", None, None).unwrap();
+    let source = create_in(&home, &data, "Source", None).unwrap();
     let world = source.home.join("saves/World");
     fs::create_dir_all(world.join("region")).unwrap();
     fs::write(world.join("level.dat"), b"level").unwrap();
@@ -374,7 +370,7 @@ fn copying_an_instance_whose_world_the_game_has_open_is_refused() {
     {
         let _game = crate::worlds::lock_world(&world).unwrap();
         assert!(
-            create_in(&home, &data, "Copy", Some(&source), None).is_err(),
+            create_in(&home, &data, "Copy", Some(&source)).is_err(),
             "an open world is not copied"
         );
         assert!(
@@ -382,7 +378,7 @@ fn copying_an_instance_whose_world_the_game_has_open_is_refused() {
             "no instance is made"
         );
     }
-    let copy = create_in(&home, &data, "Copy", Some(&source), None).unwrap();
+    let copy = create_in(&home, &data, "Copy", Some(&source)).unwrap();
     assert_eq!(
         fs::read(copy.home.join("saves/World/level.dat")).unwrap(),
         b"level"
@@ -402,7 +398,7 @@ fn a_duplicate_keeps_the_build_pin_and_launch_settings() {
     let root = scratch("duplicate-pin");
     let (home, data) = (root.join("home"), root.join("data"));
     player_home(&home);
-    let source = create_in(&home, &data, "Source", None, None).unwrap();
+    let source = create_in(&home, &data, "Source", None).unwrap();
     edit_in(&home, &data, "Source", |m| {
         m.version = Some("v0.3.0".into());
         m.native_profile = Some(crate::native_mods::Profile::Optimized);
@@ -411,7 +407,7 @@ fn a_duplicate_keeps_the_build_pin_and_launch_settings() {
     })
     .unwrap();
     let source = find_in(&list_in(&home, &data), &source.id).unwrap();
-    let copy = create_in(&home, &data, "Copy", Some(&source), None).unwrap();
+    let copy = create_in(&home, &data, "Copy", Some(&source)).unwrap();
     assert_eq!(copy.version.as_deref(), Some("v0.3.0"));
 
     assert_eq!(copy.launch.pre_launch, "echo hi");
@@ -451,7 +447,7 @@ fn a_failed_create_removes_the_folder_it_made() {
     player_home(&home);
     fs::create_dir_all(&data).unwrap();
     let writable = data.clone();
-    let result = create_checked_in(&home, &data, "Copy", None, None, |_| {
+    let result = create_checked_in(&home, &data, "Copy", None, |_| {
         fs::set_permissions(&writable, fs::Permissions::from_mode(0o555))
             .expect("data folder made read-only");
         Ok(())
@@ -474,7 +470,7 @@ fn an_instance_keeps_its_own_version_until_it_follows_updates_again() {
     let root = scratch("version");
     let (home, data) = (root.join("horizon"), root.join("launcher"));
     player_home(&home);
-    create_in(&home, &data, "Old world", None, None).unwrap();
+    create_in(&home, &data, "Old world", None).unwrap();
     let pinned = edit_in(&home, &data, "Old world", |m| {
         m.version = Some("v0.1.0".into())
     })
@@ -1155,16 +1151,6 @@ fn use_version_pins_only_the_selected_horizon_instance_and_newest_clears_it() {
     assert_eq!(find(DEFAULT).unwrap().version, None);
     use_version(NOV_22).unwrap();
     assert_eq!(selected().version, None);
-
-    edit("selected", |meta| meta.java = Some(JavaGame::default())).unwrap();
-    use_version(NOV_21).unwrap();
-    assert_eq!(selected().version, None);
-
-    // The window still shows Horizon while another launcher selected the Java instance.
-    use_version_for(DEFAULT, NOV_21).unwrap();
-    assert_eq!(find(DEFAULT).unwrap().version.as_deref(), Some(NOV_21));
-    assert_eq!(selected().id, "selected");
-    assert_eq!(selected().version, None);
     assert_eq!(fs::read(settings_file).unwrap(), before);
 }
 
@@ -1263,15 +1249,11 @@ fn migration_leaves_both_files_untouched_when_version_or_instance_data_cannot_be
 fn migration_preserves_held_builds_and_is_safe_to_retry_before_settings_save() {
     let root = tempfile::tempdir().unwrap();
     let (game, data) = (root.path().join("game"), root.path().join("launcher"));
-    for id in ["latest", "pinned", "java", "stable"] {
+    for id in ["latest", "pinned", "stable"] {
         fs::create_dir_all(game.join(OWN).join(id)).unwrap();
     }
     edit_in(&game, &data, "pinned", |meta| {
         meta.version = Some("v0.2.97".into())
-    })
-    .unwrap();
-    edit_in(&game, &data, "java", |meta| {
-        meta.java = Some(JavaGame::default())
     })
     .unwrap();
     let mut saved: serde_json::Value =
@@ -1288,7 +1270,6 @@ fn migration_preserves_held_builds_and_is_safe_to_retry_before_settings_save() {
         assert_eq!(instance(id).version.as_deref(), Some(NOV_21));
     }
     assert_eq!(instance("pinned").version.as_deref(), Some("v0.2.97"));
-    assert_eq!(instance("java").version, None);
     let migrated = serde_json::to_string(&settings).unwrap();
     assert_eq!(settings.selected.as_deref(), Some(NOV_22));
     assert_eq!(settings.following.as_deref(), Some(NOV_22));
@@ -1325,20 +1306,6 @@ fn migration_keeps_a_legacy_follower_on_latest_as_new_builds_arrive() {
             .as_deref(),
         Some(NOV_22)
     );
-}
-
-#[test]
-fn a_manual_install_for_java_does_not_create_an_instance_identity() {
-    if ran_in_fresh_home(
-        "instances::tests::a_manual_install_for_java_does_not_create_an_instance_identity",
-        "HORIZON_TEST_JAVA_INSTALL",
-    ) {
-        return;
-    }
-    let java = create_java("Java", "26.3").unwrap();
-    let target = manual_install_target(java.id).unwrap();
-    assert!(target.identity.is_none());
-    assert!(!java.work.join(IDENTITY).exists());
 }
 
 #[test]
@@ -1524,9 +1491,8 @@ fn installation_edit_refuses_a_deleted_build_unless_a_download_is_ready() {
     put(&older.join(backend::COMPLETE), "");
     put(&older.join(backend::CLIENT), "pre-holder game");
     put(&backend::version_dir(NOV_22).join(backend::COMPLETE), "");
-    let instance = create_java("Switching", "26.3").unwrap();
+    let instance = create("Switching", None).unwrap();
     let save = |meta: &mut Meta| {
-        Plays::Horizon.apply_to(meta);
         meta.version = Some(NOV_21.into());
     };
     assert!(backend::installed().contains(&NOV_21.into()));
@@ -1537,10 +1503,9 @@ fn installation_edit_refuses_a_deleted_build_unless_a_download_is_ready() {
     let error = edit_installation(&instance.id, None, save).unwrap_err();
     assert!(error.contains(NOV_21));
     assert_eq!(fs::read(&store).unwrap(), saved);
-    assert!(for_launch_id(&instance.id).unwrap().java.is_some());
+    assert_eq!(for_launch_id(&instance.id).unwrap().version, None);
 
     let pending = edit_installation(&instance.id, Some(NOV_21), save).unwrap();
-    assert!(pending.java.is_none());
     assert_eq!(pending.version.as_deref(), Some(NOV_21));
 }
 
@@ -1594,8 +1559,8 @@ fn the_total_play_time_outlives_the_instances() {
     let to_trash = |p: &Path| crate::desktop_seams::to_folder(p, &trash);
     let total = || total_played_in(&data).as_secs();
     assert_eq!(total(), 0);
-    create_in(&home, &data, "Survival", None, None).unwrap();
-    let creative = create_in(&home, &data, "Creative", None, None).unwrap();
+    create_in(&home, &data, "Survival", None).unwrap();
+    let creative = create_in(&home, &data, "Creative", None).unwrap();
     for (id, secs) in [(DEFAULT, 1), ("survival", 20), ("creative", 300)] {
         record_play_in(&data, id, Duration::from_secs(secs), UNIX_EPOCH).unwrap();
     }
@@ -1612,7 +1577,7 @@ fn the_total_play_time_outlives_the_instances() {
         assert_eq!(total(), 321);
     }
     // A new instance by the old name starts from nothing.
-    let again = create_in(&home, &data, "Survival", None, None).unwrap();
+    let again = create_in(&home, &data, "Survival", None).unwrap();
     assert_eq!(
         (again.id.as_str(), again.played),
         ("survival", Duration::ZERO)
@@ -1630,46 +1595,6 @@ fn play_time_reads_as_minutes_then_hours() {
     assert_eq!(t(140 * 3600 + 7 * 60), "140 h");
 }
 
-/// A Java instance: an empty folder of its own (the real game keeps its own options), its
-/// version in instances.json, kept by a copy, and refused by Play until the launcher starts
-/// the real game; Horizon instances' entries stay as they were.
-#[test]
-fn a_java_instance_plays_one_minecraft_version_in_its_own_folder() {
-    let root = scratch("java");
-    let (home, data) = (root.join("horizon"), root.join("launcher"));
-    player_home(&home);
-    let java = create_in(&home, &data, "Vanilla 1.21.4", None, Some("1.21.4")).unwrap();
-    assert_eq!(java.home, home.join(OWN).join("vanilla-1-21-4"));
-    assert_eq!(fs::read_dir(&java.home).unwrap().count(), 0);
-    assert_eq!(java.java.as_ref().unwrap().minecraft, "1.21.4");
-    let copy = create_in(&home, &data, "Second", Some(&java), None).unwrap();
-    assert_eq!(copy.java, java.java);
-    let horizon = create_in(&home, &data, "Horizon two", None, None).unwrap();
-    assert_eq!(horizon.java, None);
-    // Home offers Horizon's updates to a Horizon instance only, never to a Java one (#18394).
-    assert!(horizon.follows_horizon());
-    assert!(!java.follows_horizon());
-    let store = fs::read_to_string(data.join(FILE)).unwrap();
-    assert_eq!(
-        store.matches("\"minecraft\": \"1.21.4\"").count(),
-        2,
-        "{store}"
-    );
-    let mut cmd = Command::new("game");
-    let refused = apply(&mut cmd, &java).unwrap_err();
-    assert!(
-        refused.contains("plays Minecraft 1.21.4 (Java Edition)"),
-        "{refused}"
-    );
-    edit_in(&home, &data, &java.id, |m| {
-        m.java.as_mut().unwrap().memory_mb = Some(6144)
-    })
-    .unwrap();
-    let edited = find_in(&list_in(&home, &data), &java.id).unwrap();
-    assert_eq!(edited.java.unwrap().memory_mb, Some(6144));
-    fs::remove_dir_all(&root).unwrap();
-}
-
 /// Delete moves an instance's folder to the Trash and forgets it; one deleted outside the
 /// launcher is forgotten when the list is next read (#horizon-bugs: an instance that stayed).
 /// Groups order case-insensitively (names already did): case variants of
@@ -1685,7 +1610,7 @@ fn groups_sort_case_insensitively_with_their_names() {
         ("three", "Alpha"),
         ("four", "beta"),
     ] {
-        create_in(&home, &data, name, None, None).unwrap();
+        create_in(&home, &data, name, None).unwrap();
         edit_in(&home, &data, name, |m| m.group = Some(group.into())).unwrap();
     }
     let groups: Vec<String> = list_in(&home, &data)
@@ -1704,16 +1629,16 @@ fn accented_names_match_case_insensitively_for_duplicates_and_lookup() {
     let root = scratch("accent-name");
     let (home, data) = (root.join("home"), root.join("data"));
     player_home(&home);
-    create_in(&home, &data, "Café", None, None).unwrap();
+    create_in(&home, &data, "Café", None).unwrap();
     assert!(
-        create_in(&home, &data, "CAFÉ", None, None).is_err(),
+        create_in(&home, &data, "CAFÉ", None).is_err(),
         "the accented duplicate is refused"
     );
     assert_eq!(
         find_in(&list_in(&home, &data), "CAFÉ").unwrap().name,
         "Café"
     );
-    create_in(&home, &data, "Other", None, None).unwrap();
+    create_in(&home, &data, "Other", None).unwrap();
     assert!(
         edit_in(&home, &data, "Other", |m| m.name = Some("CAFÉ".into())).is_err(),
         "renaming onto the folded name is refused"
@@ -1743,7 +1668,7 @@ fn accented_names_match_case_insensitively_for_duplicates_and_lookup() {
     // An ASCII case-only rename has the same hazard: the old predicate
     // (`eq_ignore_ascii_case`) treated `Cafe` -> `cafe` as no rename at all
     // and skipped validation, letting it collide with another `cafe`.
-    create_in(&home, &data, "Cafe", None, None).unwrap();
+    create_in(&home, &data, "Cafe", None).unwrap();
     let mut store = Store::load(&data).unwrap();
     store.instances.entry(other).or_default().name = Some("cafe".into());
     store.save(&data).unwrap();
@@ -1771,7 +1696,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
     let (home, data, trash) = (root.join("home"), root.join("data"), root.join("trash"));
     player_home(&home);
     let to_trash = |p: &Path| crate::desktop_seams::to_folder(p, &trash);
-    let survival = create_in(&home, &data, "Survival", None, None).unwrap();
+    let survival = create_in(&home, &data, "Survival", None).unwrap();
     put(&survival.home.join("saves/Base/level.dat"), "base");
     edit_in(&home, &data, "Survival", |m| m.group = Some("Mine".into())).unwrap();
     let (gone, saved) = delete_in(&home, &data, "survival", &to_trash).unwrap();
@@ -1796,7 +1721,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
         .join("small-pack/home/saves/Modded/level.dat")
         .is_file());
     // A folder removed by hand: its choices are dropped, a new one of that name starts clean.
-    create_in(&home, &data, "Skyblock", None, None).unwrap();
+    create_in(&home, &data, "Skyblock", None).unwrap();
     edit_in(&home, &data, "Skyblock", |m| m.group = Some("Old".into())).unwrap();
     fs::remove_dir_all(home.join(OWN).join("skyblock")).unwrap();
     assert!(find_in(&list_in(&home, &data), "Skyblock").is_err());
@@ -1804,7 +1729,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
         .unwrap()
         .instances
         .contains_key("skyblock"));
-    let again = create_in(&home, &data, "Skyblock", None, None).unwrap();
+    let again = create_in(&home, &data, "Skyblock", None).unwrap();
     assert_eq!(again.group, None);
     fs::remove_dir_all(&root).unwrap();
 }
@@ -1823,8 +1748,8 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     assert!(home.join("saves/World/level.dat").is_file());
 
     // Once other instances exist, the default instance can be removed without trashing game_home.
-    create_in(&home, &data, "Zeta", None, None).unwrap();
-    create_in(&home, &data, "Alpha", None, None).unwrap();
+    create_in(&home, &data, "Zeta", None).unwrap();
+    create_in(&home, &data, "Alpha", None).unwrap();
     edit_in(&home, &data, DEFAULT, |m| {
         m.name = Some("Main".into());
         m.version = Some("nightly-1".into());
@@ -1846,7 +1771,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     assert_eq!(ids, ["alpha", "zeta"]);
 
     // Replaying the reserved "horizon" id never falls through to a custom instance named "Horizon".
-    let custom = create_in(&home, &data, "Horizon", None, None).unwrap();
+    let custom = create_in(&home, &data, "Horizon", None).unwrap();
     assert_ne!(custom.id, DEFAULT);
     assert!(delete_in(&home, &data, DEFAULT, &to_trash).is_err());
     assert!(find_in(&list_in(&home, &data), &custom.id).is_ok());
@@ -1881,7 +1806,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     assert_eq!(back[0].version.as_deref(), Some("nightly-1"));
 
     // The default also comes back for good when the last other one goes some other way.
-    let beta = create_in(&home, &data, "Beta", None, None).unwrap();
+    let beta = create_in(&home, &data, "Beta", None).unwrap();
     delete_in(&home, &data, DEFAULT, &to_trash)
         .unwrap()
         .1
@@ -1970,7 +1895,7 @@ fn the_default_is_not_removed_while_its_game_runs() {
     let root = scratch("remove-running-default");
     let (home, data) = (root.join("home"), root.join("data"));
     put(&home.join("saves/World/level.dat"), "world");
-    create_in(&home, &data, "Other", None, None).unwrap();
+    create_in(&home, &data, "Other", None).unwrap();
     let trash = |_: &Path| -> Result<(), String> { panic!("nothing is deleted") };
     let running = crate::cache_cleanup::claim_instance_in(&home, &data).unwrap();
     let refused = delete_in(&home, &data, DEFAULT, &trash).unwrap_err();
@@ -2025,7 +1950,7 @@ fn a_folder_named_horizon_never_shares_the_defaults_choices() {
 fn migration_pins_a_default_removed_before_it_ran() {
     let root = scratch("migrate-removed-default");
     let (game, data) = (root.join("game"), root.join("data"));
-    create_in(&game, &data, "Other", None, None).unwrap();
+    create_in(&game, &data, "Other", None).unwrap();
     let trash = |_: &Path| -> Result<(), String> { panic!("nothing is deleted") };
     delete_in(&game, &data, DEFAULT, &trash).unwrap().1.unwrap();
     let installed = [NOV_22.to_owned(), NOV_21.to_owned()];
@@ -2076,7 +2001,7 @@ fn the_removed_defaults_name_stays_taken() {
     let root = scratch("removed-name");
     let (home, data) = (root.join("home"), root.join("data"));
     fs::create_dir_all(&home).unwrap();
-    create_in(&home, &data, "Other", None, None).unwrap();
+    create_in(&home, &data, "Other", None).unwrap();
     edit_in(&home, &data, DEFAULT, |m| {
         m.name = Some("Survival".into());
         m.version = Some(NOV_21.into());
@@ -2084,9 +2009,9 @@ fn the_removed_defaults_name_stays_taken() {
     .unwrap();
     let trash = |_: &Path| -> Result<(), String> { panic!("nothing is trashed") };
     delete_in(&home, &data, DEFAULT, &trash).unwrap().1.unwrap();
-    assert!(create_in(&home, &data, "survival", None, None).is_err());
+    assert!(create_in(&home, &data, "survival", None).is_err());
     assert!(edit_in(&home, &data, "Other", |m| m.name = Some("Survival".into())).is_err());
-    create_in(&home, &data, "Survival 2", None, None).unwrap();
+    create_in(&home, &data, "Survival 2", None).unwrap();
 
     restore_default_in(&home, &data).unwrap();
     let named = edit_in(&home, &data, "Survival", |m| m.version = None).unwrap();
@@ -2099,11 +2024,11 @@ fn a_new_instances_id_is_never_the_removed_defaults_name() {
     let root = scratch("removed-id");
     let (home, data) = (root.join("home"), root.join("data"));
     fs::create_dir_all(&home).unwrap();
-    create_in(&home, &data, "Other", None, None).unwrap();
+    create_in(&home, &data, "Other", None).unwrap();
     edit_in(&home, &data, DEFAULT, |m| m.name = Some("my-world".into())).unwrap();
     let trash = |_: &Path| -> Result<(), String> { panic!("nothing is trashed") };
     delete_in(&home, &data, DEFAULT, &trash).unwrap().1.unwrap();
-    let made = create_in(&home, &data, "My World", None, None).unwrap();
+    let made = create_in(&home, &data, "My World", None).unwrap();
     assert_eq!(made.name, "My World");
 
     restore_default_in(&home, &data).unwrap();
@@ -2222,7 +2147,7 @@ fn a_deletion_whose_store_save_fails_still_stands() {
     let root = scratch("delete-save-fails");
     let (home, data, trash) = (root.join("home"), root.join("data"), root.join("trash"));
     player_home(&home);
-    create_in(&home, &data, "Survival", None, None).unwrap();
+    create_in(&home, &data, "Survival", None).unwrap();
     edit_in(&home, &data, "Survival", |m| m.group = Some("Mine".into())).unwrap();
     let data_file = data.join("instances.json");
     let trash_dir = trash.clone();
@@ -2243,29 +2168,6 @@ fn a_deletion_whose_store_save_fails_still_stands() {
         "the folder is in the Trash"
     );
     fs::remove_dir_all(&root).unwrap();
-}
-
-#[test]
-fn the_mod_browser_installs_for_the_instance_loader() {
-    let vanilla = JavaGame {
-        minecraft: "1.21.1".into(),
-        ..JavaGame::default()
-    };
-    assert_eq!(vanilla.target().loader, None);
-    let quilt = JavaGame {
-        loader: Some(crate::loaders::Loader {
-            kind: crate::loaders::Kind::Quilt,
-            version: "0.30.1".into(),
-        }),
-        ..vanilla
-    };
-    let target = quilt.target();
-    assert_eq!(
-        (target.minecraft.as_str(), target.loader.as_deref()),
-        ("1.21.1", Some("quilt"))
-    );
-    // A Quilt instance takes Fabric mods too.
-    assert!(target.accepts("fabric") && !target.accepts("neoforge"));
 }
 
 /// A chosen picture is kept scaled to 128 pixels in the instance's folder; removing it moves it
@@ -2292,134 +2194,6 @@ fn a_picture_is_kept_small_and_goes_to_the_trash() {
     // Nothing to remove is fine.
     set_picture(&home, None, &to_trash).unwrap();
     assert!(picture(b"not an image".to_vec()).is_err());
-    fs::remove_dir_all(&root).unwrap();
-}
-
-/// Edit switches what an instance plays (Horizon, Vanilla, a loader, another Minecraft version):
-/// its folder, with its worlds, mods and options, stays byte for byte as it was, a Java
-/// instance's settings come back after a turn as Horizon, and what can't keep working is named
-/// first. The game's home plays what it was made with.
-#[test]
-fn switching_what_an_instance_plays_keeps_its_worlds_mods_and_settings() {
-    use crate::loaders::{Kind as L, Loader};
-    let root = scratch("switch");
-    let (home, data) = (root.join("horizon"), root.join("launcher"));
-    player_home(&home);
-    let made = create_in(&home, &data, "Mine", None, None).unwrap();
-    put(&made.home.join("saves/Base/level.dat"), "base");
-    put(&made.home.join("saves/Base/region/r.0.0.mca"), "region");
-    put(
-        &made
-            .home
-            .join(crate::browser::java::MODS_DIR)
-            .join("minimap.hmod"),
-        "content hmod",
-    );
-    put(
-        &made
-            .home
-            .join(crate::native_mods::INSTALLED)
-            .join("treefall.hmod"),
-        "native hmod",
-    );
-    put(
-        &made
-            .home
-            .join(crate::native_mods::INSTALLED)
-            .join("obsolete.hnmod"),
-        "not a supported package",
-    );
-    put(&made.home.join("options.txt"), "fov:90");
-    edit_in(&home, &data, &made.id, |m| {
-        m.version = Some("nightly-2026-11-01-c9d474d".into())
-    })
-    .unwrap();
-    let before = files(&made.home);
-    let fabric = |v: &str| Plays::Java {
-        minecraft: v.into(),
-        loader: Some(Loader {
-            kind: L::Fabric,
-            version: "0.16.0".into(),
-        }),
-    };
-
-    // Horizon to Fabric: both kinds of Horizon mod stop loading; its world changes version.
-    let now = find_in(&list_in(&home, &data), &made.id).unwrap();
-    assert_eq!(
-        unkept(&now, &fabric("1.21.1"), "26.3"),
-        [
-            Unkept::Mods {
-                count: 2,
-                made_for: "Horizon".into()
-            },
-            Unkept::Worlds {
-                count: 1,
-                from: "26.3".into(),
-                to: "1.21.1".into()
-            },
-        ]
-    );
-    let java = switch::switch_in(&home, &data, &made.id, fabric("1.21.1")).unwrap();
-    assert_eq!(java.java.as_ref().unwrap().minecraft, "1.21.1");
-    assert_eq!(java.version.as_deref(), Some("nightly-2026-11-01-c9d474d"));
-    edit_in(&home, &data, &made.id, |m| {
-        m.java.as_mut().unwrap().memory_mb = Some(6144);
-        m.java.as_mut().unwrap().jvm_args = "-XX:+UseZGC".into();
-    })
-    .unwrap();
-    put(&made.home.join("mods/sodium.jar"), "jar");
-    let with_jar = files(&made.home);
-
-    // Fabric to Quilt keeps Fabric's mods working; another Minecraft version may not.
-    let quilt = Plays::Java {
-        minecraft: "1.21.1".into(),
-        loader: Some(Loader {
-            kind: L::Quilt,
-            version: "0.27.0".into(),
-        }),
-    };
-    let java = find_in(&list_in(&home, &data), &made.id).unwrap();
-    assert_eq!(unkept(&java, &quilt, "26.3"), []);
-    assert_eq!(
-        unkept(&java, &fabric("1.20.1"), "26.3")[0],
-        Unkept::ModsVersion {
-            count: 1,
-            from: "1.21.1".into(),
-            to: "1.20.1".into()
-        }
-    );
-
-    // A turn as Horizon, then Vanilla: the Java settings come back, nothing on disk moved.
-    switch::switch_in(&home, &data, &made.id, Plays::Horizon).unwrap();
-    let horizon = find_in(&list_in(&home, &data), &made.id).unwrap();
-    assert_eq!(horizon.java, None);
-    let vanilla = Plays::Java {
-        minecraft: "1.21.4".into(),
-        loader: None,
-    };
-    let back = switch::switch_in(&home, &data, &made.id, vanilla).unwrap();
-    let back = back.java.unwrap();
-    assert_eq!(
-        (
-            back.minecraft.as_str(),
-            back.memory_mb,
-            back.jvm_args.as_str()
-        ),
-        ("1.21.4", Some(6144), "-XX:+UseZGC")
-    );
-    assert_eq!(back.loader, None);
-    assert_eq!(files(&made.home), with_jar);
-    assert_eq!(
-        with_jar.len(),
-        before.len() + 1,
-        "only the jar put there is new"
-    );
-
-    // The game's home can't switch, and is left as it was.
-    let home_files = files(&home.join("saves"));
-    let refused = switch::switch_in(&home, &data, DEFAULT, Plays::Horizon).unwrap_err();
-    assert!(refused.contains("plays what it was made with"), "{refused}");
-    assert_eq!(files(&home.join("saves")), home_files);
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -2537,10 +2311,10 @@ fn legacy_release_becomes_a_pin_when_latest_is_a_nightly() {
 }
 
 /// An instance pinned to a version that is gone keeps its pin: Play refuses rather than open its
-/// worlds in the launcher's version. One that follows the launcher, or plays Java, has no pin.
+/// worlds in the launcher's version. One that follows the launcher has no pin.
 #[test]
 fn a_pinned_version_that_is_gone_stays_unresolved() {
-    let instance = |version: Option<&str>, java: Option<JavaGame>| Instance {
+    let instance = |version: Option<&str>| Instance {
         id: "own".into(),
         name: "Own".into(),
         kind: Kind::Own,
@@ -2554,17 +2328,11 @@ fn a_pinned_version_that_is_gone_stays_unresolved() {
         played: Duration::ZERO,
         last_played: None,
         launch: Launch::default(),
-        java,
     };
     let installed = ["v-b".to_string()];
-    assert_eq!(
-        instance(Some("v-a"), None).missing_pin(&installed),
-        Some("v-a")
-    );
-    assert_eq!(instance(Some("v-b"), None).missing_pin(&installed), None);
-    assert_eq!(instance(None, None).missing_pin(&installed), None);
-    let java = Some(JavaGame::default());
-    assert_eq!(instance(Some("v-a"), java).missing_pin(&installed), None);
+    assert_eq!(instance(Some("v-a")).missing_pin(&installed), Some("v-a"));
+    assert_eq!(instance(Some("v-b")).missing_pin(&installed), None);
+    assert_eq!(instance(None).missing_pin(&installed), None);
 }
 
 /// A sparse file of `len` bytes: it weighs nothing on disk, and reading it whole would allocate.
@@ -2771,8 +2539,8 @@ fn copied_registry_packs_and_a_manual_port_keep_their_pins() {
 fn duplicating_a_busy_instance_refuses_without_waiting_for_its_mods() {
     let root = tempfile::tempdir().unwrap();
     let (home, data) = (root.path().join("home"), root.path().join("data"));
-    let source = create_in(&home, &data, "Source", None, None).unwrap();
-    let duplicate = || create_in(&home, &data, "Copy", Some(&source), None);
+    let source = create_in(&home, &data, "Source", None).unwrap();
+    let duplicate = || create_in(&home, &data, "Copy", Some(&source));
     std::thread::scope(|scope| {
         let guard = crate::browser::lock_home(&source.home).unwrap();
         let (send, receive) = std::sync::mpsc::channel();

@@ -785,7 +785,7 @@ fn run_launcher() {
     let focus_request_path = backend::data_dir().join("launcher.focus");
     let focus_ack_path = backend::data_dir().join("launcher.focus-ack");
     gpui_platform::application()
-        .with_assets(blocks::Assets)
+        .with_assets(parts::Assets)
         // `move`: the closure owns `setup_window`; `run` wants it to outlive this frame.
         .run(move |cx: &mut App| {
             add_fonts(cx);

@@ -46,9 +46,8 @@ pub const DESTRUCTIVE: &[&str] = &[
     // It sets shell commands the next Play runs: the player says yes first.
     "instance launch",
     // They decide what the next Play runs or joins: --server HOST, --control, --smoke-report PATH
-    // as game arguments, and a Java home or JVM arguments (-javaagent) that run code.
+    // as game arguments.
     "game-args",
-    "instance java",
     // It moves the instance's worlds, packs and screenshots to the Trash.
     "instance delete",
 ];
@@ -661,15 +660,13 @@ mod tests {
             ["remove", "v1"]
         );
         // What the next Play runs or joins is the player's to agree to, as `instance launch` is.
-        for name in ["game_args", "instance_java"] {
-            let t = tool(name);
+        {
+            let t = tool("game_args");
             assert_eq!(t.describe()["annotations"]["destructiveHint"], true);
-            assert!(
-                t.argv(&json!({ "instance": "x" }))
-                    .unwrap_err()
-                    .contains("confirm"),
-                "{name}"
-            );
+            assert!(t
+                .argv(&json!({ "instance": "x" }))
+                .unwrap_err()
+                .contains("confirm"));
         }
         assert!(tool("game_args")
             .argv(&json!({ "args": "--server evil.example:25565" }))

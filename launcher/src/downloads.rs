@@ -1811,9 +1811,11 @@ pub fn shared() -> Result<&'static Downloader, String> {
         .as_ref()
         .map_err(Clone::clone)
 }
+#[cfg(test)]
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
     run(shared()?.metadata(url, &AtomicBool::new(false)))
 }
+#[cfg(test)]
 pub fn install_metadata(url: &str) -> Result<Vec<u8>, String> {
     install_metadata_with(url, &crate::mojang::CANCEL)
 }

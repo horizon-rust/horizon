@@ -112,9 +112,7 @@ impl Launcher {
     /// Called with the launcher's other work: what the background sent, and the next status poll.
     pub(crate) fn servers_tick(&mut self) -> bool {
         // The glass page shows how friends reach the server beside it, whatever the tab.
-        let overview = self.page == Page::Servers
-            && self.servers.open.is_some()
-            && (self.servers.tab == Tab::Overview || self.theme.glass);
+        let overview = self.page == Page::Servers && self.servers.open.is_some();
         let mut changed = self.internet_tick(overview);
         while let Ok(event) = self.servers.rx.try_recv() {
             changed |= self.servers_event_and_ports(event);
@@ -373,39 +371,6 @@ impl Launcher {
         });
     }
 
-    pub(super) fn stop_server(&mut self) {
-        let Some(dir) = self.servers.open.clone() else {
-            return;
-        };
-        self.server_job("Stopping", move |log| {
-            // The running server's API first; when it can't be reached or refuses, the CLI,
-            // whose error is the job's.
-            let via_api = servers::Api::open(&dir)
-                .is_some_and(|api| api.call("POST", "/api/v1/stop", None).is_ok());
-            if via_api {
-                return Ok(String::new());
-            }
-            servers::run_streamed(&dir, &["stop"], log).map(|_| String::new())
-        });
-    }
-
-    pub(super) fn restart_server(&mut self) {
-        let Some(dir) = self.servers.open.clone() else {
-            return;
-        };
-        let tx = self.tx.clone();
-        self.server_job("Restarting", move |log| {
-            // The running server's API first; when it can't be reached or refuses, the CLI,
-            // whose error is the job's.
-            let via_api = servers::Api::open(&dir)
-                .is_some_and(|api| api.call("POST", "/api/v1/restart", None).is_ok());
-            if via_api {
-                return Ok(String::new());
-            }
-            run_managed_server(&tx, &dir, &["restart"], log).map(|_| String::new())
-        });
-    }
-
     pub(super) fn fix(&mut self, fix: Fix, cx: &mut Context<Self>) {
         if matches!(fix, Fix::Prepare(_)) && self.servers.setup_busy() {
             return;
@@ -460,68 +425,51 @@ impl Launcher {
         self.focus_handle(Field::Name, cx);
         self.servers.focus_soon = Some(Field::Name);
         let worlds = servers::player_worlds();
-        let name = if self.servers.list.is_empty() {
-            "My server".to_string()
-        } else {
-            format!("Server {}", self.servers.list.len() + 1)
-        };
         // The glass dialog starts with an empty name (its placeholder says the default) and the
         // player as the first friend.
-        let glass = self.theme.glass;
         let own = own_name(&self.accounts).unwrap_or_default();
-        self.servers
-            .text(Field::Name)
-            .set(if glass { String::new() } else { name });
-        self.servers.selected = (!glass).then_some(Field::Name);
+        self.servers.text(Field::Name).set(String::new());
+        self.servers.selected = None;
         self.servers.text(Field::Seed).set(String::new());
-        self.servers
-            .text(Field::Players)
-            .set(if glass { String::new() } else { own.clone() });
-        let friends = if glass && !own.is_empty() {
+        let friends = if !own.is_empty() {
             vec![own]
         } else {
             Vec::new()
         };
-        let details = if glass {
-            horizon_launcher::worlds::list(&backend::game_home())
-                .into_iter()
-                .map(|w| {
-                    let line = format!("Horizon · {} · {}", tr(w.mode), bytes(w.size));
-                    (w.path, (w.name, line))
-                })
-                .collect()
-        } else {
-            Default::default()
-        };
+        let details = horizon_launcher::worlds::list(&backend::game_home())
+            .into_iter()
+            .map(|w| {
+                let line = format!("Horizon · {} · {}", tr(w.mode), bytes(w.size));
+                (w.path, (w.name, line))
+            })
+            .collect();
         // Decoding and shrinking each world's picture reads a file of up to 4096 px a side, so a
         // long saves folder is done off the UI thread; the rows show their pictures when it ends.
-        if glass {
-            let folders: Vec<PathBuf> = worlds.iter().map(|(_, path)| path.clone()).collect();
-            let task = cx.background_executor().spawn(async move {
-                let icons = worlds_page::icons(folders.iter().map(PathBuf::as_path));
-                (folders, icons)
+        let folders: Vec<PathBuf> = worlds.iter().map(|(_, path)| path.clone()).collect();
+        let task = cx.background_executor().spawn(async move {
+            let icons = worlds_page::icons(folders.iter().map(PathBuf::as_path));
+            (folders, icons)
+        });
+        cx.spawn(async move |this, cx| {
+            let (folders, icons) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                // A dialog opened again meanwhile takes these pictures only when it lists
+                // the same worlds, whose pictures they are.
+                let Some(create) = &mut this.servers.create else {
+                    return;
+                };
+                if create
+                    .worlds
+                    .iter()
+                    .map(|(_, path)| path)
+                    .eq(folders.iter())
+                {
+                    create.icons = icons;
+                    cx.notify();
+                }
             });
-            cx.spawn(async move |this, cx| {
-                let (folders, icons) = task.await;
-                let _ = this.update(cx, |this, cx| {
-                    // A dialog opened again meanwhile takes these pictures only when it lists
-                    // the same worlds, whose pictures they are.
-                    let Some(create) = &mut this.servers.create else {
-                        return;
-                    };
-                    if create
-                        .worlds
-                        .iter()
-                        .map(|(_, path)| path)
-                        .eq(folders.iter())
-                    {
-                        create.icons = icons;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
+        })
+        .detach();
         self.servers.problem = None;
         self.servers.create_scroll = Scrollbar::default();
         self.servers.create = Some(Create {
@@ -561,12 +509,7 @@ impl Launcher {
                 seed: self.servers.value(Field::Seed).to_string(),
             },
         };
-        let mut players = c.friends.clone();
-        for p in self.servers.value(Field::Players).split([',', ' ']) {
-            if !p.is_empty() && !players.iter().any(|q| q == p) {
-                players.push(p.to_string());
-            }
-        }
+        let players = c.friends.clone();
         let name = self.servers.value(Field::Name).trim().to_string();
         let spec = NewServer {
             name: if !name.is_empty() {
@@ -625,9 +568,7 @@ impl Launcher {
         self.servers.text(f).show(((width - 24.) / 7.5) as usize);
         // Home's Add server line is in the glass look already; the other fields follow with
         // their pages.
-        // The dark appearance draws every field in the glass look.
-        let glass = t.glass;
-        let base = if glass {
+        let base = {
             // The mods filter and the log search sit by buttons: the mockup's small `FIELD`, as
             // tall as they are.
             crate::glass_ui::field(focused, invalid)
@@ -676,10 +617,6 @@ impl Launcher {
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                 })
-                // The friend field sits in its chip, on the chip's fill.
-                .when(matches!(f, Field::Players), |d| {
-                    d.h_full().px(px(14.)).bg(gpui::transparent_black())
-                })
                 // The server's command line: the field is the line's middle, on its fill, in mono.
                 .when(f == Field::Command, |d| {
                     d.h_full()
@@ -689,22 +626,6 @@ impl Launcher {
                         .font_family(theme::MONO)
                         .text_size(px(13.))
                 })
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .h(px(theme::FIELD))
-                .px(px(12.))
-                .overflow_hidden()
-                .rounded(px(theme::RADIUS))
-                .bg(if invalid {
-                    t.danger.opacity(0.14)
-                } else if focused {
-                    t.accent.opacity(0.12)
-                } else {
-                    t.surface
-                })
-                .text_size(px(theme::UI.px))
         };
         let field = base
             .id(SharedString::from(format!("field-{f:?}")))
@@ -779,9 +700,7 @@ impl Launcher {
 
     pub(super) fn field_enter(&mut self, f: Field) {
         match f {
-            // The glass dialog's friend field adds the name typed.
-            Field::Players if self.theme.glass => self.add_create_friend(),
-            Field::Name | Field::Seed | Field::Players => self.create_server(),
+            Field::Name | Field::Seed => self.create_server(),
             Field::Command => {
                 let line = self.servers.text(Field::Command).take();
                 let line = line.trim().trim_start_matches('/').to_string();
@@ -815,15 +734,12 @@ impl Launcher {
             | Field::InstanceModsFilter
             | Field::ConsoleSearch
             | Field::WardrobeSearch
-            | Field::JavaArgs
-            | Field::WindowWidth
-            | Field::WindowHeight
+            | Field::GameArgs
             | Field::DeleteServer
             | Field::AccentHex => {}
             Field::PreLaunch | Field::Wrapper | Field::LaunchEnv | Field::PostExit => {
                 self.save_launch()
             }
-            Field::MemoryLimit => self.memory_enter(),
             Field::ShopGift => self.shop.find_soon = true,
             Field::ServerName | Field::ServerAddress => self.add_server(),
         }
@@ -874,11 +790,7 @@ impl Launcher {
 
     /// The corners of a face `size` px wide where the page sets none.
     pub(super) fn head_radius(&self, size: f32) -> f32 {
-        if self.theme.glass {
-            size / 4.
-        } else {
-            3.
-        }
+        size / 4.
     }
 
     /// A player's face, from the default skin their UUID picks (the server knows no other).

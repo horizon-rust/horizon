@@ -305,6 +305,7 @@ pub(super) fn pack_play_command(
     let tag = instance.resolve_version(version)?;
     let (mut cmd, recheck) = client(&tag)?;
     instances::apply(&mut cmd, &instance)?;
+    backend::append_game_args(&mut cmd, &instance.launch);
     Ok((cmd, recheck))
 }
 

@@ -242,7 +242,8 @@ pub(super) fn component_json(tag: &Tag) -> serde_json::Value {
 pub(super) fn connecting_line(host: &str, port: u16) -> String {
     format!("Connecting to {host}, {port}")
 }
-pub(super) fn log_connecting(host: &str, port: u16) {
+/// Returns the thread's number, for [`log_connect_failed`].
+pub(super) fn log_connecting(host: &str, port: u16) -> u32 {
     // ConnectScreen.UNIQUE_THREAD_ID: the first connector is #1.
     static CONNECTORS: AtomicU32 = AtomicU32::new(0);
     let n = CONNECTORS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -250,6 +251,17 @@ pub(super) fn log_connecting(host: &str, port: u16) {
         &format!("Server Connector #{n}"),
         log::Level::Info,
         &connecting_line(host, port),
+    );
+    n
+}
+
+/// `ConnectScreen.connect`'s line when the connection can't be made, from the same thread.
+/// The launcher takes the join back from its history with it (`server_history`).
+pub(super) fn log_connect_failed(n: u32, e: &horizon_protocol::Error) {
+    crate::logging::write_as(
+        &format!("Server Connector #{n}"),
+        log::Level::Error,
+        &format!("Couldn't connect to server: {e}"),
     );
 }
 

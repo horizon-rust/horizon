@@ -37,8 +37,6 @@ impl Launcher {
     }
 
     pub(crate) fn owner_screen(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let t = self.theme;
-        let n = t.night;
         let configured = account::client_id().is_some();
         let error = match &self.sign_in_state {
             Some(SignInState::Done(Err(e))) => self.sign_in_error(e),
@@ -54,177 +52,7 @@ impl Launcher {
             Some(SignInState::Done(Err(_))) => Shown::Error(&error),
             Some(SignInState::Done(Ok(_))) | None => Shown::Idle,
         };
-        if crate::glass_ui::on() {
-            return self.glass_owner_screen(state, configured, cx);
-        }
-        let line = |s: &str, color: u32| {
-            shell::text(theme::night::UI, shell::c(color))
-                .relative()
-                .child(tr(s).to_string())
-        };
-        let mut body = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                shell::text(theme::night::CAPTION, shell::c(n.muted))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Microsoft account").to_string()),
-            )
-            .child(
-                shell::text(theme::night::TITLE, shell::c(n.ink))
-                    .mb(px(4.))
-                    .child(tr("Sign in to play").to_string()),
-            )
-            .child(line(
-                "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers.",
-                n.ink_soft,
-            ))
-            .child(line(
-                "No Minecraft install needed: Horizon downloads it from Mojang for your account.",
-                n.ink_soft,
-            ));
-        let raised = || {
-            div()
-                .relative()
-                .mt(px(10.))
-                .p(px(18.))
-                .rounded(px(theme::night::RADIUS_CONTROL))
-                .bg(plate::alpha(n.card_hi, n.card_hi_alpha))
-        };
-        body = match state {
-            Shown::Code(uri, user_code) => body
-                .child(
-                    raised()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(16.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .child(
-                                    shell::text(theme::night::CAPTION, shell::c(n.ink_soft)).child(
-                                        trf(
-                                            "Open {link} in your browser and enter this code:",
-                                            &[("link", uri)],
-                                        ),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(theme::MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_size(px(30.))
-                                        .line_height(px(38.))
-                                        .text_color(shell::c(n.ink))
-                                        .child(user_code.to_string()),
-                                ),
-                        )
-                        .child(
-                            shell::action("owner-copy", shell::Action::Raised, &t)
-                                .child(shell::label(tr("Copy code").to_string()))
-                                .on_click(CodeAction::CopyCode.click(cx)),
-                        ),
-                )
-                .child(account_choice(&t, cx)),
-            Shown::Starting(what) => body.child(raised().child(
-                shell::text(theme::night::UI, shell::c(n.ink_soft)).child(tr(what).to_string()),
-            )),
-            Shown::Error(e) => body.child(
-                raised()
-                    .child(shell::text(theme::night::UI, shell::c(n.danger)).child(e.to_string())),
-            ),
-            Shown::Idle => body,
-        };
-        let main = match state {
-            Shown::Code(..) => Some(
-                shell::action("owner-open", shell::Action::Main, &t)
-                    .child(shell::label(tr("Open link").to_string()))
-                    .on_click(CodeAction::Open.click(cx)),
-            ),
-            Shown::Starting(_) => None,
-            Shown::Error(_) if !configured => None,
-            Shown::Error(_) if self.sign_in_needs_restart() => Some(
-                shell::action("owner-restart", shell::Action::Main, &t)
-                    .child(shell::label(tr("Restart now")))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.restart_for_sign_in(cx);
-                        cx.notify();
-                    })),
-            ),
-            _ => Some(
-                microsoft::sign_in_button("owner-sign-in", &t).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.sign_in_to_play();
-                        cx.notify();
-                    },
-                )),
-            ),
-        };
-        let waiting = matches!(state, Shown::Code(..)).then(|| {
-            shell::text(theme::night::CAPTION, shell::c(n.muted))
-                .relative()
-                .child(tr("Waiting for Microsoft… the window goes on by itself.").to_string())
-        });
-        let answers = div()
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .mt(px(14.))
-            .children(main)
-            .child(
-                shell::action("owner-later", shell::Action::Quiet, &t)
-                    .child(shell::label(tr("Not now").to_string()))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_owner_screen();
-                        cx.notify();
-                    })),
-            );
-        // Opaque: it sits over the page's content, not over the bare sky.
-        let card = plate::cut(
-            theme::night::PIXEL_CORNER,
-            2,
-            Some(plate::alpha(n.card, 0.98)),
-        )
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        // A set width: text measured at it wraps where it is drawn.
-        .w(px(560.))
-        .max_w_full()
-        .p(px(32.))
-        .child(body)
-        .child(answers)
-        .children(waiting);
-        let card = crate::a11y::dialog(
-            "owner-gate-card",
-            card.id("owner-gate-card"),
-            tr("Sign in to play"),
-        );
-        // The sky stays behind, dimmed: the sheet is over the launcher, not instead of it.
-        div()
-            .id("owner-gate")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .px(px(32.))
-            .py(px(24.))
-            .bg(plate::alpha(n.page, 0.8))
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .occlude()
-            .child(card)
+        self.glass_owner_screen(state, configured, cx)
     }
 
     /// The screen in the glass look: a dialog plate over the dimmed, blurred launcher (the
@@ -453,18 +281,9 @@ pub(super) fn sign_in_preview() -> bool {
 
 /// Both looks keep manual entry available beside the private-window shortcut.
 fn account_choice(t: &Theme, cx: &mut Context<Launcher>) -> Div {
-    let hint = if t.glass {
-        glass_ui::text(13., FontWeight::NORMAL, horizon_theme::glass::ink::QUIET)
-    } else {
-        shell::text(theme::night::CAPTION, shell::c(t.night.muted))
-    };
-    let quiet = |id: &'static str, label: &'static str| {
-        if t.glass {
-            glass_ui::quiet(id, label, 32., t).flex_grow_1()
-        } else {
-            shell::action(id, shell::Action::Quiet, t).child(shell::label(label))
-        }
-    };
+    let hint = glass_ui::text(13., FontWeight::NORMAL, horizon_theme::glass::ink::QUIET);
+    let quiet =
+        |id: &'static str, label: &'static str| glass_ui::quiet(id, label, 32., t).flex_grow_1();
     div()
         .mt(px(8.))
         .flex()

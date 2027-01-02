@@ -30,12 +30,6 @@ fn tone(status: &Status) -> Tone {
 
 impl Launcher {
     pub(super) fn glass_servers_page(&mut self, cx: &mut Context<Self>) -> Div {
-        let head = glass_ui::page_head(
-            tr("Servers"),
-            tr(
-                "Host a world for your friends with buttons and no commands. The same program runs on a rented server too.",
-            ),
-        );
         // The mockup always shows a server: the open one, else the first.
         if self.servers.open.is_none() {
             if let Some(first) = self.servers.list.first() {
@@ -61,17 +55,19 @@ impl Launcher {
             .gap(px(10.))
             .child(self.glass_server_list(cx))
             .children(open.is_some().then(|| self.glass_addresses(&status, cx)));
-        let mut page = div().flex().flex_col().child(head).child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(10.))
-                .child(main.flex_1().min_w_0())
-                .child(side),
-        );
-        // Sculk's banner right under the server, where it is seen without scrolling past the
-        // server's tabs (as before the glass look, under the page's actions).
-        page = page.children(self.glass_sculk(cx));
+        // Sculk's banner (sponsor) across the top of the page.
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .children(self.glass_sculk(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(main.flex_1().min_w_0())
+                    .child(side),
+            );
         if let Some(dir) = &open {
             page = page.child(self.glass_server_tabs(dir, &status, cx));
         }
@@ -325,12 +321,12 @@ impl Launcher {
                 .rounded(px(radius::ROW))
                 .bg(white(fill::ROW_HOVER))
                 .children(dot.map(|c| div().flex_none().size(px(7.)).rounded_full().bg(c)))
-                .child(
+                .children((!text.is_empty()).then(|| {
                     ui::text(14., FontWeight::NORMAL, ink::FULL)
                         .flex_1()
                         .min_w_0()
-                        .child(text),
-                )
+                        .child(text)
+                }))
         };
         let mut out = Vec::new();
         if let Some(label) = self.servers.busy.clone() {
@@ -349,7 +345,7 @@ impl Launcher {
             );
         }
         if let Some(p) = self.servers.problem.clone() {
-            let mut d = line(Some(ui::danger()), p.message.clone());
+            let mut d = line(None, String::new()).child(ui::error_line(p.message.clone()).flex_1());
             if let Some(fix) = p.fix {
                 let label = match &fix {
                     Fix::UsePort(port) => trf("Use port {port}", &[("port", &port.to_string())]),
@@ -376,9 +372,6 @@ impl Launcher {
                         })),
                 ),
             );
-        }
-        if let Some(n) = self.servers.note.clone() {
-            out.push(line(Some(ui::live()), n));
         }
         if running && !self.servers.restart_needed.is_empty() {
             let names: Vec<String> = self
@@ -458,7 +451,7 @@ impl Launcher {
                 .line_height(px(21.))
                 .text_color(white(ink::SOFT))
                 .children(lines);
-            self.servers.console_scroll.wrap(log, &t).into_any_element()
+            self.servers.console_scroll.wrap(log).into_any_element()
         };
         let send = ui::quiet("server-send", tr("Send"), 32., &t)
             .px(px(12.))
@@ -543,7 +536,7 @@ impl Launcher {
                     .max_w(px(460.))
                     .text_center()
                     .line_height(px(21.))
-                    .child(tr("No server yet. Create one: it takes a few seconds, and with the defaults (accept Minecraft's terms, press Create) you get a friends-only survival world.")),
+                    .child(tr("No server yet.")),
             );
         if let Some(p) = self.servers.problem.clone() {
             card = card.child(glass_home_lists::danger_line(p.message).relative());
@@ -816,43 +809,138 @@ impl Launcher {
             })
     }
 
-    /// Sculk's banner (sponsor, not in the mockup) on a glass card: "Partner" as the cards' small
-    /// headings, Hide once it has been on screen a while, the banner Sculk made.
+    /// Sculk's card (sponsor, not in the mockup), low and as wide as the page: its name, offer and
+    /// buttons on the left, its characters on the right, Hide once it has been on screen a while.
     fn glass_sculk(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         if self.settings.partner_hidden {
             return None;
         }
         let t = self.theme;
-        let width = 600.;
-        let mut head = div()
+        let blue = |a: f32| Hsla::from(gpui::rgb(0x5cc9f2)).opacity(a);
+        let hide = (self.settings.partner_seen_secs >= partner::SEEN_BEFORE_HIDE).then(|| {
+            // The banner is dark in both looks: its text can't follow the theme's ink.
+            let face = div()
+                .id("partner-servers-hide")
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(radius::CONTROL))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.1)))
+                .child(
+                    ui::text(13., FontWeight::NORMAL, ink::FULL)
+                        .text_color(gpui::white().opacity(0.7))
+                        .child(tr("Hide")),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.settings.partner_hidden = true;
+                    this.save_settings();
+                    cx.notify();
+                }));
+            let hide = crate::a11y::control(
+                SharedString::from("partner-servers-hide"),
+                crate::keyboard(face, &t),
+                gpui::Role::Button,
+                SharedString::from(tr("Hide")),
+            );
+            div().absolute().top(px(10.)).right(px(10.)).child(hide)
+        });
+        let action = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(34.))
+                .px(px(14.))
+                .rounded(px(radius::CONTROL))
+                .cursor_pointer()
+        };
+        let open = action("partner-servers")
+            .bg(blue(1.))
+            .hover(|s| s.bg(gpui::rgb(0x86d8f6)))
+            .child(
+                ui::text(14., FontWeight::MEDIUM, ink::FULL)
+                    .text_color(gpui::rgb(0x03131b))
+                    .child(tr("Get my server")),
+            )
+            .on_click(|_: &ClickEvent, _, cx| cx.open_url(partner::URL));
+        let code = action("partner-servers-code")
+            .border_1()
+            .border_dashed()
+            .border_color(blue(0.6))
+            .hover(|s| s.bg(blue(0.1)))
+            .child(ui::icon("copy-01", 16., blue(1.)))
+            .child(
+                ui::text(14., FontWeight::MEDIUM, ink::FULL)
+                    .text_color(gpui::white())
+                    .child(partner::CODE),
+            )
+            .on_click(|_: &ClickEvent, _, cx| {
+                copy_to_clipboard(cx, gpui::ClipboardItem::new_string(partner::CODE.into()));
+            });
+        let words = div()
             .relative()
             .flex()
-            .items_center()
-            .justify_between()
-            .child(ui::card_heading(tr("Partner")));
-        if self.settings.partner_seen_secs >= partner::SEEN_BEFORE_HIDE {
-            head = head.child(
-                button("partner-servers-hide", "Hide", Kind::Ghost, &t)
-                    .h(px(28.))
-                    .px(px(10.))
-                    .text_size(px(13.))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings.partner_hidden = true;
-                        this.save_settings();
-                        cx.notify();
-                    })),
+            .flex_col()
+            .items_start()
+            .px(px(20.))
+            .py(px(14.))
+            // Clear of the characters.
+            .pr(px(260.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(partner::wordmark(18.))
+                    .child(ui::card_heading(tr("Partner")).text_color(gpui::white().opacity(0.7))),
+            )
+            .child(
+                div()
+                    .mt(px(8.))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(6.))
+                    .child(
+                        ui::text(22., FontWeight::MEDIUM, ink::FULL)
+                            .text_color(gpui::white())
+                            .child(tr("Your Minecraft Server,")),
+                    )
+                    .child(
+                        ui::text(22., FontWeight::MEDIUM, ink::FULL)
+                            .text_color(gpui::rgb(0x5ccff5))
+                            .child(tr("24/7 Online.")),
+                    ),
+            )
+            .child(
+                ui::card_note(tr("Get your server now in under ~60 seconds!"))
+                    .text_color(gpui::white().opacity(0.7)),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(crate::keyboard(open, &t))
+                    .child(crate::keyboard(code, &t)),
             );
-        }
         Some(
-            glass::plate(radius::PANEL)
-                .mt(px(10.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .w(px(width + 40.))
-                .p(px(20.))
-                .child(head)
-                .child(partner::banner_image("partner-servers", width, &t).relative()),
+            div()
+                .relative()
+                .mb(px(10.))
+                .rounded(px(radius::PANEL))
+                .bg(gpui::rgb(0x0d1a26))
+                .child(
+                    partner::characters(150.)
+                        .absolute()
+                        .right(px(70.))
+                        .bottom_0(),
+                )
+                .child(words)
+                .children(hide),
         )
     }
 }
@@ -872,6 +960,7 @@ pub(super) fn glass_setting_row(
 ) -> Div {
     let note = match error {
         Some(e) => ui::card_note(e).text_color(gpui::rgb(horizon_theme::glass::DANGER)),
+        None if about.is_empty() => div(),
         None => ui::card_note(about).text_color(white(0.6)),
     };
     div()
@@ -906,37 +995,13 @@ pub(super) fn glass_setting_row(
 impl Launcher {
     /// A tab's section heading: the mockup's small card heading in the glass look.
     pub(super) fn tab_heading(&self, label: impl Into<SharedString>) -> Div {
-        if self.theme.glass {
-            return ui::card_heading(label);
-        }
-        text(theme::HEADING)
-            .text_color(self.theme.ink)
-            .child(label.into())
+        ui::card_heading(label)
     }
 
     /// A switch with its name and note: a `SettingRow` in the glass look, the switch first in
     /// the other.
     pub(crate) fn toggle_row(&self, name: &str, about: String, toggle: Stateful<Div>) -> Div {
-        let t = self.theme;
-        if t.glass {
-            return glass_setting_row(name, about, None, toggle.into_any_element());
-        }
-        div()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .child(toggle)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        text(theme::UI)
-                            .text_color(t.ink)
-                            .child(tr(name).to_string()),
-                    )
-                    .child(text(theme::CAPTION).text_color(t.muted).child(about)),
-            )
+        glass_setting_row(name, about, None, toggle.into_any_element())
     }
 
     /// A row of a tab's list (backups, banned players): the mockup's `ROW` text in the glass
@@ -948,10 +1013,6 @@ impl Launcher {
         detail: Option<AnyElement>,
         right: Option<AnyElement>,
     ) -> Div {
-        let t = self.theme;
-        if !t.glass {
-            return slot_row(lead, name, detail, right, &t);
-        }
         div()
             .flex()
             .items_center()

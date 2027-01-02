@@ -26,7 +26,7 @@ impl Launcher {
 
     /// The version Play starts. A Horizon instance with a missing pin has no playable build.
     pub(crate) fn selected(&self) -> Option<&String> {
-        match self.selected_instance().filter(|i| i.java.is_none()) {
+        match self.selected_instance() {
             Some(instance) => self.version_of(instance),
             None => self.launcher_version(),
         }
@@ -312,14 +312,7 @@ impl Launcher {
                 .bg(crate::glass_ui::scrim())
                 .child(crate::a11y::dialog(
                     "build-import-card",
-                    if t.glass {
-                        crate::glass_ui::dialog_plate(horizon_theme::glass::radius::MODAL)
-                    } else {
-                        plate(&t)
-                            .bg(t.surface)
-                            .rounded(px(16.))
-                            .shadow_lg()
-                    }
+                    crate::glass_ui::dialog_plate(horizon_theme::glass::radius::MODAL)
                     .id("build-import-card")
                     .w(px(520.))
                     .p(px(28.))
@@ -380,14 +373,6 @@ impl Launcher {
                     tr("Import an unsigned build?"),
                 )),
         )
-    }
-
-    /// Prepares the selected version, its Minecraft files from the player's install or, for an
-    /// owner who asks, from Mojang.
-    pub(crate) fn prepare(&mut self, from: backend::MinecraftFrom) {
-        if let Some(tag) = self.selected().cloned() {
-            self.prepare_version(tag, from);
-        }
     }
 
     /// Whether `tag`, and the version whose files it prepares (a native build's base), are still
@@ -457,6 +442,9 @@ impl Launcher {
     }
 
     pub(super) fn prepare_and_play(&mut self) {
+        if self.waiting_for_switches() {
+            return;
+        }
         if self.pending_build_import.is_some() || self.play_blocked_by_migration() {
             return;
         }
@@ -525,6 +513,9 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
+        if self.waiting_for_switches() {
+            return;
+        }
         if self.picker.builds.busy() || self.pending_build_import.is_some() {
             return;
         }
@@ -540,22 +531,6 @@ impl Launcher {
                 return;
             }
         };
-        if instance.java.is_some() {
-            // Mojang's game: no Horizon version or preparation, only no game in its way.
-            // It joins a server; a friend's code and opening a world are Horizon's.
-            self.joining = None;
-            let server = self
-                .quick_play
-                .take()
-                .filter(|(flag, _)| *flag == "--server")
-                .map(|(_, ip)| ip);
-            if self.selected_game_busy() {
-                return;
-            }
-            self.starting_pack = None;
-            self.start_java(instance, server);
-            return;
-        }
         if self.play_blocked_by_migration() {
             return;
         }
@@ -578,59 +553,6 @@ impl Launcher {
         }
         self.starting_pack = None;
         self.start_client(tag, Some(instance.id));
-    }
-
-    /// Starts a Java instance's Minecraft, joining `server` if given: its files and Java first
-    /// (downloaded the first time, their lines in the log), then `drain` starts the game when
-    /// the command arrives.
-    pub(crate) fn start_java(&mut self, instance: instances::Instance, server: Option<String>) {
-        if self.pending_build_import.is_some() {
-            return;
-        }
-        if self.plays_in(&instance.home) {
-            self.client_error = Some(folder_in_use());
-            return;
-        }
-        if !self.put_game_behind() {
-            return;
-        }
-        self.client_error = None;
-        self.crash = None;
-        self.client_stop_pressed = false;
-        self.prepare_log.clear();
-        self.client_log_incomplete = false;
-        self.client_started =
-            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
-        self.starting_client = Some(instance.id.clone());
-        self.starting_instance = Some(instance.id.clone());
-        let stop = self.pre_launch_stop_for(&instance.launch);
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let log = |line: String| {
-                let _ = tx.send(Msg::Line(Job::Client, line));
-            };
-            let cmd = backend::java_game(&instance, server.as_deref(), &log).and_then(|mut cmd| {
-                let vars = instance.vars(cmd.get_program());
-                cmd.envs(vars.iter().map(|(k, v)| (k, v)));
-                let launch = &instance.launch;
-                Ok((
-                    horizon_launcher::launch::wrap_stoppable(cmd, launch, &stop)?,
-                    vars,
-                ))
-            });
-            // Started here, not in the window (#17333): see the Horizon start's thread.
-            let started = cmd.and_then(|(cmd, vars)| {
-                backend::start_game(cmd, &stop, &tx).map(|started| (started, vars))
-            });
-            let (started, vars) = match started {
-                Ok((started, vars)) => (Ok(started), vars),
-                Err(e) => (Err(e), Vec::new()),
-            };
-            backend::hand_over(started, |started| {
-                let game = started.map(|launched| (launched, vars));
-                play_step::send_now(&tx, Msg::JavaGame(instance.id, instance.home, game))
-            });
-        });
     }
 
     /// Whether the start under way can be stopped for its instance's pre-launch command, which
@@ -692,10 +614,9 @@ impl Launcher {
     }
 
     /// Whether the selected instance's version can start now, from a shortcut (a server's Join,
-    /// a world's Play, a friend's code): Horizon's only, never a Java instance.
+    /// a world's Play, a friend's code).
     pub(crate) fn can_start_selected(&self) -> bool {
-        self.selected_instance().is_none_or(|i| i.java.is_none())
-            && self.selected().is_some_and(|tag| self.can_start(tag))
+        self.selected().is_some_and(|tag| self.can_start(tag))
     }
 
     /// Starts Play's request after its version was prepared, once nothing else is starting:
@@ -741,18 +662,6 @@ impl Launcher {
             }
         }
         true
-    }
-
-    /// Whether a server's Join starts the selected instance now: a Java instance too, as Play
-    /// would (no game in its way).
-    pub(crate) fn can_join_selected(&self) -> bool {
-        if self.pending_build_import.is_some() {
-            return false;
-        }
-        match self.selected_instance() {
-            Some(i) if i.java.is_some() => !self.selected_game_busy(),
-            _ => self.can_start_selected(),
-        }
     }
 
     /// If migration could not save a pin, starting Latest could upgrade a held world.
@@ -1288,27 +1197,6 @@ impl Launcher {
         self.sign_in_state = None;
         self.sign_in_target = None;
         self.sign_in_restart_failed = None;
-    }
-
-    pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = paths.await {
-                if let Some(path) = paths.pop() {
-                    let _ = this.update(cx, |this, cx| {
-                        this.settings.minecraft_dir = Some(path);
-                        this.save_settings();
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
     }
 }
 
