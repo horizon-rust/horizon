@@ -893,6 +893,57 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
+/// macOS 26 (Tahoe) draws SF Symbol icons beside standard menu items; earlier versions keep the
+/// classic icon-free menu bar.
+#[cfg(target_os = "macos")]
+fn shows_menu_icons(major_version: isize) -> bool {
+    major_version >= 26
+}
+
+/// Attaches the system `gearshape` SF Symbol to the app menu's Settings item on macOS 26+.
+/// `gpui-fast` has no menu-item icon field, so we patch the live `NSMenuItem` after `set_menus`.
+/// On macOS 27+, AppKit defaults menu-item images to Automatic and hides them unless
+/// `preferredImageVisibility` is set to `NSMenuItemImageVisibilityVisible` (1).
+#[cfg(target_os = "macos")]
+fn set_settings_menu_icon() {
+    use objc2::{msg_send, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{NSProcessInfo, NSString};
+
+    let major = NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion;
+    if !shows_menu_icons(major) {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(settings_item) = app
+        .mainMenu()
+        .and_then(|bar| bar.itemAtIndex(0))
+        .and_then(|app_item| app_item.submenu())
+        .and_then(|menu| menu.itemAtIndex(0))
+    else {
+        return;
+    };
+    let name = NSString::from_str("gearshape");
+    if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None) {
+        icon.setTemplate(true);
+        settings_item.setImage(Some(&icon));
+        if major >= 27 {
+            const NSMENU_ITEM_IMAGE_VISIBILITY_VISIBLE: isize = 1;
+            let _: () = unsafe {
+                msg_send![
+                    &*settings_item,
+                    setPreferredImageVisibility: NSMENU_ITEM_IMAGE_VISIBILITY_VISIBLE
+                ]
+            };
+        }
+    }
+}
+
 mod startup;
 
 fn main() {
@@ -1331,6 +1382,14 @@ mod tests {
         let failed = SignInState::Done(Err("Sign-in cancelled".into()));
         assert!(sign_in_change(&mut shown, failed.clone()).is_some());
         assert!(sign_in_change(&mut shown, failed).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_icons_only_show_on_macos_26_and_newer() {
+        assert!(!super::shows_menu_icons(15));
+        assert!(super::shows_menu_icons(26));
+        assert!(super::shows_menu_icons(27));
     }
 
     #[test]
