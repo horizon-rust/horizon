@@ -744,7 +744,7 @@ impl Game<'_> {
         self.attack_ticks = 0;
         self.post_piercing_attack();
         if hit {
-            self.play_own_at_feet(kinetic.hit_sound);
+            self.play_at_feet(kinetic.hit_sound);
         }
         self.keep_player_stabs(kinetic, false, hit, on_players);
         // swingAndResetAttackStrength (ServerPlayer): a swing that starts

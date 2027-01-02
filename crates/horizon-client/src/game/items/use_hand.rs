@@ -18,14 +18,6 @@ impl Game<'_> {
         }
     }
 
-    /// The swing of a mod's answer to a use.
-    pub(in crate::game) fn swing_for(&mut self, answer: mod_api::InteractionResult) {
-        self.swing_arm();
-        if answer == mod_api::InteractionResult::SuccessServer {
-            self.server_swings += 1;
-        }
-    }
-
     /// `FireChargeItem.useOn` plays `playSound(null, …)`, the user hears the server's;
     /// `FlintAndSteelItem.useOn` plays `playSound(player, …)`.
     pub(in crate::game) fn play_fire_starter_sound(
@@ -100,7 +92,7 @@ impl Game<'_> {
                     if answer.consumes_action() || answer == Answer::Fail =>
                 {
                     if matches!(answer, Answer::Success | Answer::SuccessServer) {
-                        self.swing_for(answer);
+                        self.swing_arm();
                     }
                     self.use_failed = answer == Answer::Fail;
                     return Ok(true);
@@ -118,7 +110,7 @@ impl Game<'_> {
             && answer != Answer::Pass
         {
             if matches!(answer, Answer::Success | Answer::SuccessServer) {
-                self.swing_for(answer);
+                self.swing_arm();
             }
             self.use_failed = answer == Answer::Fail;
             return Ok(answer.consumes_action() || answer == Answer::Fail);
@@ -457,7 +449,7 @@ impl Game<'_> {
             if answer.consumes_action() {
                 self.trigger_block("minecraft:item_used_on_block", hit.pos, before);
                 if matches!(answer, Answer::Success | Answer::SuccessServer) {
-                    self.swing_for(answer);
+                    self.swing_arm();
                 }
                 return Ok(true);
             }

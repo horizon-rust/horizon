@@ -1977,8 +1977,6 @@ struct Game<'a> {
     /// Swings of uses whose client predicts them (`SwingSource.PREDICTED`):
     /// a server does not send these back to the player who swung.
     predicted_swings: u32,
-    /// Swings a mod's `SuccessServer` answer named: sent back whatever the item.
-    server_swings: u32,
     /// How many blocks `BlockItem.place` has set, for whoever ran a use to tell a placement from
     /// a block the use changed.
     blocks_placed: u32,

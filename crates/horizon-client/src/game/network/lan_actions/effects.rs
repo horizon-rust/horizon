@@ -237,55 +237,11 @@ impl Game<'_> {
         });
     }
 
-    /// Whether the guest's own client is told of the swing of a use: vanilla does so for a
-    /// `SwingSource.SERVER_ONLY` result alone (the items and blocks named here), a client swings by itself for every
-    /// other one and would swing twice. Horizon's client predicts no use and is always told.
-    pub(super) fn swings_back(&self, gi: usize, hand: Hand, clicked: Option<[i32; 3]>) -> bool {
-        let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guests.get(gi)) else {
-            return false;
-        };
-        if g.is_horizon() {
-            return true;
-        }
-        let held = if hand == Hand::Off {
-            g.offhand.as_ref()
-        } else {
-            g.inventory.get(g.selected).and_then(Option::as_ref)
-        };
-        let item = held.map_or("", |s| s.item.trim_start_matches("minecraft:"));
-        // A thrown eye; one set into a frame is a predicted swing.
-        if matches!(item, "carrot_on_a_stick" | "warped_fungus_on_a_stick")
-            || (item == "ender_eye" && clicked.is_none())
-        {
-            return true;
-        }
-        let Some([x, y, z]) = clicked else {
-            return false;
-        };
-        let block = self.res.facts().get(self.world.block(x, y, z));
-        // Charging an anchor is a predicted swing; on a full one glowstone sets the spawn, which is not.
-        if item == "glowstone"
-            && block.has_class("RespawnAnchorBlock")
-            && self.anchor_charges(self.world.block(x, y, z)) < 4
-        {
-            return false;
-        }
-        matches!(item, "bone_meal" | "lead")
-            || [
-                "AbstractBedBlock",
-                "CampfireBlock",
-                "LightBlock",
-                "RespawnAnchorBlock",
-                "ShelfBlock",
-                "SignBlock",
-                "VaultBlock",
-            ]
-            .iter()
-            .any(|class| block.has_class(class))
-    }
-
     /// A use the server ran swung the guest's hand: their own client is told
-    /// too (`swing(hand, true)`), where `swings_back` says so.
+    /// too (`swing(hand, true)` for a SwingSource.SERVER result). Horizon's
+    /// client does not run uses itself, so it does not predict the swing; a
+    /// client that did (a block placed) is still in the first half of its
+    /// swing and ignores it (`SwingState.startIfAble`).
     pub(super) fn lan_swing_back(&mut self, conn: u32, swung: Option<bool>) {
         let Some(host) = self.lan.as_ref() else {
             return;
@@ -351,84 +307,5 @@ impl Game<'_> {
                     .broadcast_near(at, 128.0, &packet, Some(owner.conn));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod swing_back_tests {
-    use crate::game::{Game, native_guest_turn_tests::with_guests};
-    use horizon_client::chunk::Chunk;
-    use horizon_client::first_person::Hand;
-    use horizon_client::items::ItemStack;
-    use std::sync::Arc;
-
-    const POS: [i32; 3] = [2, 64, 3];
-
-    fn holds(game: &mut Game<'_>, item: &str) -> usize {
-        let hub = &mut game.lan.as_mut().unwrap().hub;
-        let gi = hub.guests.iter().position(|g| g.conn == 13).unwrap();
-        hub.update_guest(13, |g| {
-            let selected = g.selected;
-            g.inventory[selected] = Some(ItemStack::new(item, 1));
-        });
-        gi
-    }
-
-    fn place(game: &mut Game<'_>, name: &str, charges: Option<u8>) {
-        let registry = &game.pack.assets.registry;
-        let mut state = registry.default_state(name).unwrap();
-        if let Some(charges) = charges {
-            let mut value = registry.state(state).unwrap().clone();
-            value
-                .properties
-                .insert("charges".into(), charges.to_string());
-            state = registry.resolve(&value).unwrap();
-        }
-        game.world.set(POS[0], POS[1], POS[2], state).unwrap();
-    }
-
-    /// Vanilla sends the user a swing for a `SwingSource.SERVER` result alone.
-    #[test]
-    #[ignore = "daily"]
-    fn only_server_swings_are_sent_back() {
-        with_guests(|game| {
-            let chunk = Arc::new(Chunk::empty(0, 0));
-            game.world.chunks.insert((0, 0), chunk);
-            for (item, block, charges, told) in [
-                ("minecraft:ender_eye", None, None, true),
-                (
-                    "minecraft:ender_eye",
-                    Some("minecraft:end_portal_frame"),
-                    None,
-                    false,
-                ),
-                ("minecraft:stick", None, None, false),
-                ("minecraft:bone_meal", Some("minecraft:stone"), None, true),
-                ("minecraft:stone", Some("minecraft:oak_sign"), None, true),
-                ("minecraft:stone", Some("minecraft:stone"), None, false),
-                (
-                    "minecraft:glowstone",
-                    Some("minecraft:respawn_anchor"),
-                    Some(0),
-                    false,
-                ),
-                (
-                    "minecraft:glowstone",
-                    Some("minecraft:respawn_anchor"),
-                    Some(4),
-                    true,
-                ),
-            ] {
-                if let Some(name) = block {
-                    place(game, name, charges);
-                }
-                let gi = holds(game, item);
-                assert_eq!(
-                    game.swings_back(gi, Hand::Main, block.map(|_| POS)),
-                    told,
-                    "{item} on {block:?} {charges:?}"
-                );
-            }
-        });
     }
 }

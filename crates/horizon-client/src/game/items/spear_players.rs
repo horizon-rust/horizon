@@ -444,7 +444,7 @@ impl Game<'_> {
         if batch.charge {
             self.spear_hit_feedback(&batch.kinetic);
         } else {
-            self.play_own_at_feet(batch.kinetic.hit_sound);
+            self.play_at_feet(batch.kinetic.hit_sound);
         }
     }
 }

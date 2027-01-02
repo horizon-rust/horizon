@@ -1240,8 +1240,6 @@ impl Game<'_> {
             }
             let logged = self.world.block_log.as_ref().map_or(0, Vec::len);
             let heard = self.audio.capture.as_ref().map_or(0, Vec::len);
-            // Asked before the use, which may take the stack or change the block.
-            let tells = self.swings_back(gi, hand, Some(hit.pos));
             let used = self
                 .as_guest_at(gi, conn, |g| {
                     let attempt = g.was_block_placement_attempt(hand);
@@ -1250,7 +1248,6 @@ impl Game<'_> {
                     g.guest_use = Some(GuestUse::OnBlock(hand));
                     let swings = g.swings_started;
                     let predicted = g.predicted_swings;
-                    let named = g.server_swings;
                     // A route that never reaches `use_hand` leaves this as it was.
                     let failed_before = std::mem::replace(&mut g.use_failed, false);
                     let (consumed, failed) = g.with_block_use_original(hand, |g| {
@@ -1264,9 +1261,7 @@ impl Game<'_> {
                     (g.forced_hit, g.guest_use) = saved;
                     reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
                     (
-                        g.swings_started != swings
-                            && g.predicted_swings == predicted
-                            && (tells || g.server_swings != named),
+                        g.swings_started != swings && g.predicted_swings == predicted,
                         consumed,
                         attempt,
                         failed,
@@ -1372,7 +1367,6 @@ impl Game<'_> {
         let placed = self.blocks_placed;
         let logged = self.world.block_log.as_ref().map_or(0, Vec::len);
         let heard = self.audio.capture.as_ref().map_or(0, Vec::len);
-        let tells = self.swings_back(gi, hand, None);
         let used = self
             .as_guest_at(gi, conn, |g| {
                 // A horn's sound, inline instruments included.
@@ -1384,14 +1378,11 @@ impl Game<'_> {
                 g.guest_use = Some(GuestUse::Item(hand));
                 let swings = g.swings_started;
                 let predicted = g.predicted_swings;
-                let named = g.server_swings;
                 let consumed = matches!(g.use_item(), Ok(Some(_)));
                 g.guest_use = saved;
                 reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
                 (
-                    g.swings_started != swings
-                        && g.predicted_swings == predicted
-                        && (tells || g.server_swings != named),
+                    g.swings_started != swings && g.predicted_swings == predicted,
                     horn,
                     consumed,
                 )

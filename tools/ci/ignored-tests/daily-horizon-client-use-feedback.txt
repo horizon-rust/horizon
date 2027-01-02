@@ -2,4 +2,3 @@
 horizon-client game::bucket_empty::guest_sound_source_tests::a_guests_bucket_fill_is_not_sent_back_to_the_guest lib daily resources
 horizon-client game::bucket_empty::guest_sound_source_tests::a_guests_fire_charge_is_sent_to_the_guest_too lib daily resources
 horizon-client game::bucket_empty::guest_sound_source_tests::a_guests_spear_use_is_not_sent_back_to_the_guest lib daily resources
-horizon-client game::lan_actions::effects::swing_back_tests::only_server_swings_are_sent_back lib daily resources
