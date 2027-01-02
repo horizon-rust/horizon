@@ -92,6 +92,20 @@ where
         self.surface_levels.clear();
         self.carver_cache.clear();
     }
+    fn gpu_parts(&self) -> Result<gpu::Parts<'_>, String> {
+        self.gpu_level()
+    }
+    fn gpu_prepare(&self, worker: &mut WorkerState, pos: ChunkPos) -> Option<gpu::Prepared> {
+        self.gpu_prepare_chunk(worker, pos)
+    }
+    fn gpu_proto(
+        &self,
+        tile: &gpu::Tile,
+        pos: ChunkPos,
+        prepared: gpu::Prepared,
+    ) -> Result<ProtoChunk, GeneratorError> {
+        self.gpu_proto_chunk(tile, pos, prepared)
+    }
     fn cache_census(&self) -> CacheCensus {
         let (biome_chunks, biome_bytes) = self.biome_cache.census();
         let (start_chunks, start_lists) = self
@@ -376,6 +390,39 @@ where
             radius,
             skip,
         )
+    }
+    fn camp_map_candidates(&self, center: ChunkPos) -> Vec<ChunkPos> {
+        let Some(state) = &self.structures else {
+            return Vec::new();
+        };
+        let registry = &state.registry;
+        let Some(set) = registry
+            .sets
+            .iter()
+            .find(|set| set.name == "minecraft:abandoned_camp")
+        else {
+            return Vec::new();
+        };
+        let Some(spacing) = set.spacing() else {
+            return Vec::new();
+        };
+        // Never invoke a mod's placement callbacks speculatively. Use only the
+        // original seed: a salted frontier can leave older chunks on that grid.
+        if !registry.can_batch_spread(set) {
+            return Vec::new();
+        }
+        // All eight camp destinations share one radius-50 spread. Visit
+        // nearby cells first so a search during startup can use a prefix.
+        spiral_around(50)
+            .filter_map(|[dx, dz]| {
+                registry.potential_chunk(
+                    set,
+                    self.seed,
+                    center.x + spacing * dx,
+                    center.z + spacing * dz,
+                )
+            })
+            .collect()
     }
     fn set_old_world(&self, world: Arc<dyn super::super::blending::OldWorld>) {
         let _ = self.old_world.set(world);

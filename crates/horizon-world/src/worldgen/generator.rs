@@ -211,6 +211,8 @@ pub struct ProtoChunk {
 /// The seed-independent resources, at the path the internals list names.
 pub mod data;
 pub use data::{GeneratorData, TectonicWorldgenSettings};
+#[doc(hidden)]
+pub mod gpu;
 #[cfg(test)]
 use data::{RING_CACHE_LIMIT, build_tags};
 mod noise_settings;
@@ -337,6 +339,7 @@ struct PipelineCore<R: RandomSource> {
     feature_seed_salt: std::sync::atomic::AtomicI64,
     /// The noise settings' `debug_functions`: label and sampler.
     debug_density: Vec<(String, Arc<dyn DensitySampler>)>,
+    corner_densities: BTreeMap<String, Arc<dyn DensitySampler>>,
     spawn_position: std::sync::OnceLock<[i32; 2]>,
     /// A superflat world: its layers stand where the noise terrain would.
     flat: Option<FlatLayers>,
@@ -551,6 +554,15 @@ trait SeededPipeline: Send + Sync {
     }
     /// Empty the caches that only spare work ([`OverworldGenerator::release_caches`]).
     fn release_caches(&self) {}
+    /// [`OverworldGenerator::gpu_parts`].
+    fn gpu_parts(&self) -> Result<gpu::Parts<'_>, String>;
+    fn gpu_prepare(&self, worker: &mut WorkerState, pos: ChunkPos) -> Option<gpu::Prepared>;
+    fn gpu_proto(
+        &self,
+        tile: &gpu::Tile,
+        pos: ChunkPos,
+        prepared: gpu::Prepared,
+    ) -> Result<ProtoChunk, GeneratorError>;
     /// The exact `end_island_decorated` origins in a chunk, without terrain.
     fn end_island_origins(&self, chunk: ChunkPos) -> Vec<[i32; 3]>;
     fn sea_level(&self) -> i32;
@@ -654,6 +666,7 @@ trait SeededPipeline: Send + Sync {
         radius: i32,
         skip: &dyn Fn(&str, ChunkPos) -> bool,
     ) -> Option<(String, [i32; 3])>;
+    fn camp_map_candidates(&self, center: ChunkPos) -> Vec<ChunkPos>;
     /// The chunks an older version generated, for `Blender.of`.
     fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>);
     /// Optional server salt mixed into placed-feature decoration seeding (`0` = vanilla).
@@ -787,6 +800,11 @@ impl OverworldGenerator {
     /// Install before workers run, so every cache miss can consult the save before generation.
     pub fn set_saved_starts(&self, source: Arc<SavedStructureStarts>) {
         self.pipeline.set_saved_starts(source);
+    }
+    /// Storage hints only. These chunks need not contain a start, and a
+    /// search must still consider candidates outside this window.
+    pub fn camp_map_candidates(&self, center: ChunkPos) -> Vec<ChunkPos> {
+        self.pipeline.camp_map_candidates(center)
     }
     /// Install optional random-spread seed selection before workers run.
     pub fn set_spread_seed(

@@ -47,11 +47,10 @@ impl Game<'_> {
         }
     }
     fn run_function_by_id(&mut self, id: &str, args: Option<&Tag>, source: Source) {
-        self.exec.commands = 0;
         if let Some(f) = self.fns.store.functions.get(id).cloned() {
             // `ServerFunctionManager.execute` logs a function that failed to
             // instantiate or run; its lines' own failures stay silent.
-            if let Err(e) = self.run_function(&f, args, source) {
+            if let Err(e) = self.with_command_frame(|game| game.run_function(&f, args, source)) {
                 log::warn!(
                     "Horizon: failed to run function {id}: {}",
                     e.message.plain()
@@ -84,7 +83,12 @@ impl Game<'_> {
             .permission
             .replace(horizon_client::command::vanilla::GAMEMASTERS);
         let callback = self.exec.callback.take();
-        let result = self.run_function(&function, None, source);
+        // A command that grants it has its own execution; a grant outside of one starts a new one.
+        let result = if self.exec.commands == 0 {
+            self.with_command_frame(|game| game.run_function(&function, None, source))
+        } else {
+            self.run_function(&function, None, source)
+        };
         self.exec.callback = callback;
         self.fns.permission = permission;
         if let Err(error) = result {
@@ -112,10 +116,24 @@ impl Game<'_> {
                 &[&f.id, &horizon_client::text::Text::tr(key, &args).plain()],
             )
         };
-        let lines = f.instantiate(args).map_err(|(key, a)| failure(&key, &a))?;
-        if let Err((key, a)) = self.parse_macro_lines(f, &lines) {
-            return Err(failure(&key, &a));
-        }
+        // A macro function substitutes its arguments and pre-parses the
+        // substituted `$` lines. A plain function's `instantiate` would only
+        // clone its lines, so the loop below borrows them instead; a `$` line
+        // without parameters cannot come from `parse_function`, and a
+        // programmatically built one keeps the old substitution path.
+        let mut substituted = if f.is_macro()
+            || f.lines
+                .iter()
+                .any(|l| matches!(l, datapack::FunctionLine::Macro(_)))
+        {
+            let lines = f.instantiate(args).map_err(|(key, a)| failure(&key, &a))?;
+            if let Err((key, a)) = self.parse_macro_lines(f, &lines) {
+                return Err(failure(&key, &a));
+            }
+            Some(lines)
+        } else {
+            None
+        };
         // `CallFunction.execute` queues the body one frame deeper with no depth
         // limit; vanilla only stops it at the command quota
         // (`ExecutionContext.runCommandQueue`). Here each call is a native
@@ -130,14 +148,16 @@ impl Game<'_> {
         // the `inline(never)`s in `commands`), and only a release build shows it.
         const FUNCTION_CALL_STACK_BYTES: usize = 16 * 1024;
         const MAX_FUNCTION_DEPTH: usize =
-            horizon_guest_stack::GUEST_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
+            horizon_guest_stack::SERVER_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
         if self.exec.functions.len() >= MAX_FUNCTION_DEPTH {
             return Ok(Outcome::NoReturn);
         }
         self.exec.functions.push(f.id.clone());
+        let frame = self.hold_sources();
         let outer = self.exec.returned.take();
         // A pick made for the command that called the function is not the pick of its lines' selectors.
         let pins = std::mem::take(&mut self.exec.pins);
+        let reach = self.exec.reach.take();
         // Its lines' own `store`s are called as they run, wherever its caller's results go.
         let held = self.exec.held_stores.take();
         let elsewhere = std::mem::take(&mut self.exec.stores_elsewhere);
@@ -147,27 +167,41 @@ impl Game<'_> {
             store: None,
             ..source
         };
-        for line in lines {
-            let _ = self.execute_line(&line, inner);
+        for (index, entry) in f.lines.iter().enumerate() {
+            let owned;
+            let line = match &mut substituted {
+                Some(lines) => {
+                    // Consume each substituted line so a recursive call does not
+                    // retain its caller's completed strings, as the previous
+                    // consuming loop released them while iterating.
+                    owned = std::mem::take(&mut lines[index]);
+                    owned.as_str()
+                }
+                None => match entry {
+                    datapack::FunctionLine::Command(c) => c.as_str(),
+                    datapack::FunctionLine::Macro(_) => {
+                        unreachable!("a `$` line takes the substituted path above")
+                    }
+                },
+            };
+            let pending = self.level_teleports.len();
+            let _ = self.execute_line(line, inner);
+            self.finish_function_guest_travel(pending);
             if self.exec.returned.is_some() {
                 break;
             }
-            if self.exec.commands
-                > self
-                    .ui
-                    .rules
-                    .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
-                    .max(1) as u32
-            {
+            if self.exec.commands > self.command_limit() {
                 break;
             }
         }
         self.ui.registries.permission = level;
         let returned = std::mem::replace(&mut self.exec.returned, outer);
         self.exec.pins = pins;
+        self.exec.reach = reach;
         self.exec.held_stores = held;
         self.exec.stores_elsewhere = elsewhere;
         self.exec.functions.pop();
+        self.release_sources(frame);
         Ok(match returned {
             None => Outcome::NoReturn,
             Some(Some(v)) => Outcome::Value(v),
@@ -210,7 +244,7 @@ impl Game<'_> {
         self.ui.dispatcher.0.clone()
     }
     /// The functions a `FunctionArgument` names: a function or a tag.
-    pub(in crate::game) fn functions_named(&mut self, name: &str) -> R<Vec<Function>> {
+    pub(in crate::game) fn functions_named(&mut self, name: &str) -> R<Vec<Arc<Function>>> {
         match name.strip_prefix('#') {
             // `FunctionArgument`'s lookup: an unknown tag, or one
             // `TagLoader.tryBuildTag` refused (a missing required member),
@@ -250,10 +284,18 @@ impl Game<'_> {
         let source = self.command_source.unwrap_or_else(|| self.player_source());
         let mut out = Vec::new();
         for f in functions {
-            let result = match self.run_function(&f, args, source)? {
-                Outcome::NoReturn => None,
-                Outcome::Value(v) => Some(v),
-                Outcome::Fail => Some(0),
+            let result = match self.run_function(&f, args, source) {
+                Ok(Outcome::NoReturn) => None,
+                Ok(Outcome::Value(v)) => Some(v),
+                Ok(Outcome::Fail) => Some(0),
+                // `scheduleFunctionConditionsAndTest` only reports a function it can't
+                // instantiate, never seen after a fork: those before it run, those after it
+                // don't, and the condition is tested on their fallthrough.
+                Err(e) if e.key == "commands.function.instantiationFailure" => {
+                    out.push(None);
+                    break;
+                }
+                Err(e) => return Err(e),
             };
             out.push(result);
             // `ExecuteCommand.addIsolatedCall` queues the tag's functions with
@@ -334,7 +376,7 @@ impl Game<'_> {
         Ok(Some(FunctionCall { functions, args }))
     }
     /// `FunctionCommand.FunctionCustomExecutor.runGuarded`: send the existing start reply.
-    fn start_function_call(&mut self, functions: &[Function]) {
+    fn start_function_call(&mut self, functions: &[Arc<Function>]) {
         let message = if functions.len() == 1 {
             Text::translate(
                 "commands.function.scheduled.single",
@@ -413,11 +455,7 @@ impl Game<'_> {
         if name.starts_with('#') || self.fns.store.functions.get(name)?.is_macro() {
             return None;
         }
-        let limit = self
-            .ui
-            .rules
-            .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
-            .max(1) as u32;
+        let limit = self.command_limit();
         if sources.len() > limit.saturating_sub(self.exec.commands) as usize {
             return None;
         }

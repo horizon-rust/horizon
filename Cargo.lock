@@ -2976,6 +2976,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-gpu-compute"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "log",
+]
+
+[[package]]
+name = "horizon-gpu-terrain"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "horizon-core",
+ "horizon-gpu-compute",
+ "horizon-world",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "horizon-guest-stack"
 version = "0.1.0"
 dependencies = [
@@ -3582,6 +3602,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "socket2 0.5.10",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

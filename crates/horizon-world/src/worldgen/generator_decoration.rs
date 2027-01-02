@@ -334,7 +334,7 @@ impl Decoration {
             .entry(name.to_owned())
             .or_insert_with(|| {
                 self.catalog
-                    .placed_feature_with_blocks(&Value::from(name).to_string(), &self.bindings)
+                    .placed_holder(name, &self.bindings)
                     .ok()
                     .map(Arc::new)
             })
@@ -1008,8 +1008,7 @@ impl DecorationWorld for World<'_> {
         let mut seen = [0u64; 128];
         let mut seen_spill = Vec::new();
         let mut last = None;
-        let mut section = 0;
-        while let Some(values) = biomes.section(section) {
+        for values in biomes.distinct_sections() {
             for &id in values {
                 if last == Some(id) {
                     continue;
@@ -1026,7 +1025,6 @@ impl DecorationWorld for World<'_> {
                     seen_spill[spill_word] |= 1 << (id.0 % 64);
                 }
             }
-            section += 1;
         }
         let count = seen
             .iter()
@@ -1932,6 +1930,22 @@ impl PlacementContext for World<'_> {
             .is_some_and(|w| w >> (feature.0 % 64) & 1 != 0))
     }
     fn block_state(&mut self, position: [i32; 3]) -> Result<BlockStateId, PlacementQueryError> {
+        // WorldGenRegion reaches past the nine chunks held here, to chunks with no
+        // terrain yet: a wide piece's processors read every block of its template.
+        if self
+            .region
+            .chunk(position[0] >> 4, position[2] >> 4)
+            .is_err()
+        {
+            let built = (self.region.min_y()?..=self.region.max_y()?).contains(&position[1]);
+            let air = if built {
+                "minecraft:air"
+            } else {
+                "minecraft:void_air"
+            };
+            let registry = self.decoration.bindings.registry();
+            return Ok(registry.default_state(air).unwrap());
+        }
         self.region.block_state(position)
     }
     /// TerrainRegion::block_matches_tag (the region holds the same tag
@@ -1967,6 +1981,11 @@ impl PlacementContext for World<'_> {
         self.region.min_y()
     }
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Result<i32, PlacementQueryError> {
+        // An empty chunk's heightmaps sit at the bottom: gravity processors
+        // ask for columns as far out as the reads above.
+        if self.region.chunk(x >> 4, z >> 4).is_err() {
+            return self.region.min_y();
+        }
         self.region.height(kind, x, z)
     }
     /// OreFeature's search for a column under its blob, without a trait call

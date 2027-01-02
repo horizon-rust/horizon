@@ -197,6 +197,32 @@ fn cart_index_finds_what_a_scan_finds() {
     }
     assert!(index.carts.is_some(), "the index was used");
 }
+/// The cart grid stays while nothing writes the cart list, and a cart written since (moved, as
+/// an ordered tick could) is found where it is now.
+#[test]
+fn a_cart_written_since_the_grid_was_built_is_found() {
+    use super::{CartIndex, CartKind, Minecart, forget_written_carts};
+    let mut carts = horizon_client::join_seq::JoinList::<Minecart>::default();
+    for (id, x) in [(1, 0.5), (2, 40.5)] {
+        carts.push(Minecart::new(
+            id,
+            CartKind::Rideable,
+            Vec3::new(x, 64.0, 0.5),
+        ));
+    }
+    let area = carts[0].bounds().inflate(Vec3::new(0.2, 0.0, 0.2));
+    let mut index = CartIndex::default();
+    let mut near = Vec::new();
+    assert!(index.carts_near(&carts, 0, area, &mut near));
+    assert_eq!(near, [0]);
+    let written = carts.stamp();
+    forget_written_carts(&mut index, &carts, written);
+    assert!(index.carts.is_some(), "nothing was written");
+    carts.update(1, |c| c.position = Vec3::new(0.5, 64.0, 1.0));
+    forget_written_carts(&mut index, &carts, written);
+    assert!(index.carts_near(&carts, 0, area, &mut near));
+    assert_eq!(near, [0, 1]);
+}
 /// The cart index hands a cart every mob a scan finds in its box, and
 /// knows whether a mob rides it, however the mob list changed since.
 #[test]
@@ -579,7 +605,7 @@ fn a_wither_never_rides_a_cart() {
 fn a_cart_seat_matches_the_player_offset() {
     let at = Vec3::new(1.0, 10.0, 2.0);
     assert!((cart_seat(at, PASSENGER_Y).y - 10.1875).abs() < 1e-12);
-    assert!((cart_seat(at, SEAT).y - (10.0 + SEAT)).abs() < 1e-12);
+    assert!((player_seat(at, 0.6).y - 9.5875).abs() < 1e-12);
     assert_eq!(cart_seat(at, 0.0).x, 1.0);
     assert_eq!(cart_seat(at, 0.0).z, 2.0);
 }

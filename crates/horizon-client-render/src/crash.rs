@@ -291,17 +291,16 @@ fn write_disconnect_report(
 }
 
 /// The release this binary is (`v0.2.3`); a nightly's label (`Nightly 2026-10-28 · 0c02067`); for a
-/// release from before 0.2, its tag and the client's crate version; for a build from source, that
-/// version alone.
+/// release from before 0.2, its tag and the client's crate version; for a build from source,
+/// `Custom build` and its name if it was given one (`HORIZON_BUILD_NAME`).
 pub fn version() -> String {
-    if let Some(label) = horizon_core::release::nightly_label() {
+    if let Some(label) = horizon_core::release::build_label() {
         return label;
     }
-    let version = env!("CARGO_PKG_VERSION");
     match (horizon_core::release::RELEASE, release_tag()) {
         (Some(_), Some(tag)) => tag,
-        (None, Some(tag)) => format!("{tag} (client {version})"),
-        (_, None) => version.to_owned(),
+        (None, Some(tag)) => format!("{tag} (client {})", env!("CARGO_PKG_VERSION")),
+        (_, None) => "Custom build".to_owned(),
     }
 }
 
@@ -652,6 +651,11 @@ static EMERGENCY_SAVE: Mutex<Option<EmergencyHook>> = Mutex::new(None);
 const SAVE_NOT_STARTED: u8 = 0;
 const SAVE_RUNNING: u8 = 1;
 const SAVE_FINISHED: u8 = 2;
+/// Set once a worker thread has panicked: the job it ran will never answer.
+static WORKER_CRASHED: AtomicBool = AtomicBool::new(false);
+pub(crate) fn worker_crashed() -> bool {
+    WORKER_CRASHED.load(Ordering::Acquire)
+}
 // Taking the hook must not let a second crashing worker exit before the save finishes.
 static EMERGENCY_SAVE_STATE: AtomicU8 = AtomicU8::new(SAVE_NOT_STARTED);
 
@@ -990,6 +994,7 @@ pub fn install(home: PathBuf, side: &'static str) {
             deliver(&home, panic_report(info, side));
         } else if is_worker_thread(std::thread::current().name()) {
             deliver(&home, worker_panic_report(info, side));
+            WORKER_CRASHED.store(true, Ordering::Release);
             emergency_save();
             // The crash ends the game, as the relayed report does on vanilla's main thread.
             std::process::exit(101);

@@ -417,6 +417,8 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         block_landing: _,
         stuck_multiplier,
         piston,
+        // Only a client joining an older server changes this. LAN prediction uses current math.
+        movement_trig: _,
         yaw,
         head_yaw,
         jumping,
@@ -848,6 +850,10 @@ pub fn put_change(w: &mut W, change: Change) {
         Change::Effects => w.u8(5),
         Change::Abilities => w.u8(6),
         Change::Teleport => w.u8(7),
+        Change::Using(v) => {
+            w.u8(8);
+            w.bool(v);
+        }
     }
 }
 
@@ -863,6 +869,7 @@ pub fn get_change(r: &mut R) -> Result<Change> {
         5 => Change::Effects,
         6 => Change::Abilities,
         7 => Change::Teleport,
+        8 => Change::Using(r.bool()?),
         c => return Err(format!("no change {c}")),
     })
 }
@@ -1202,6 +1209,7 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
         launch,
         held,
         seen_use,
+        told,
         ticks,
         ..
     } = replay;
@@ -1243,6 +1251,14 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
     });
     w.len(ticks.len());
     ticks.iter().for_each(|p| put_played(w, p));
+    w.opt(*told, |w, told| {
+        w.bool(told.using);
+        w.u64(told.sent);
+        w.u64(told.ticks);
+        w.u64(told.gap);
+        w.opt(told.began, W::u64);
+        w.bool(told.clicked);
+    });
 }
 
 /// A replay read back, its body onto `template` (a new body).
@@ -1287,6 +1303,21 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
     for _ in 0..r.count()? {
         ticks.push_back(get_played(r)?);
     }
+    // Windows before v12 end here.
+    let told = if r.done() {
+        None
+    } else {
+        r.opt(|r| {
+            Ok(super::super::ToldUse {
+                using: r.bool()?,
+                sent: r.u64()?,
+                ticks: r.u64()?,
+                gap: r.u64()?,
+                began: r.opt(R::u64)?,
+                clicked: r.bool()?,
+            })
+        })?
+    };
     Ok(Replay {
         paid: None,
         shoved: 0,
@@ -1317,6 +1348,7 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         launch,
         held,
         seen_use,
+        told,
         ticks,
         boundaries: Default::default(),
         lids: None,

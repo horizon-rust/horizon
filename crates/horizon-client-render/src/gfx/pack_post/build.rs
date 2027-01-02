@@ -350,6 +350,26 @@ impl PackPost {
         world: World<'_>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Self, Refused> {
+        Self::with_progress(
+            device,
+            queue,
+            adapter,
+            post,
+            screen,
+            world,
+            (cancel, &CompileProgress::default()),
+        )
+    }
+
+    pub(in crate::gfx) fn with_progress(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        adapter: &wgpu::Adapter,
+        post: Post,
+        screen: wgpu::TextureFormat,
+        world: World<'_>,
+        (cancel, progress): (&std::sync::atomic::AtomicBool, &CompileProgress),
+    ) -> Result<Self, Refused> {
         use std::sync::atomic::Ordering;
         blend_capability::check(
             post.per_buffer_blending_required,
@@ -357,7 +377,7 @@ impl PackPost {
         )?;
         let spare = (post.clone(), world.clone());
         let (built, jobs) = Self::build(device, queue, adapter, post, screen, world, true, cancel)?;
-        let refused = compile(device, &jobs, cancel);
+        let refused = compile(device, &jobs, cancel, progress);
         // Some pipelines may be left unmade: the pack can't draw.
         if cancel.load(Ordering::Relaxed) {
             return Err(Refused::cancelled(built.notes));
@@ -483,9 +503,7 @@ impl PackPost {
             camera: post.terrain.is_some() && post.terrain_cutout.is_some(),
             shadow: post.shadow.is_some() && post.shadow_cutout.is_some(),
         };
-        builder.extra = if crate::gfx::tiled_solid_gpu(&adapter.get_info())
-            && features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
-        {
+        builder.extra = if features.contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST) {
             ExtraPipeline::TerrainDepthPrepass
         } else {
             ExtraPipeline::None
@@ -533,9 +551,11 @@ impl PackPost {
         let entities = builder
             .entities(entity_programs, entity_geometry.as_ref())
             .with_vertices(entity_vertices);
-        let cloud_geometry = world
-            .clouds
-            .map(|layout| Geometry::entity(&entity_buffers, layout, &world));
+        let cloud_geometry = world.clouds.map(|layout| Geometry {
+            // `RenderPipelines.clouds` culls them, and the mesh has faces turned away.
+            cull: true,
+            ..Geometry::entity(&entity_buffers, layout, &world)
+        });
         let hides_clouds = post.clouds_off || post.clouds.is_some() && cloud_geometry.is_some();
         // Rain and snow test depth but never write it: Iris 1.11.7 left none of either in
         // `depthtex0`, whatever `rain.depth` said (probe packs of ours, #10492).
@@ -616,6 +636,7 @@ impl PackPost {
         let blit = geometry.blit(device, &colors, &sizes, &passes);
         let copy = plan::screen_copy(device, "vs_uv", screen);
         let upscale = plan::screen_copy(device, "vs_screen", screen);
+        let enlarge = plan::screen_enlarge(device, screen);
         let mips = geometry.mipmaps(
             device,
             formats,
@@ -659,6 +680,8 @@ impl PackPost {
             terrain: geometry.terrain,
             terrain_cutout: geometry.terrain_cutout,
             shared_terrain_label,
+            prepass_tune: (!crate::gfx::tiled_solid_gpu(&adapter.get_info()))
+                .then(|| crate::gfx::tune::Tune::new(&crate::gfx::tune::PACK_PREPASS)),
             water: geometry.water,
             sky: geometry.sky,
             entities: geometry.entities,
@@ -816,6 +839,14 @@ impl PackPost {
             blit: blit.blit,
             copy,
             upscale,
+            enlarge,
+            sharpness: 0.0,
+            sharpness_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Shader pack upscaling sharpness"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             final_target: None,
             given_up: 0,
             unchecked: (0, false),

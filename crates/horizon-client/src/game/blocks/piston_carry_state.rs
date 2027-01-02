@@ -88,8 +88,10 @@ pub(super) fn land_position_data(world: &mut World, at: Pos, data: &Compound) {
 impl Game<'_> {
     /// Reject obsolete mesh entries even if an old asynchronous upload arrives after a move.
     pub(super) fn live_block_entity_render(&self, pos: [i32; 3], state: u32) -> bool {
-        self.world.drawn_block(pos[0], pos[1], pos[2]).0 == state
-            && self.res.block_entity_render().renders(state)
+        // The state first: a frame asks this of every block entity near the camera, and maps
+        // built with suspicious sand or barrels hold thousands that never draw here.
+        self.res.block_entity_render().renders(state)
+            && self.world.drawn_block(pos[0], pos[1], pos[2]).0 == state
     }
     /// Runs before with_level returns: no menu, ticker, save or packet sees an old owner.
     pub(super) fn finish_piston_position_changes(&mut self, changes: Vec<PositionChange>) {
@@ -110,7 +112,7 @@ impl Game<'_> {
                         self.world
                             .chest_openers
                             .remove(&self.world.block_entities.stored(at));
-                        self.lid_openers.remove(&at);
+                        self.block_activity.lid_openers.remove(&at);
                         self.far_beacons.remove(&at);
                         self.test_highlights.remove(&at);
                     }
@@ -168,7 +170,9 @@ impl Game<'_> {
                         self.world
                             .set_block_entity_extras(at, BlockEntityExtras::default());
                         self.world.set_block_name(at, None);
-                        self.hoppers.remove(&self.world.block_entities.stored(at));
+                        self.block_activity
+                            .hoppers
+                            .remove(&self.world.block_entities.stored(at));
                     }
                     self.mark_block_entity_updated(at);
                 }

@@ -1,5 +1,6 @@
 //! Structure templates, processors and placement shared by template features
 //! and structure pieces.
+pub mod corner_constraint;
 pub mod end_city;
 pub mod enhanced_terrain;
 pub mod features;
@@ -406,6 +407,13 @@ impl StructureResources {
             {
                 let mut wet = state.clone();
                 wet.properties.insert("waterlogged".into(), "true".into());
+                // CandleBlock and CampfireBlock.placeLiquid put the flame out.
+                // A mod's block of that name may have no flame.
+                if (state.name.ends_with("candle") || state.name.ends_with("campfire"))
+                    && wet.properties.contains_key("lit")
+                {
+                    wet.properties.insert("lit".into(), "false".into());
+                }
                 if let Some(wet) = registry.id(&wet) {
                     waterlogged.insert(id, wet);
                 }
@@ -520,8 +528,34 @@ impl StructureResources {
 
 #[cfg(test)]
 mod tests {
-    use super::template_path;
+    use super::{StateTransforms, StructureResources, template_path};
+    use crate::registry::{BlockRegistry, BlockStateId};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_flooded_candle_goes_out() {
+        let (mut tag, _) = horizon_core::nbt::parse_snbt(
+            r#"{DataVersion:0,states:[
+            {id:"minecraft:candle",properties:{lit:"true",waterlogged:"false"}},
+            {id:"minecraft:candle",properties:{lit:"true",waterlogged:"true"}},
+            {id:"minecraft:candle",properties:{lit:"false",waterlogged:"true"}},
+            {id:"mod:candle",properties:{waterlogged:"false"}},
+            {id:"mod:candle",properties:{waterlogged:"true"}}],
+            defaults:{"minecraft:candle":0,"mod:candle":3}}"#,
+        )
+        .unwrap();
+        *tag.get_mut("DataVersion").unwrap() = horizon_core::nbt::Tag::Int(crate::DATA_VERSION);
+        let registry = BlockRegistry::from_nbt(&tag).unwrap();
+        let resources = StructureResources::new(
+            &registry,
+            StateTransforms::default(),
+            Path::new("unused"),
+            Default::default(),
+            &Default::default(),
+        );
+        assert_eq!(resources.waterlogged[&BlockStateId(0)], BlockStateId(2));
+        assert_eq!(resources.waterlogged[&BlockStateId(3)], BlockStateId(4));
+    }
 
     #[test]
     fn template_paths_stay_inside_the_template_root() {

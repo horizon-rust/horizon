@@ -514,6 +514,17 @@ impl WorldRequest {
             level.world_gen_settings.as_ref(),
             None,
         )?;
+        if !created
+            && options.execution_role.is_dedicated_server()
+            && dim == Dim::Overworld
+            && let Some(terrain) = &locator
+        {
+            let [x, _, z] = level.spawn.unwrap_or_default();
+            terrain.warm_camp_maps(
+                &save,
+                horizon_core::position::ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4),
+            );
+        }
         drop(streaming_step);
         streaming.radius = if options.execution_role.is_dedicated_server() {
             -1
@@ -2055,9 +2066,6 @@ pub(super) fn make_streaming(
     streaming.opaque_ice = settings.horizon.opaque_ice;
     streaming.distant_detail.from = settings.horizon.simple_distant_chunks;
     streaming.distant_light.from = settings.horizon.simple_distant_lighting;
-    horizon_client_render::mesher::set_distant_merging(
-        settings.horizon.simple_distant_chunks > 0 || settings.horizon.simple_distant_lighting > 0,
-    );
     horizon_client_render::mesher::set_greedy_meshing(
         settings
             .horizon

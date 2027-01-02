@@ -4445,6 +4445,54 @@ fn tile_columns_preserve_spans_surface_and_shrink_heap_bytes() {
     assert_eq!(extreme_tile.surface(0), None);
 }
 
+#[test]
+fn newly_ready_coarse_tile_finishes_with_observed_detail() {
+    let mut lod = Lod::scheduler_for_test();
+    let columns = |height| {
+        ReducedColumns::new(Arc::new(std::array::from_fn(|_| {
+            Column::from_surface(Some(Surface {
+                height,
+                state: BlockStateId(1),
+                water: None,
+                biome: 0,
+            }))
+        })))
+    };
+    // A visited chunk was edited before the tile covering it came into view.
+    lod.finish_observed((0, 0), columns(90));
+    let coarse = ORIGIN.parent();
+    Arc::make_mut(&mut lod.plan.nodes).insert(coarse);
+    lod.ready.insert(coarse, TileColumns::empty());
+    lod.active.insert(coarse);
+
+    let ago = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    lod.detail_request_at = ago;
+    lod.request_detail([0, 0]);
+    let Some(Job::RequestDetail { chunks, .. }) = lod.shared.jobs.lock().unwrap().pop_front()
+    else {
+        panic!("the other three chunks still need the source");
+    };
+    // The source only has the older terrain. A late reply for the visited
+    // chunk must not replace the observation either.
+    lod.detail_request_pending = false;
+    for &chunk in &chunks {
+        lod.finish_detail(chunk, columns(70), true);
+    }
+    while let Some(summary) = lod.detail_backlog.pop_front() {
+        lod.apply_summary(summary);
+    }
+    lod.finish_detail((0, 0), columns(70), true);
+    assert_eq!(lod.detail_progress(), (256, 256));
+    assert_eq!(lod.ready[&coarse].spans(0).last().unwrap().max, 90);
+    assert_eq!(lod.ready[&coarse].spans(255).last().unwrap().max, 70);
+    assert_eq!(chunks.len(), 3);
+
+    lod.detail_request_at = ago;
+    lod.request_detail([0, 0]);
+    assert!(lod.shared.jobs.lock().unwrap().is_empty());
+    assert!(lod.detail_backlog.is_empty());
+}
+
 /// Reconverting the same raw observed chunk `Arc` (as `ServerTerrain` does
 /// when a coarse tile becomes ready later) still updates the coarse tile's
 /// detail bits, while a stale differing response is still rejected.
@@ -5457,4 +5505,28 @@ fn worker_wait_collects_outside_the_job_queue_locks() {
         true
     });
     assert!(matches!(observed, Ok(Some(Job::Observe((5, -6))))));
+}
+
+/// A sampler rests once, after the whole poll without a job.
+#[test]
+fn a_sampler_rests_once_when_its_thread_stays_idle() {
+    struct Rests(usize);
+    impl LodSampler for Rests {
+        fn sample(&mut self, _x: i32, _z: i32) -> Option<Surface> {
+            None
+        }
+        fn rest(&mut self) {
+            self.0 += 1;
+        }
+    }
+    let mut sampler = Rests(0);
+    let now = std::time::Instant::now();
+    let mut idle = Some(now);
+    rest_when_idle(&mut idle, &mut sampler);
+    assert_eq!((sampler.0, idle), (0, Some(now)), "a job may come yet");
+
+    idle = Some(now.checked_sub(horizon_threads::RELEASE_POLL).unwrap());
+    rest_when_idle(&mut idle, &mut sampler);
+    rest_when_idle(&mut idle, &mut sampler);
+    assert_eq!((sampler.0, idle), (1, None));
 }

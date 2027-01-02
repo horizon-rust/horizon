@@ -35,7 +35,11 @@ impl Game<'_> {
         {
             return None;
         }
-        Some((world, loaded_block_entity(world, fields.position)?))
+        // A previously issued handle belongs to the resident copy until
+        // eviction. Looking up a new handle by position still uses the window.
+        let [x, _, z] = fields.position;
+        world.chunks.get_chunk(x >> 4, z >> 4)?;
+        Some((world, stored_block_entity(world, fields.position)?))
     }
 
     /// Find a block entity in a loaded chunk of an open level. On the client this
@@ -104,9 +108,9 @@ impl Game<'_> {
         let mut found = Vec::new();
         for chunk_x in chunk_min[0]..=chunk_max[0] {
             for chunk_z in chunk_min[1]..=chunk_max[1] {
-                if !world.chunks.contains_key(&(chunk_x, chunk_z)) {
+                let Some(chunk) = world.chunks.get_chunk(chunk_x, chunk_z) else {
                     continue;
-                }
+                };
                 for &pos in world.block_entities.in_chunk((chunk_x, chunk_z)) {
                     if !inside(pos) {
                         continue;
@@ -119,7 +123,8 @@ impl Game<'_> {
                         continue;
                     };
                     let (x, y, z) = pos;
-                    let Some(block) = self.pack.assets.registry.state(world.block(x, y, z)) else {
+                    let state = chunk.block(x & 15, y, z & 15);
+                    let Some(block) = self.pack.assets.registry.state(state) else {
                         continue;
                     };
                     let id = save::block_entity_id(entity, &block.name).to_owned();
@@ -146,7 +151,9 @@ impl Game<'_> {
         }
         let key = (pos[0], pos[1], pos[2]);
         self.journal_remove_block_entity(key);
-        self.hoppers.remove(&self.world.block_entities.stored(key));
+        self.block_activity
+            .hoppers
+            .remove(&self.world.block_entities.stored(key));
         self.world.set_block_name(key, None);
         self.world.forget_block_entity_source(key);
         self.be_anims.gateway_servers.remove(&pos);
@@ -232,7 +239,8 @@ impl Game<'_> {
     pub(super) fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
         let (world, block_entity) = self.native_block_entity_target(entity)?;
         let [x, y, z] = entity.fields().position;
-        let block = &self.pack.assets.registry.state(world.block(x, y, z))?.name;
+        let state = world.resident_block(x, y, z)?;
+        let block = &self.pack.assets.registry.state(state)?.name;
         mod_api::__private::block_entity_type_key(save::block_entity_id(block_entity, block))
     }
 
@@ -253,7 +261,8 @@ impl Game<'_> {
     pub(super) fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
         let (world, block_entity) = self.native_block_entity_target(entity)?;
         let [x, y, z] = entity.fields().position;
-        let block = &self.pack.assets.registry.state(world.block(x, y, z))?.name;
+        let state = world.resident_block(x, y, z)?;
+        let block = &self.pack.assets.registry.state(state)?.name;
         save_without_metadata(world, (x, y, z), block_entity, block)
     }
 
@@ -823,6 +832,10 @@ fn loaded_block_entity(world: &World, [x, y, z]: [i32; 3]) -> Option<&BlockEntit
     if !world.loaded(x, z) {
         return None;
     }
+    stored_block_entity(world, [x, y, z])
+}
+
+fn stored_block_entity(world: &World, [x, y, z]: [i32; 3]) -> Option<&BlockEntity> {
     world
         .block_entities
         .get(&(x, y, z))

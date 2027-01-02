@@ -1,7 +1,9 @@
 /// The data of every enabled pack: functions, function tags, predicates.
 #[derive(Default)]
 pub struct DataStore {
-    pub functions: BTreeMap<String, Function>,
+    /// Shared so a call clones the `Arc`, not the whole function: definitions
+    /// are immutable once loaded, and regions share the server's copy.
+    pub functions: BTreeMap<String, Arc<Function>>,
     /// Function tag id -> entries (`ns:f`, `#ns:tag`), with `required` flags.
     pub function_tags: BTreeMap<String, Vec<TagEntryOf>>,
     pub predicates: BTreeMap<String, serde_json::Value>,
@@ -80,6 +82,14 @@ const CONTENT_KINDS: &[&str] = &[
     "world_clock",
 ];
 
+// Nested registries read by the content tables, including the holder IDs
+// needed to bind biome and structure tags in loot conditions.
+const WORLDGEN_KINDS: [&str; 3] = [
+    "worldgen/biome",
+    "worldgen/block_state_provider",
+    "worldgen/structure",
+];
+
 /// `<kind-dir>/<ns>:<path>` for a pack file the content tables read (entries in
 /// [`CONTENT_KINDS`], [`MOB_VARIANT_KINDS`], and `tags/<sub>/`, where the id
 /// keeps the sub path so a nested tag kind stays addressable).
@@ -88,10 +98,10 @@ fn content_id(file: &str) -> Option<String> {
     let (ns, rest) = rest.split_once('/')?;
     let (kind, rest) = rest.split_once('/')?;
     if kind == "worldgen" {
-        let path = rest
-            .strip_prefix("block_state_provider/")?
-            .strip_suffix(".json")?;
-        return Some(format!("worldgen/block_state_provider/{ns}:{path}"));
+        return WORLDGEN_KINDS.into_iter().find_map(|dir| {
+            let id = resource_id(file, dir, ".json")?;
+            Some(format!("{dir}/{id}"))
+        });
     }
     // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
     // test:sub/mytag`), the whole path after the namespace, so nested
@@ -107,10 +117,11 @@ fn content_id(file: &str) -> Option<String> {
 /// `<kind>/<ns>:<path>` is `data/<ns>/<kind>/<path>.json`, tags included
 /// (`tags/<ns>:<registry>/<path>`).
 pub fn hides_content(filter: &PackFilter, key: &str) -> bool {
-    if let Some(id) = key.strip_prefix("worldgen/block_state_provider/") {
-        return filter.hides_resource("worldgen/block_state_provider", id, ".json");
-    }
-    key.split_once('/')
+    // The last slash before the namespace separator ends the kind, even
+    // for a nested registry and a resource with slashes in its path.
+    key.split_once(':')
+        .and_then(|(head, _)| head.rfind('/'))
+        .map(|at| (&key[..at], &key[at + 1..]))
         .is_some_and(|(kind, id)| filter.hides_resource(kind, id, ".json"))
 }
 /// `ns:path` for a file `data/<ns>/<kind>/<path>.<ext>`.
@@ -239,17 +250,28 @@ impl DataStore {
             let mut seen = std::collections::BTreeSet::new();
             let builtin = pack.id == "vanilla";
             // `list_kinds` walks them in name order.
-            let mut load_kinds: Vec<&str> = CONTENT_KINDS
-                .iter()
-                .copied()
-                .chain(MOB_VARIANT_KINDS)
-                .chain([
+            // When the built-in pack is loaded with no lower pack files to
+            // shadow (`s.files.is_empty()`), the content-id branch below is
+            // never entered, so only command/predicate/slot-source kinds are
+            // needed.
+            let mut load_kinds: Vec<&str> = if builtin && s.files.is_empty() {
+                vec![
                     "function",
+                    "item_modifier",
+                    "predicate",
                     "slot_source",
-                    "tags",
-                    "worldgen/block_state_provider",
-                ])
-                .collect();
+                    "tags/function",
+                    "tags/slot_source",
+                ]
+            } else {
+                CONTENT_KINDS
+                    .iter()
+                    .copied()
+                    .chain(MOB_VARIANT_KINDS)
+                    .chain(["function", "slot_source", "tags"])
+                    .chain(WORLDGEN_KINDS)
+                    .collect()
+            };
             load_kinds.sort_unstable();
             for f in pack.list_kinds(&load_kinds) {
                 if !seen.insert(f.clone()) {
@@ -286,7 +308,7 @@ impl DataStore {
                         .and_then(|bytes| parse_function(&id, &String::from_utf8_lossy(&bytes)))
                     {
                         Ok(func) => {
-                            s.functions.insert(id, func);
+                            s.functions.insert(id, Arc::new(func));
                         }
                         Err(e) => {
                             failed_functions.insert(id.clone());

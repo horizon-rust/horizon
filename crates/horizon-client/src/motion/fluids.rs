@@ -23,8 +23,6 @@ pub const LAVA: FluidTagId = FluidTagId(1);
 /// Per-state fluid facts the player's immersion and fall-reset rays read.
 pub struct FluidResources {
     states: FluidStateTable,
-    /// `LavaCauldronBlock` is a block contact, not a fluid state.
-    pub(crate) lava_cauldron: Option<BlockStateId>,
     /// `isFaceSturdy(FULL)` per `Direction` (bit = ordinal).
     sturdy: Vec<u8>,
     /// `#minecraft:blocks_fluid_flow` membership.
@@ -49,7 +47,6 @@ impl FluidResources {
     ) -> Result<Self> {
         Ok(Self {
             states: FluidStateTable::new(registry)?,
-            lava_cauldron: registry.default_state("minecraft:lava_cauldron"),
             sturdy: facts.states.iter().map(|s| s.sturdy_full).collect(),
             blocks_flow: facts
                 .states
@@ -409,7 +406,7 @@ impl MotionWorld<'_, '_, '_> {
         }
         for cz in (low.z >> 4)..=(high.z >> 4) {
             for cx in (low.x >> 4)..=(high.x >> 4) {
-                let Some(chunk) = self.scene.chunks.get(&(cx, cz)) else {
+                let Some(chunk) = self.scene.visible_chunk(cx, cz) else {
                     return false;
                 };
                 let z_lo = low.z.max(cz << 4);
@@ -613,7 +610,7 @@ impl FluidInteractionWorld for MotionWorld<'_, '_, '_> {
         )))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>> {
-        Ok(self.scene.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.scene.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>> {
         // Resident sections keep no fluid count: scanning the box finds no
@@ -866,10 +863,7 @@ impl FluidHeightWorld for FluidClip<'_> {
 
     fn fluid(&mut self, position: [i32; 3]) -> io::Result<FluidState> {
         if !(self.world.bottom_y()..self.world.top_y()).contains(&position[1])
-            || !self
-                .world
-                .chunks
-                .contains_key(&(position[0] >> 4, position[2] >> 4))
+            || !self.world.loaded(position[0], position[2])
         {
             return Ok(FluidState::EMPTY);
         }

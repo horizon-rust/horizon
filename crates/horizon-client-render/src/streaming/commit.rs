@@ -515,8 +515,13 @@ impl Streaming {
             self.finds_every_finishable(world),
             "a chunk that can be finished was not looked at"
         );
-        // Finalize chunks whose neighbourhood is decorated.
-        if !self.protos.is_empty() {
+        // Finalize chunks whose neighbourhood is decorated. Not after `abort_generation`, nor
+        // decorate below: no worker would run the job, and its proto chunks would miss the save.
+        let aborted = self
+            .shared
+            .aborted
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if !aborted && !self.protos.is_empty() {
             let mut finalize = std::mem::take(&mut self.finalize_scratch);
             finalize.clear();
             {
@@ -595,6 +600,7 @@ impl Streaming {
                 .collect()
         });
         if self.decorates
+            && !aborted
             && self.decorating < workers * 2 * scale
             && !self.protos.is_empty()
             && (needed.is_some() || self.decoration_order.settled(&self.alias))
@@ -613,13 +619,10 @@ impl Streaming {
                     band: self.band.as_ref(),
                     alias: &self.alias,
                 };
+                let wait = self.decoration_wait(&ranges, world);
                 decoration_queue(
                     &mut order,
-                    present_protos(&self.protos, columns).filter(|&(x, z)| {
-                        !self.decorated.contains(&(x, z))
-                            && !world.chunks.contains_key(&(x, z))
-                            && (ranges.in_range(x, z, 2) || ranges.near_finished(x, z, 1))
-                    }),
+                    present_protos(&self.protos, columns).filter(|&(x, z)| wait.wants(x, z)),
                     |x, z| ranges.priority(x, z),
                 )
             };
@@ -737,7 +740,11 @@ impl Streaming {
             {
                 let ranges = self.ranges();
                 for &(x, z) in world.dirty_light.iter() {
-                    if !world.chunks.contains_key(&(x, z)) {
+                    // A remote column kept after a forget has no light until it
+                    // is sent again. Nearby bulk edits can still queue it here.
+                    if !world.chunks.contains_key(&(x, z))
+                        || (self.remote && !self.lit.contains(&(x, z)))
+                    {
                         gone.push((x, z));
                     } else if room > 0
                         && self.light_region_ready(world, x, z)

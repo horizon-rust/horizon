@@ -117,6 +117,11 @@ min = 0.0
 max = 2.0
 step = 0.05
 
+[[profiles]]               # optional, 64 at most: named presets on the first General screen
+id = "balanced"            # starts with a letter; letters, digits or `_`; max 64 chars; not `horizon_*`
+name = "Balanced"
+values = { saturation = 1.1 }   # nonempty; every profile sets the same option ids with distinct values
+
 [[materials]]              # 1024 at most: MaterialInput.material (and RayHit.material), the first entry that matches
 id = 10                    # 1 to 65535; 0 is a sprite no entry names
 sprites = ["block/*_leaves"]   # sprite names, any number of * each
