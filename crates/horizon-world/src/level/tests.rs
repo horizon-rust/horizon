@@ -1727,6 +1727,62 @@ fn lava_meets_water() {
 
 #[test]
 #[ignore = "daily"]
+fn fluid_contact_order_destinations_and_fizz_are_vanillas() {
+    let at = BlockPos::new(0, 2, 0);
+    let above = at.offset(0, 1, 0);
+    let east = at.offset(1, 0, 0);
+    let below = at.offset(0, -1, 0);
+    let fizz = |w: &World| {
+        w.level
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                LevelEvent::LevelEvent {
+                    id: 1501,
+                    pos,
+                    data: 0,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Vanilla walks faces starting above, testing water then blue ice on *each*.
+    for (top, side, floor, level, result) in [
+        ("blue_ice", "water", "soul_soil", "0", "basalt"),
+        ("water", "blue_ice", "soul_soil", "0", "obsidian"),
+        ("blue_ice", "water", "stone", "3", "cobblestone"),
+    ] {
+        let mut w = world!();
+        w.put(below, w.id(floor, &[]));
+        w.put(above, w.id(top, &[]));
+        w.put(east, w.id(side, &[]));
+        w.set(at, w.id("lava", &[("level", level)]));
+        assert_eq!(w.get(at), w.id(result, &[]));
+        assert_eq!(fizz(&w), [at]);
+    }
+
+    let mut w = world!();
+    let water = w.id("water", &[]);
+    let lava = w.id("lava", &[]);
+    w.put(below, water);
+    w.put(at, lava);
+    w.b().scheduled_fluid_tick(&mut w.level, &mut w.ticks, at);
+    assert_eq!(w.get(at), lava);
+    assert_eq!(w.get(below), w.id("stone", &[]));
+    assert_eq!(fizz(&w), [below]);
+
+    let mut w = world!();
+    w.put(above, w.id("blue_ice", &[]));
+    w.set(at, water);
+    assert_eq!(w.get(at), water);
+    w.set(east, w.id("blue_ice", &[]));
+    assert_eq!(w.get(at), w.id("brittle_ice", &[]));
+    assert!(fizz(&w).is_empty());
+}
+
+#[test]
+#[ignore = "daily"]
 fn waterlogged_blocks_schedule_water() {
     let mut w = world!();
     w.floor(0, 4, "stone");

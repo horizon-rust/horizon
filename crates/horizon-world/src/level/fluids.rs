@@ -903,6 +903,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             return true;
         }
         self.fluid_gravity = Gravity(self.level.fluid_gravity(pos, name));
+        // Raw generation and loaded cells need not have run onPlace. Settle their side
+        // contacts before getNewLiquid can drain the cell or getSpread reject a peer.
+        if !self.level.is_client_side()
+            && self.b.instance_of(state, Class::Liquid)
+            && self.b.fluid_interactions.has_side(fluid)
+            && !self.should_spread_liquid(pos, state)
+        {
+            return false;
+        }
         if !fluid.is_source() {
             let new_fluid = self.new_liquid(kind, pos, state);
             let delay = self.spread_delay(kind, pos, fluid, new_fluid);

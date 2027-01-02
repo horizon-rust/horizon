@@ -1219,7 +1219,7 @@ pub(super) fn content_root(
     );
     // A cached file only a parser finds damaged: the cache goes, to be built again.
     let prepared = overlay.root.prepared().to_path_buf();
-    register_content(root, overlay).map_err(|error| {
+    register_content(root, overlay, sources).map_err(|error| {
         horizon_client::mod_content::discard_if_named(&prepared, &error.to_string())
             .map_or(error, Into::into)
     })
@@ -1231,6 +1231,7 @@ pub(super) fn content_root(
 fn register_content(
     root: &std::path::Path,
     overlay: ContentOverlay,
+    sources: &ModsState,
 ) -> horizon_client::Result<horizon_assets::resource_source::ResourceRoot> {
     let world_fluids = horizon_client::mod_content::register_world_fluids(&overlay.mods)?;
     register_block_entity_types(overlay.root.prepared(), &overlay.mods)?;
@@ -1306,6 +1307,10 @@ fn register_content(
             .collect::<Vec<_>>()
             .join("\n")
     })?;
+    // Code contacts use the canonical names of the fluid keys resolved above.
+    horizon_client::mod_content::set_fluid_interactions(&overlay.mods, |owner| {
+        sources.code_owner_enabled(owner)
+    });
     register_entity_types(&overlay.mods);
     register_menu_types(&overlay.mods)?;
     register_iterated_registries(overlay.root.prepared())?;

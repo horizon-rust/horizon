@@ -1,0 +1,24 @@
+ids = [
+    "handle:FluidBecomes::always",
+    "handle:FluidBecomes::by_source",
+    "handle:FluidInteraction::below",
+    "handle:FluidInteraction::new",
+    "method:FluidsRegistrar::fluid_interaction",
+    "method:prelude::FluidsServerHost::fluid_interaction_result",
+    "trait:prelude::FluidsServerHost",
+    "type:FluidBecomes",
+    "type:FluidBecomes.flowing",
+    "type:FluidBecomes.source",
+    "type:FluidInteraction",
+    "type:FluidInteraction.becomes",
+    "type:FluidInteraction.below",
+    "type:FluidInteraction.neighbour",
+    "type:FluidNeighbour",
+    "type:FluidNeighbour.Block",
+    "type:FluidNeighbour.Fluid",
+    "type:FluidProduct",
+    "type:FluidProduct.Block",
+    "type:FluidProduct.Fluid",
+]
+why = "Native and Wasm mods can register world fluid contacts in code with Registrar::fluid_interaction instead of shipping data/<id>/horizon/fluid_interaction/ files, and preview one contact with ServerHost::fluid_interaction_result. A side contact (beside or above) changes the reacting liquid; a downward rule changes the cell below during spread. Vanilla's own contacts come first and keep their results. A result may name a world fluid's source, which content-file rules now accept too."
+migrate = "No migration required. Existing content-file rules keep working. Declare contacts in Hooks::register with source keys and FluidInteraction instead of checking neighbours in a later tick."

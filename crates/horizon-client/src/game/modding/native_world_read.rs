@@ -201,6 +201,18 @@ impl Game<'_> {
         Some(self.res.facts().get(state).outline.to_vec())
     }
 
+    pub(super) fn fluid_interaction_result(
+        &self,
+        reacting: BlockStateId,
+        neighbour: BlockStateId,
+        direction: Direction,
+        support: BlockStateId,
+    ) -> Option<BlockStateId> {
+        self.res
+            .behaviours()
+            .fluid_interaction_result(reacting, neighbour, direction, support)
+    }
+
     /// The fluid state `state` holds (`BlockState.getFluidState`): water for a waterlogged state,
     /// the empty fluid for most. None for an id no state has.
     pub(super) fn state_fluid_state(&self, state: BlockStateId) -> Option<FluidState> {
