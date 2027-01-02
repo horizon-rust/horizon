@@ -441,6 +441,7 @@ fn build_and_check_distinguish_an_unreadable_scan_from_an_exact_build() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn deprecated_but_fitting_source_warns_before_normal_update_and_still_repins() {
     const TARGET: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     let temp = tempfile::tempdir().unwrap();
