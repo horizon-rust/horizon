@@ -352,8 +352,9 @@ pub fn text(size: f32, weight: FontWeight, a: f32) -> Div {
 /// OpenType tabular figures (`tnum`): gives digits `0`–`9` equal advance width in bundled
 /// fonts that support it so live numbers do not shift surrounding text.
 pub fn tabular_nums() -> gpui::FontFeatures {
+    const TNUM_TAG: gpui::FontFeatureTag = gpui::FontFeatureTag::expect_valid(*b"tnum");
     static TNUM: std::sync::OnceLock<gpui::FontFeatures> = std::sync::OnceLock::new();
-    TNUM.get_or_init(|| gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+    TNUM.get_or_init(|| gpui::FontFeatures::new([(TNUM_TAG, 1)]))
         .clone()
 }
 

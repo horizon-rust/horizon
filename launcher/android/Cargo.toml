@@ -10,8 +10,8 @@ publish = false
 android-activity = { version = "0.6", features = ["native-activity"] }
 anyhow = "1"
 futures = "0.3"
-gpui = { package = "gpui-fast", version = "0.1.15" }
-gpui_wgpu = { package = "gpui-fast-wgpu", version = "0.1.15" }
+gpui = { package = "gpui-fast", version = "0.1.25" }
+gpui_wgpu = { package = "gpui-fast-wgpu", version = "0.1.25" }
 jni = "0.21"
 libc = "0.2"
 ndk = { version = "0.9", features = ["nativewindow", "rwh_06"] }

@@ -9,7 +9,7 @@
 use crate::shell::{c, text};
 use crate::theme::{self, night, Theme};
 use gpui::{
-    div, prelude::*, px, size, App, Bounds, Context, QuitMode, Render, Window, WindowBounds,
+    div, prelude::*, px, size, App, Bounds, Context, QuitMode, Render, Task, Window, WindowBounds,
     WindowHandle, WindowOptions,
 };
 use horizon_launcher::backend::Appearance;
@@ -76,38 +76,41 @@ pub fn run(worker: Worker) -> i32 {
             cx.set_quit_mode(QuitMode::Explicit);
             crate::startup::add_fonts(cx);
             let progress = Rc::new(RefCell::new(Progress::default()));
-            let mut window = open(&progress, &target, cx);
-            // A window that never opened (no display) is not retried; one the platform took
-            // away is, for as long as the move runs.
-            seen.set(window.is_some());
-            let shown = window.is_some();
-            // Ticks in a row a lost window has failed to come back.
-            let mut missing = 0;
-            cx.spawn(async move |cx| loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
+            let opening = open(&progress, &target, cx);
+            cx.spawn(async move |cx| {
+                let mut window = opening.await.ok();
+                // A window that never opened (no display) is not retried; one the platform took
+                // away is, for as long as the move runs.
+                seen.set(window.is_some());
+                let shown = window.is_some();
+                // Ticks in a row a lost window has failed to come back.
+                let mut missing = 0;
                 loop {
-                    match rx.try_recv() {
-                        Ok(update) => progress.borrow_mut().apply(update),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            // The move and the reopening are done. `run` may not return on
-                            // every platform once asked to quit, so the code goes from here.
-                            std::process::exit(code.get().copied().unwrap_or(1));
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(update) => progress.borrow_mut().apply(update),
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                // The move and the reopening are done. `run` may not return on
+                                // every platform once asked to quit, so the code goes from here.
+                                std::process::exit(code.get().copied().unwrap_or(1));
+                            }
                         }
                     }
-                }
-                let alive = window
-                    .as_ref()
-                    .is_some_and(|handle| handle.update(cx, |_, _, cx| cx.notify()).is_ok());
-                if shown && !alive {
-                    window = cx.update(|cx| open(&progress, &target, cx));
-                    missing = if window.is_some() { 0 } else { missing + 1 };
-                    // About 5 s without a window: the move stops at its next safe point rather
-                    // than go on unseen.
-                    if missing >= 50 {
-                        lost.store(true, Ordering::Relaxed);
+                    let alive = window
+                        .as_ref()
+                        .is_some_and(|handle| handle.update(cx, |_, _, cx| cx.notify()).is_ok());
+                    if shown && !alive {
+                        window = cx.update(|cx| open(&progress, &target, cx)).await.ok();
+                        missing = if window.is_some() { 0 } else { missing + 1 };
+                        // About 5 s without a window: the move stops at its next safe point rather
+                        // than go on unseen.
+                        if missing >= 50 {
+                            lost.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             })
@@ -128,8 +131,9 @@ fn open(
     progress: &Rc<RefCell<Progress>>,
     target: &Option<PathBuf>,
     cx: &mut App,
-) -> Option<WindowHandle<MoveWindow>> {
+) -> Task<gpui::Result<WindowHandle<MoveWindow>>> {
     let bounds = Bounds::centered(None, size(px(520.), px(220.)), cx);
+    let (progress, target) = (progress.clone(), target.clone());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -137,7 +141,7 @@ fn open(
             app_id: Some("horizon-launcher".into()),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             window.on_window_should_close(cx, |_, _| false);
             let theme = Theme::for_appearance(
                 Appearance::default(),
@@ -145,13 +149,12 @@ fn open(
                 window.appearance(),
             );
             cx.new(|_| MoveWindow {
-                progress: progress.clone(),
-                target: target.clone(),
+                progress,
+                target,
                 theme,
             })
         },
     )
-    .ok()
 }
 
 impl Render for MoveWindow {

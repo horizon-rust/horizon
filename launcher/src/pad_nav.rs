@@ -169,14 +169,6 @@ pub(crate) fn viewport_scope_inset(
     }
 }
 
-impl IntoElement for ViewportScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ViewportScope {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -885,14 +877,6 @@ fn pick(from: Bounds<Pixels>, candidates: &[(usize, Bounds<Pixels>)], dir: Dir) 
         .collect();
     ahead.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
     ahead.into_iter().map(|(i, _)| i).collect()
-}
-
-impl IntoElement for Mark {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Mark {

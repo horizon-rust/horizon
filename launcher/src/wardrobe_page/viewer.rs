@@ -147,7 +147,7 @@ impl Viewer {
     /// scrolls on.
     fn scroll(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) -> bool {
         let steps = match delta {
-            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Lines(p) | ScrollDelta::Pages(p) => p.y,
             ScrollDelta::Pixels(p) => f32::from(p.y) / SCROLL_STEP,
         };
         self.move_camera(self.stage.camera().zoomed(steps), cx)

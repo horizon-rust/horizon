@@ -4,7 +4,9 @@
 //! whole launcher again on every sky frame. As siblings, a sky frame draws the sky and this thin
 //! root; the launcher is drawn from its last frame (GPUI Fast retains views).
 use crate::{rain, scene, sky, Launcher};
-use gpui::{div, prelude::*, Context, Entity, Hsla, IntoElement, Render, Window};
+use gpui::{
+    div, prelude::*, px, size, Context, Entity, Hsla, IntoElement, Pixels, Render, Size, Window,
+};
 
 /// What is behind the launcher, as its last frame asked for.
 #[derive(Clone, Copy, PartialEq)]
@@ -16,6 +18,8 @@ pub struct Back {
     pub rains: bool,
     /// The sunset dimmed behind the work, away from Home.
     pub dim: bool,
+    /// The glass frame's colour, for what a phone's clock and camera cover beside the bars.
+    pub frame: Option<Hsla>,
 }
 
 pub struct Backdrop {
@@ -49,7 +53,7 @@ impl Backdrop {
 }
 
 impl Render for Backdrop {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let mut back = div().absolute().top_0().left_0().size_full();
         let Some(b) = self.back else {
             return back;
@@ -71,6 +75,33 @@ impl Render for Backdrop {
                         .bg(gpui::black().opacity(0.38)),
                 )
             })
+            .when_some(b.frame, |d, frame| {
+                let covered = window.insets().safe_area;
+                let strip = || div().absolute().bg(frame);
+                d.child(strip().top_0().left_0().w_full().h(covered.top))
+                    .child(strip().top_0().left_0().h_full().w(covered.left))
+                    .child(strip().top_0().right_0().h_full().w(covered.right))
+                    .child(strip().bottom_0().left_0().w_full().h(covered.bottom))
+            })
+    }
+}
+
+/// The launcher's part of the window: a phone's clock, camera, home bar and keyboard cover the rest.
+pub fn room(window: &Window) -> Size<Pixels> {
+    let (all, covered) = (window.viewport_size(), window.insets().effective());
+    size(
+        (all.width - covered.left - covered.right).max(px(0.)),
+        (all.height - covered.top - covered.bottom).max(px(0.)),
+    )
+}
+
+/// The phone's clock and battery in white, for a dark look, or in black.
+#[cfg(target_os = "ios")]
+pub fn light_status_bar(light: bool) {
+    use gpui_platform_ios::{ios::set_status_bar_style, StatusBarContentStyle as Style};
+    thread_local!(static LIGHT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) });
+    if LIGHT.replace(Some(light)) != Some(light) {
+        set_status_bar_style(if light { Style::Light } else { Style::Dark });
     }
 }
 
@@ -88,11 +119,20 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let covered = window.insets().effective();
         div()
             .relative()
             .size_full()
             .child(self.backdrop.clone())
-            .child(self.launcher.clone())
+            .child(
+                div()
+                    .size_full()
+                    .pt(covered.top)
+                    .pr(covered.right)
+                    .pb(covered.bottom)
+                    .pl(covered.left)
+                    .child(self.launcher.clone()),
+            )
     }
 }

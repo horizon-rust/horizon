@@ -59,8 +59,11 @@ impl Render for Launcher {
         self.cert_focused = self.cert_focus.is_focused(window);
         self.settings_query_focused = self.settings_query_focus.is_focused(window);
         let size = window.viewport_size();
-        self.window_width = f32::from(size.width);
-        self.window_long_side = f32::from(size.width).max(f32::from(size.height));
+        let room = window_root::room(window);
+        self.window_width = f32::from(room.width);
+        self.window_long_side = f32::from(room.width).max(f32::from(room.height));
+        #[cfg(target_os = "ios")]
+        window_root::light_status_bar(self.theme.dark);
         self.scale_factor = window.scale_factor();
         let shown = if t.glass && self.page == Page::Settings {
             self.behind
@@ -140,6 +143,7 @@ impl Render for Launcher {
                 rains,
                 // The sunset is Home's scenery; elsewhere it is dimmed behind the work.
                 dim: sunset && self.page != Page::Play,
+                frame: t.glass.then(crate::glass::frame_fill),
             },
         };
         if self.pushed != Some(pushed) {

@@ -405,13 +405,17 @@ pub fn fillet() -> impl IntoElement {
             let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
             let at = |dx: f32, dy: f32| gpui::point(px(x + dx), px(y + dy));
             // A fan from the corner through the arc, centred r in from it.
-            let mut path = gpui::Path::new(at(0., 0.));
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(at(0., 0.));
             const STEPS: usize = 16;
             for i in 0..=STEPS {
                 let a = std::f32::consts::FRAC_PI_2 * i as f32 / STEPS as f32;
                 path.line_to(at(r - r * a.sin(), r - r * a.cos()));
             }
-            window.paint_path(path, frame_fill());
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, frame_fill());
+            }
         },
     )
     .absolute()

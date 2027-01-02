@@ -54,7 +54,7 @@ pub struct Setup {
 /// Opens the setup window in place of the launcher's.
 pub fn open(mode: Mode, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(760.), px(520.)), cx);
-    cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(760.), px(520.))),
@@ -62,17 +62,16 @@ pub fn open(mode: Mode, cx: &mut App) {
             app_id: Some("horizon-launcher".into()),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             let settings = Settings::load();
             // Set here and not in `Setup::new`: the language is the whole process's, so a test
             // that builds a `Setup` would change it for every test running beside it.
             i18n::set(settings.language());
             cx.new(|cx| Setup::new(mode, &settings, window, cx))
         },
-    )
-    .expect("window");
+    );
     cx.on_window_closed(|cx, _| cx.quit()).detach();
-    cx.activate(true);
+    crate::startup::show(opening, cx);
 }
 
 fn step_text(step: Step) -> String {

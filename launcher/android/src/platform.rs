@@ -58,12 +58,13 @@ impl AndroidPlatform {
         if let Err(why) = text.add_fonts(phone_fonts()) {
             eprintln!("the phone's fonts: {why}");
         }
+        let foreground = ForegroundExecutor::new(dispatcher);
         Rc::new(Self {
             app,
             scale,
             tasks: tasks,
-            background: BackgroundExecutor::new(dispatcher.clone()),
-            foreground: ForegroundExecutor::new(dispatcher),
+            background: foreground.background_executor(),
+            foreground,
             text,
             gpu: GpuContext::default(),
             window: RefCell::default(),

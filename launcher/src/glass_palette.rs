@@ -285,7 +285,7 @@ impl Launcher {
             .min(list.len().saturating_sub(1));
         let runs: Vec<Run> = list.iter().map(|c| c.run.clone()).collect();
         let empty = list.is_empty();
-        let size = window.viewport_size();
+        let size = crate::window_root::room(window);
         let (w, h) = (f32::from(size.width), f32::from(size.height));
 
         let field = div()

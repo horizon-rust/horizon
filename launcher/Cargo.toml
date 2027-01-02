@@ -83,14 +83,16 @@ cap-fs-ext = "3"
 # The catalog and mod-owned trait injections share their generation rules.
 # GPUI Fast (longbridge/gpui-fast): Zed's GPUI with retained views and cached scroll layers, under
 # its own name. wgpu renders on Linux and Android, not blade (#3812).
-gpui = { package = "gpui-fast", version = "0.1.15" }
+gpui = { package = "gpui-fast", version = "0.1.25" }
 # The sunset scene, painted skies, rain and frosted glass (`scenery/`).
 horizon-launcher-scenery = { path = "scenery" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-gpui_platform = { package = "gpui-fast-platform", version = "0.1.15", features = ["wayland", "x11", "font-kit"] }
-# A controller drives the launcher (`gamepad.rs`): the gilrs the game reads controllers with, and
-# the channel that hands its presses to the window (already in the lockfile through gpui).
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.25", features = ["wayland", "x11", "font-kit"] }
+
+# A phone has no trash for apps, and gilrs reads no controllers there.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# A controller drives the launcher (`gamepad.rs`): the gilrs the game reads controllers with.
 gilrs = "0.11"
 # Deleting a world moves it to the system's trash
 trash = "5"
@@ -115,6 +117,9 @@ futures-lite = "2"
 # Steam's Game Mode: gamescope's monitor and its width, read before GPUI starts (`gamescope`). The
 # x11rb GPUI itself uses.
 x11rb = { version = "0.13", default-features = false, features = ["randr"] }
+[target.'cfg(target_os = "ios")'.dependencies]
+# The colour of the phone's clock and battery (window_root::light_status_bar).
+gpui_platform_ios = { package = "gpui-fast-ios", version = "0.1.25" }
 [target.'cfg(target_os = "macos")'.dependencies]
 # Painting the window's title bar dark or light (titlebar::apply_appearance), the system's
 # reduced motion (sky::moves), and the Settings icon in the macOS 26+ app menu: crates already
@@ -149,14 +154,14 @@ libc = "0.2"
 syn = "2"
 # Headless layout tests: GPUI's test platform draws without a GPU or a real window, and its
 # NoopTextSystem shapes deterministically (glass_server_dialog.rs's foot tests).
-gpui = { package = "gpui-fast", version = "0.1.13", features = ["test-support"] }
+gpui = { package = "gpui-fast", version = "0.1.25", features = ["test-support"] }
 
 # Same vendored mimalloc as the game workspace (see the root Cargo.toml): the registry
 # 0.1.49 build counts bits without POPCNT under MSVC, and `horizon-threads`' heap-owner
 # report uses the vendored `mi_thread_id` export.
 [patch.crates-io]
 # Use an opaque visual on uncomposited X11 until gpui-fast-linux supports it (#30272).
-gpui-fast-linux = { git = "https://github.com/horizon-rust/gpui-fast.git", rev = "7d6482e88564f1feffbe600a37873a09daa716d3" }
+gpui-fast-linux = { git = "https://github.com/horizon-rust/gpui-fast.git", rev = "1eff04c8c1d307021994f6e85aff1d1b1e5a1518" }
 libmimalloc-sys = { path = "../third_party/libmimalloc-sys" }
 
 [profile.release]

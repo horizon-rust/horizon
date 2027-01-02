@@ -30,6 +30,7 @@ pub(crate) enum Press {
 
 /// How often the thread looks at a held pad: the repeat of a held direction and the right
 /// stick's scroll.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub(crate) const TICK: Duration = Duration::from_millis(16);
 /// A held direction moves again after this, then every [`REPEAT_EVERY`].
 const REPEAT_AFTER: Duration = Duration::from_millis(400);
@@ -178,6 +179,7 @@ struct Reader {
     last_scroll: (f32, f32),
 }
 
+#[cfg_attr(target_os = "ios", allow(dead_code))] // Nothing reads the pads there yet (`start`).
 impl Reader {
     fn read(&mut self, now: Held, at: Instant) -> Vec<Press> {
         let mut presses = Vec::new();
@@ -266,6 +268,12 @@ fn stick_dir(x: f32, y: f32, past: f32) -> Option<Dir> {
     }
 }
 
+/// gilrs reads no pads on an iPhone.
+#[cfg(target_os = "ios")]
+pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
+    None
+}
+
 /// Reads what Android told the window of the pads, on a thread of its own as elsewhere.
 #[cfg(target_os = "android")]
 pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
@@ -300,7 +308,7 @@ pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
 
 /// Reads the pads on a thread of its own and hands their presses over the channel. None where
 /// gilrs reads no pads (an unsupported platform) or can't start.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
     let (tx, rx) = async_channel::unbounded();
     std::thread::Builder::new()
@@ -347,7 +355,7 @@ pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
 }
 
 /// What the connected pads hold now, all together.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn held(gilrs: &gilrs::Gilrs) -> Held {
     use gilrs::{Axis, Button};
     let mut held = Held::default();

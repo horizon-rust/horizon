@@ -261,7 +261,7 @@ fn check_directory(directory: &Dir, path: &Path, private: bool) -> io::Result<()
 fn peer(stream: &Stream) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     let uid = rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw();
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let uid = {
         use std::os::fd::AsRawFd;
         let (mut uid, mut gid) = (0, 0);

@@ -158,14 +158,6 @@ impl RowFocus {
     }
 }
 
-impl IntoElement for RowFocus {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for RowFocus {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -613,25 +605,24 @@ mod desktop_tests {
     #[ignore = "requires an interactive desktop and graphics adapter"]
     fn desktop_list_renders_the_viewport_after_scrollbar_jumps() {
         gpui_platform::application().run(|cx| {
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                            point(px(0.), px(0.)),
-                            size(px(600.), px(500.)),
-                        ))),
-                        ..WindowOptions::default()
-                    },
-                    |_, cx| {
-                        cx.new(|_| ListWindow {
-                            list: Cull::default(),
-                            scroll: ScrollHandle::new(),
-                            rendered: Vec::new(),
-                        })
-                    },
-                )
-                .unwrap();
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(600.), px(500.)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| ListWindow {
+                        list: Cull::default(),
+                        scroll: ScrollHandle::new(),
+                        rendered: Vec::new(),
+                    })
+                },
+            );
             cx.spawn(async move |cx| {
+                let window = opening.await.unwrap();
                 for step in 0..3 {
                     cx.background_executor()
                         .timer(Duration::from_millis(300))
