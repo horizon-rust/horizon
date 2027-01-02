@@ -215,6 +215,10 @@ impl Game<'_> {
         if pressed && !self.pad.menu.synthetic {
             self.pad_radial_cancel();
         }
+        if let WindowEvent::Focused(true) = event {
+            horizon_client::keybinds::probe_system_layout();
+            self.ui.options.layout_changed();
+        }
         if let WindowEvent::Focused(false) = event {
             self.modifiers = winit::keyboard::ModifiersState::empty();
             self.physical_keys.clear();

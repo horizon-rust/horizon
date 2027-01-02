@@ -23,6 +23,8 @@ pub mod heap_owner;
 #[cfg(target_os = "linux")]
 pub mod heap_sample;
 pub mod jobs;
+/// Active OS keyboard layout probe for key display names (`InputConstants.Type.KEYBOARD`).
+pub mod keyboard_layout;
 pub mod memory_budget;
 pub mod message_wait;
 #[cfg(windows)]

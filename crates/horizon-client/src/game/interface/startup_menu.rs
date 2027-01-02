@@ -1348,6 +1348,10 @@ impl Loading {
                         .drop_pack(path, &gui.atlas, (batch.width, batch.height));
                 }
             }
+            WindowEvent::Focused(true) => {
+                horizon_client::keybinds::probe_system_layout();
+                self.menu.options.layout_changed();
+            }
             WindowEvent::Focused(false) => self.release_menu_input(),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && self.menu.pending.is_some() =>
