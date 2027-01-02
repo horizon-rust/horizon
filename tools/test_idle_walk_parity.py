@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """How far idle brain mobs walk on their own, against the real server.
 
-Walking is random, so this compares the mean distance of 32 mobs of each kind over
-1,200 ticks instead of each position.
+Walking is random, so this compares 32 mobs of each kind over 1,200 ticks instead
+of each position: the mean distance, and the share of the time that they walk.
 """
 import argparse
 from pathlib import Path
@@ -19,6 +19,9 @@ MOBS = [('piglin', False), ('piglin', True), ('hoglin', False), ('hoglin', True)
 ROUNDS, HERD, SAMPLES, STEP = 2, 16, 30, 40
 # The standard error of a mean of 32 is about a twentieth of it.
 TOLERANCE = 0.25
+# Between two samples 40 ticks apart a pause of 30 to 60 ticks often shows as no move.
+SHARE_TOLERANCE = 0.15
+MOVED = 0.05
 POS = re.compile(r'\[(-?[\d.E-]+)d, (-?[\d.E-]+)d, (-?[\d.E-]+)d\]')
 
 
@@ -79,19 +82,19 @@ def position(line):
     return float(found[1]), float(found[3])
 
 
-def distances(path, count):
-    """The mean horizontal distance of each kind, from its samples in script order."""
+def walks(path, count):
+    """Each kind's mean horizontal distance and share of samples with a move, in script order."""
     lines = [line for line in path.read_text(encoding='utf-8').splitlines() if 'has the following entity data' in line]
     per_kind = ROUNDS * SAMPLES * HERD
     if len(lines) != count * per_kind:
         raise SystemExit(f'{path}: {len(lines)} positions, expected {count * per_kind}')
-    means = []
+    kinds = []
     for kind in range(count):
         at = [position(line) for line in lines[kind * per_kind:(kind + 1) * per_kind]]
-        total = sum(math.dist(at[i], at[i + HERD]) for r in range(ROUNDS)
-                    for i in range(r * SAMPLES * HERD, ((r + 1) * SAMPLES - 1) * HERD))
-        means.append(total / (ROUNDS * HERD))
-    return means
+        steps = [math.dist(at[i], at[i + HERD]) for r in range(ROUNDS)
+                 for i in range(r * SAMPLES * HERD, ((r + 1) * SAMPLES - 1) * HERD)]
+        kinds.append((sum(steps) / (ROUNDS * HERD), sum(s > MOVED for s in steps) / len(steps)))
+    return kinds
 
 
 def main():
@@ -115,12 +118,13 @@ def main():
     if code:
         return code
     failed = 0
-    vanilla, rust = (distances(work / f'{side}.jsonl', len(chosen)) for side in ('vanilla', 'rust'))
-    for (_, mob, baby), v, r in zip(chosen, vanilla, rust):
-        good = abs(r - v) <= TOLERANCE * v
+    vanilla, rust = (walks(work / f'{side}.jsonl', len(chosen)) for side in ('vanilla', 'rust'))
+    for (_, mob, baby), (v, v_share), (r, r_share) in zip(chosen, vanilla, rust):
+        good = abs(r - v) <= TOLERANCE * v and abs(r_share - v_share) <= SHARE_TOLERANCE
         failed += not good
-        print(f'{"PASS" if good else "FAIL"} {label(mob, baby):15} vanilla {v:5.1f} blocks, Horizon {r:5.1f}')
-    print(f'{len(chosen) - failed}/{len(chosen)} kinds walk as far as vanilla')
+        print(f'{"PASS" if good else "FAIL"} {label(mob, baby):15} vanilla {v:5.1f} blocks, walking {v_share:4.0%}; '
+              f'Horizon {r:5.1f} blocks, walking {r_share:4.0%}')
+    print(f'{len(chosen) - failed}/{len(chosen)} kinds walk as far and as often as vanilla')
     return 1 if failed else 0
 
 
