@@ -1043,7 +1043,18 @@ impl Game<'_> {
             if self.unclaimed_window && touch.phase == winit::event::TouchPhase::Started {
                 self.claim_window(event_loop);
             }
-            self.touch_event(event_loop, touch);
+            if touch.phase == winit::event::TouchPhase::Started {
+                self.touch_seen();
+            }
+            if self.title.is_none()
+                && self.screen == Screen::Playing
+                && !self.screen_over_playing()
+                && self.player.is_some()
+            {
+                self.play_touch(touch);
+            } else {
+                self.touch_event(event_loop, touch);
+            }
             return;
         }
         // ios: the app went to the background, where iOS may end it without a word: save now.
