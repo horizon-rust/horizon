@@ -495,6 +495,14 @@ pub(crate) fn install_client_hooks() {
             let context = reader.context();
             mod_api::dispatch_living_jump_power(&context, entity, kind, living, power);
         },
+        rider_position: |context, vehicle, kind, passenger, position| {
+            if !mod_api::__private::listened(mod_api::HookId::RiderPosition) {
+                return;
+            }
+            let reader = horizon_client_render::api_context::LoopReader(context);
+            let context = reader.context();
+            mod_api::dispatch_rider_position(&context, vehicle, kind, passenger, position);
+        },
         ridden_travel: |context, mount, kind, rider, previous_rotation, input, rotation| {
             if !mod_api::__private::listened(mod_api::HookId::RiddenTravel) {
                 return;

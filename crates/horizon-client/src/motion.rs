@@ -79,6 +79,20 @@ pub(crate) fn fire_living_jump(context: &LoopContext, entity: u32, kind: &str, v
     native_living_jump_velocity(context, entity, kind, [velocity.x, velocity.y, velocity.z]);
 }
 
+/// Where a rider of a mod's own entity is about to be placed (beyond NeoForge: there is no
+/// counterpart). Mods may move it. Fires on both sides, so a listener must be a pure function of
+/// its inputs.
+#[inline(never)]
+pub fn native_rider_position(
+    context: &LoopContext,
+    vehicle: u32,
+    kind: &str,
+    passenger: u32,
+    position: &mut [f64; 3],
+) {
+    crate::native_client_hooks::rider_position(context, vehicle, kind, passenger, position);
+}
+
 /// A ridden mount is about to travel (beyond NeoForge: there is no counterpart). Mods may change
 /// its input and rotation. Fires on the rider's own client too, so a listener must be a pure
 /// function of its inputs.

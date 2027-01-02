@@ -175,6 +175,7 @@ pub(crate) fn install() {
             living_jump_power: |context, _, _, _, power| {
                 *power += context.setting("rules_mod", "stack").map_or(0.0, |_| 1.0);
             },
+            rider_position: |_, _, _, _, _| {},
             ridden_travel: |context, _, _, rider, _, input, rotation| {
                 if context.setting("rules_mod", "ridden").is_some() {
                     input[0] = rider as f32;

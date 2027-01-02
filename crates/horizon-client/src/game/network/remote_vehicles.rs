@@ -632,21 +632,29 @@ impl Game<'_> {
                         })
                     });
                 self.travel_rider(keys)?;
-                if let Some(p) = self.player.as_mut() {
-                    let (seat, previous) =
-                        generic_player_seat(at, before.unwrap_or(at), p.vehicle_attachment());
+                if let Some(below) = self.player.as_ref().map(|p| p.vehicle_attachment()) {
+                    let (seat, previous) = generic_player_seat(at, before.unwrap_or(at), below);
+                    // Ask after the seat is computed, as the server's seating does.
+                    let moved = self.rider_position(id, self.acting_rider(), seat);
+                    let Some(p) = self.player.as_mut() else {
+                        return Ok(true);
+                    };
                     let previous = if before.is_some() {
-                        previous
+                        Vec3::new(
+                            previous.x + moved.x - seat.x,
+                            previous.y + moved.y - seat.y,
+                            previous.z + moved.z - seat.z,
+                        )
                     } else {
                         p.position
                     };
                     self.previous_position = if self.posed_rider != self.riding {
-                        seat
+                        moved
                     } else {
                         previous
                     };
                     self.posed_rider = self.riding;
-                    p.position = seat;
+                    p.position = moved;
                     p.fall_distance = 0.0;
                 }
                 return Ok(true);

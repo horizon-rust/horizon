@@ -37,6 +37,7 @@ pub struct NativeClientHooks {
     pub living_fall: fn(&LoopContext, u32, &str, &mut f64, &mut f32, &mut bool),
     pub living_jump: fn(&LoopContext, u32, &str),
     pub living_jump_velocity: fn(&LoopContext, u32, &str, [f64; 3]),
+    pub rider_position: fn(&LoopContext, u32, &str, u32, &mut [f64; 3]),
     pub ridden_travel: RiddenTravel,
     pub living_jump_power: fn(&LoopContext, u32, &str, &dyn mod_api::LivingEntityView, &mut f32),
     pub living_speed: fn(&LoopContext, u32, &str, &dyn mod_api::LivingEntityView, &mut f32),
@@ -327,6 +328,18 @@ pub(crate) fn living_jump_velocity(
 ) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.living_jump_velocity)(context, entity, kind, velocity);
+    }
+}
+
+pub(crate) fn rider_position(
+    context: &LoopContext,
+    vehicle: u32,
+    kind: &str,
+    passenger: u32,
+    position: &mut [f64; 3],
+) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.rider_position)(context, vehicle, kind, passenger, position);
     }
 }
 

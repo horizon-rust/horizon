@@ -543,8 +543,13 @@ impl Game<'_> {
                     .map(|c| (c.position, c.seat(below)))
             })
             .or_else(|| {
-                self.player_vehicle_seat(vehicle)
-                    .map(|s| (s.position, s.player_seat(below)))
+                let seat = self.player_vehicle_seat(vehicle)?;
+                let guests = self.lan_guest_entities();
+                let rider = guests.iter().find(|g| g.0 == conn).map_or(0, |g| g.1);
+                Some((
+                    seat.position,
+                    self.rider_position(vehicle, rider, seat.player_seat(below)),
+                ))
             });
         if let Some((p, seat)) = at {
             let Some(host) = self.lan.as_mut() else {

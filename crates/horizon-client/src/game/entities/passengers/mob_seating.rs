@@ -45,10 +45,12 @@ impl Game<'_> {
                         old.z,
                     )
                 });
+            let offset = riders::vehicle_attachment(&self.mobs[i], vehicle_width);
+            let feet =
+                self.rider_position(v, self.mobs[i].id, Vec3::new(at.x, at.y - offset, at.z));
             let m = &mut self.mobs[i];
-            let offset = riders::vehicle_attachment(m, vehicle_width);
             m.seated(v, offset, vehicle_box);
-            m.position = Vec3::new(at.x, at.y - offset, at.z);
+            m.position = feet;
             m.previous = Vec3::new(before.x, before.y - offset, before.z);
             m.velocity = Vec3::ZERO;
             m.fall_distance = 0.0;
