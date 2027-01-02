@@ -401,11 +401,12 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mods_hear_the_death_of_a_villager_that_a_zombie_turns() {
-        use horizon_client::mobs::{Damage, DamageKind, Species, Who};
+        use horizon_client::mobs::{Damage, Species, Who};
         use horizon_world::food::Difficulty;
         use std::sync::{Arc, Mutex};
 
         const SPARED: u32 = 503;
+        const HURT: u32 = 504;
         struct Deaths(Arc<Mutex<Vec<u32>>>);
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for Deaths {
@@ -431,12 +432,13 @@ mod tests {
                 (501, "villager"),
                 (502, "villager"),
                 (SPARED, "villager"),
+                (HURT, "villager"),
             ] {
                 let kind = game.res.mob_types().get(&format!("minecraft:{name}"));
                 let mob = Mob::new(id, kind.unwrap().clone(), at, 0.0);
                 game.mobs.push(mob);
             }
-            game.next_entity = SPARED;
+            game.next_entity = HURT;
             let heard = Arc::new(Mutex::new(Vec::new()));
             let mods = vec![mod_api::ModEntry::new(
                 "deaths",
@@ -451,15 +453,17 @@ mod tests {
             mod_platform::testing::with_mods(mods, || {
                 assert!(game.mob_hits_mob(501, 1000.0, Damage::mob(500, [0.0; 3])));
                 assert_eq!(turned(game), 1, "the bite");
-                let mut shot = Damage::of(DamageKind::Arrow);
-                shot.attacker = Some(Who::Mob(500));
                 let victim = game.mobs.iter_mut().find(|m| m.id == 502).unwrap();
                 victim.health = 0.0;
-                victim.last_damage = Some((shot, 0));
+                victim.slain_by = Some(Who::Mob(500));
                 game.settle_zombie_kill(502);
                 assert_eq!(turned(game), 2, "the shot");
                 assert!(game.mob_hits_mob(SPARED, 1000.0, Damage::mob(500, [0.0; 3])));
                 assert_eq!(turned(game), 2, "the canceled death");
+                assert!(game.mob_hits_mob(HURT, 1.0, Damage::mob(500, [0.0; 3])));
+                game.mobs.iter_mut().find(|m| m.id == HURT).unwrap().health = 0.0;
+                game.settle_zombie_kill(HURT);
+                assert_eq!(turned(game), 2, "the health a mod set to 0 after a hit");
             });
             assert_eq!(*heard.lock().unwrap(), [501, 502, SPARED]);
         });

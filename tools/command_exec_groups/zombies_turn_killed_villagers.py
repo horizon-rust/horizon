@@ -4,6 +4,8 @@ GROUP = 'zombies turn the villagers they kill'
 
 HAT = 'equipment:{head:{id:"stone_button",count:1}}'
 SHOT = 'acceleration_power:0d,Motion:[-1.5d,0d,0d]'
+HARM = ('potion_contents:{custom_effects:[{id:"instant_damage",amplifier:3,duration:1},'
+        '{id:"levitation",duration:300}]}')
 # Name, the killer, what it shoots and that entity's fields after its owner.
 SHOTS = [('arrow', 'zombie', 'arrow', 'damage:9d,Motion:[-1.5d,0d,0d]'),
          ('trident', 'drowned', 'trident', 'Motion:[-1.5d,0d,0d]'),
@@ -16,9 +18,9 @@ SHOTS = [('arrow', 'zombie', 'arrow', 'damage:9d,Motion:[-1.5d,0d,0d]'),
           'weapon:{id:"bow",count:1,components:{enchantments:{punch:5}}}'),
          ('burning arrow', 'zombie', 'arrow', 'damage:9d,Fire:200s,Motion:[-1.5d,0d,0d]'),
          ('shulker bullet', 'zombie', 'shulker_bullet', 'Steps:5,TXD:-1d,TYD:0d,TZD:0d,Motion:[-0.6d,0d,0d]'),
-         ('splash potion', 'drowned', 'splash_potion', 'Motion:[-0.8d,0d,0d],Item:{id:"splash_potion",count:1,'
-          'components:{potion_contents:{custom_effects:[{id:"instant_damage",amplifier:3,duration:1},'
-          '{id:"levitation",duration:300}]}}}'),
+         ('splash potion', 'drowned', 'splash_potion',
+          f'Motion:[-0.8d,0d,0d],Item:{{id:"splash_potion",count:1,components:{{{HARM}}}}}'),
+         ('potion cloud', 'zombie', 'area_effect_cloud', f'Radius:4f,Duration:7,WaitTime:0,Age:3,{HARM}'),
          ('arrow of a skeleton', 'skeleton', 'arrow', 'damage:9d,Motion:[-1.5d,0d,0d]')]
 KILLERS = ('zombie', 'husk', 'drowned', 'zombie_villager', 'zombified_piglin', 'skeleton')
 TYPES = ('mob_attack', 'thorns', 'indirect_magic')
@@ -30,12 +32,12 @@ def cases(cmd, setup):
     x0, y, z0 = 9728, 250, 9216
     near = f'x={x0 - 8},y={y - 8},z={z0 - 8},dx=80,dy=40,dz=80'
     # A fireball's blast leaves fire at random spots, which burns the items of a later lane.
-    clear = (f'/fill {x0} {y} {z0} {x0 + 60} {y + 5} {z0 + 60} air replace fire',
+    clear = (f'/fill {x0} {y} {z0} {x0 + 60} {y + 5} {z0 + 63} air replace fire',
              f'/kill @e[type=!player,{near}]', f'/kill @e[type=!player,{near}]')
     ops = [cmd(f'/forceload add {x0 - 8} {z0 - 8} {x0 + 71} {z0 + 71}', False),
            {'op': 'wait_chunks', 'chunks': [[(x0 >> 4) + dx, (z0 >> 4) + dz] for dx in range(5) for dz in range(5)]},
            *setup('/tick unfreeze', '/gamerule mob_drops true', '/gamerule entity_drops true', '/gamemode creative @s',
-                  f'/tp @s {x0 + 30} {y + 20} {z0 + 30}', f'/fill {x0} {y - 1} {z0} {x0 + 60} {y - 1} {z0 + 60} bedrock',
+                  f'/tp @s {x0 + 30} {y + 20} {z0 + 30}', f'/fill {x0} {y - 1} {z0} {x0 + 60} {y - 1} {z0 + 63} bedrock',
                   # In the sun a zombie villager catches fire at a random moment.
                   '/time set 18000',
                   '/scoreboard objectives add turned_kills minecraft.custom:minecraft.mob_kills')]
@@ -56,7 +58,7 @@ def cases(cmd, setup):
         ops += setup(*clear, f'/difficulty {difficulty}')
         lanes = []
         for n, (name, kind, shot, fields) in enumerate(SHOTS, 1):
-            x, z = x0 + 8 + 30 * (n % 2), z0 - 2 + 5 * n
+            x, z = x0 + 8 + 30 * (n % 2), z0 - 4 + 5 * n
             owner = '{}:[I;77,0,0,{}]'.format('owner' if shot == 'tnt' else 'Owner', n)
             ops += setup(villager(n, x, z, 'Health:10f' if 'blast' in name else 'Health:1f'),
                          f'/summon {kind} {x + 9}.5 {y} {z}.5 {{UUID:[I;77,0,0,{n}],NoAI:1b,Silent:1b,{HAT}}}',
@@ -90,6 +92,6 @@ def cases(cmd, setup):
         ops += [*look(n, x, z), cmd('/scoreboard players get @s turned_kills')]
     return ops + setup(*clear, '/time set 1000', '/difficulty normal', '/gamerule mob_drops false', '/gamerule entity_drops false',
                        '/scoreboard objectives remove turned_kills',
-                       f'/fill {x0} {y - 1} {z0} {x0 + 60} {y - 1} {z0 + 60} air',
+                       f'/fill {x0} {y - 1} {z0} {x0 + 60} {y - 1} {z0 + 63} air',
                        f'/forceload remove {x0 - 8} {z0 - 8} {x0 + 71} {z0 + 71}', '/tp @s 8.5 230 8.5 0 0') + [
         {'op': 'settle'}, {'op': 'tick', 'n': 2}]

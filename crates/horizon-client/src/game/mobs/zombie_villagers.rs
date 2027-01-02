@@ -8,7 +8,7 @@ use horizon_client::{
     gossip::GossipType,
     items::ItemStack,
     lan::playerdata,
-    mobs::{Mob, Species, drops, finalize, villager, zombie_villager},
+    mobs::{Mob, Species, Who, drops, finalize, villager, zombie_villager},
 };
 use horizon_core::random::RandomSource;
 use horizon_items::enchant::Enchantments;
@@ -34,6 +34,15 @@ fn infects(difficulty: Difficulty, coin: impl FnOnce() -> bool) -> bool {
         Difficulty::Normal => !coin(),
         _ => false,
     }
+}
+
+/// Whether `m` is a villager that a zombie just killed and may turn.
+pub(in crate::game) fn zombie_may_turn(mobs: &[Mob], m: &Mob, difficulty: Difficulty) -> bool {
+    !m.alive()
+        && m.species() == Species::Villager
+        && infects(difficulty, || false)
+        && matches!(m.slain_by, Some(Who::Mob(killer))
+            if mobs.iter().any(|z| z.id == killer && is_zombie(z.species())))
 }
 
 impl Game<'_> {

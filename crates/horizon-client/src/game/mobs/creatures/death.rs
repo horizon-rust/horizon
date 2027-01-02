@@ -627,14 +627,10 @@ pub(super) fn killed_by_mob(m: &Mob) -> bool {
         .is_some_and(|(d, _)| matches!(d.attacker, Some(Who::Mob(_))))
 }
 
-/// The mob whose hit killed `m` just now. Health that a mod or a command sets to 0 later
-/// leaves the last hit in place, but vanilla runs no `die` for it.
+/// The mob whose hit killed `m`.
 fn killing_mob(m: &Mob) -> Option<u32> {
-    match m.last_damage? {
-        (d, at) if i64::from(m.age) - at <= 1 => match d.attacker? {
-            Who::Mob(id) => Some(id),
-            Who::Player => None,
-        },
-        _ => None,
+    match m.slain_by? {
+        Who::Mob(id) => Some(id),
+        Who::Player => None,
     }
 }
