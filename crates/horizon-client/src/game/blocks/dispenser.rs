@@ -118,6 +118,18 @@ enum Target {
     Mob(usize),
     Stand(usize),
 }
+/// An entity with what its place in `getEntitiesOfClass` sorts by: its section and its id.
+type Keyed<T> = (((i32, u32, u32), u32), T);
+
+/// What dispensed shears find in the block: any entity that can hold or wear a lead.
+#[derive(Clone, Copy)]
+enum ShearTarget {
+    Entity(Target),
+    /// A boat, by id.
+    Boat(u32),
+    /// The leash knot on a fence.
+    Knot([i32; 3]),
+}
 
 /// `EquipmentSlot`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -662,9 +674,38 @@ impl Game<'_> {
     /// order ([`section_order`]): players are entities of the level like any
     /// other, so they sort with the mobs and stands.
     fn targets_at(&self, p: Pos) -> Vec<Target> {
+        let mut found = self.keyed_targets_at(p);
+        found.sort_by_key(|(k, _)| *k);
+        found.into_iter().map(|(_, t)| t).collect()
+    }
+    /// [`Self::targets_at`] with the boats and the leash knot in the block, in the same order.
+    fn shear_targets_at(&self, p: Pos) -> Vec<ShearTarget> {
+        let block = block_box(p);
+        let mut found: Vec<Keyed<ShearTarget>> = self
+            .keyed_targets_at(p)
+            .into_iter()
+            .map(|(key, t)| (key, ShearTarget::Entity(t)))
+            .collect();
+        found.extend(
+            self.boats
+                .iter()
+                .filter(|b| overlaps(b.bounds(), block))
+                .map(|b| ((section_order(b.position), b.id), ShearTarget::Boat(b.id))),
+        );
+        // A knot lies inside the block of its fence.
+        let fence = [p.0, p.1, p.2];
+        if let Some(&id) = self.knot_ids.get(&fence) {
+            let at = horizon_client::mobs::leash::knot_state(fence).position;
+            found.push(((section_order(at), id), ShearTarget::Knot(fence)));
+        }
+        found.sort_by_key(|(k, _)| *k);
+        found.into_iter().map(|(_, t)| t).collect()
+    }
+    /// The entities of [`Self::targets_at`], not yet in order.
+    fn keyed_targets_at(&self, p: Pos) -> Vec<Keyed<Target>> {
         let block = block_box(p);
         let key = |at: Vec3, id: u32| (section_order(at), id);
-        let mut found: Vec<(_, Target)> = self
+        let mut found: Vec<Keyed<Target>> = self
             .mobs
             .iter()
             .enumerate()
@@ -707,8 +748,7 @@ impl Game<'_> {
             // 0 as `own_entity_id` has it.
             found.push((key(v.position, 0), Target::Player));
         }
-        found.sort_by_key(|(k, _)| *k);
-        found.into_iter().map(|(_, t)| t).collect()
+        found
     }
     /// `EntityType.getYOffset(level, pos, false, box)`: [`Self::drop_offset_from`] without
     /// `movedUp`.
@@ -2252,15 +2292,18 @@ impl Game<'_> {
         self.shear_entity_with(target, &ItemStack::new("minecraft:shears", 1))
     }
 
-    /// `ShearDispenseBehavior.tryShearEntity`: the first live, ready
-    /// `Shearable` in the block, after any entity part's answer.
+    /// `ShearDispenseBehavior.tryShearEntity`: the first entity in the block
+    /// with leads to cut, or the first live, ready `Shearable`, after any
+    /// entity part's answer.
     fn shear_entity_with(&mut self, target: Pos, tool: &ItemStack) -> Result<bool> {
-        for t in self.targets_at(target) {
+        for t in self.shear_targets_at(target) {
             // Entity.shearOffAllLeashConnections comes first, for any entity.
             if self.shear_off_leashes(t) {
                 return Ok(true);
             }
-            let Target::Mob(i) = t else { continue };
+            let ShearTarget::Entity(Target::Mob(i)) = t else {
+                continue;
+            };
             let (entity_id, kind) = (self.mobs[i].id, self.mobs[i].kind.id.clone());
             if !self.shear_mob(i, tool) {
                 continue;
@@ -2413,27 +2456,41 @@ impl Game<'_> {
 
     /// `Entity.shearOffAllLeashConnections(null)`: the entity's own lead and
     /// every lead held by it (within a 32 block box around its centre) drop;
-    /// a shear game event at the entity and a snip at its block follow.
-    fn shear_off_leashes(&mut self, t: Target) -> bool {
-        use horizon_client::mobs::{Who, leash::Holder};
-        let (holder, centre, own) = match t {
-            Target::Mob(i) => {
+    /// a shear game event at the entity, without a source, and a snip at its
+    /// block follow.
+    fn shear_off_leashes(&mut self, t: ShearTarget) -> bool {
+        use super::commands::Target as Leashed;
+        use horizon_client::mobs::leash::{self, Holder};
+        // The holder, its box centre and feet, its own lead's end and its `getSoundSource()`.
+        let (holder, centre, at, own, source) = match t {
+            ShearTarget::Entity(Target::Mob(i)) => {
                 let m = &self.mobs[i];
-                let b = m.bounds();
-                (Holder::Mob(m.id), b.center(), Some(i))
+                (
+                    Holder::Mob(m.id),
+                    m.bounds().center(),
+                    m.position,
+                    Some(Leashed::Mob(m.id)),
+                    m.sound_source(),
+                )
             }
-            Target::Player => {
+            ShearTarget::Entity(Target::Player) => {
                 let Some(v) = self.player_view() else {
                     return false;
                 };
-                (Holder::Player, v.bounds.center(), None)
+                (
+                    Holder::Player,
+                    v.bounds.center(),
+                    v.position,
+                    None,
+                    SoundSource::Players,
+                )
             }
             // A server's player holds leads but wears none (`Player` is not
             // `Leashable`). Their own turn drops the mobs and boats on their
             // lead and posts the shear game event without a source
             // (`dropAllLeashConnections(null)`); the snip, PLAYERS for a
             // player, plays at their block after it.
-            Target::Guest(conn) => {
+            ShearTarget::Entity(Target::Guest(conn)) => {
                 let Some(at) = (self.lan.as_ref())
                     .and_then(|h| h.hub.guest(conn))
                     .map(|g| g.position)
@@ -2451,49 +2508,64 @@ impl Game<'_> {
                     .play("minecraft:item.shears.snip", Some(block), 1.0, 1.0);
                 return true;
             }
-            Target::Stand(_) => return false,
+            ShearTarget::Entity(Target::Stand(_)) => return false,
+            ShearTarget::Boat(id) => {
+                let Some(b) = self.boats.iter().find(|b| b.id == id) else {
+                    return false;
+                };
+                (
+                    Holder::Boat(id),
+                    b.bounds().center(),
+                    b.position,
+                    Some(Leashed::Boat(id)),
+                    SoundSource::Neutral,
+                )
+            }
+            ShearTarget::Knot(fence) => {
+                let knot = leash::knot_state(fence);
+                (
+                    Holder::Knot(fence),
+                    knot.center,
+                    knot.position,
+                    None,
+                    SoundSource::Neutral,
+                )
+            }
         };
+        // A lead a guest holds reads `Holder::Player` too, and is not the host's.
+        let me = self.acting_uuid();
+        let held = |leash: Option<Holder>, by: Option<[i32; 4]>| {
+            leash == Some(holder) && (holder != Holder::Player || by.is_none_or(|p| p == me))
+        };
+        // Leashable.leashableLeashedTo: mobs and boats alike.
         let area = Aabb::new(centre, centre).inflate(Vec3::new(16.0, 16.0, 16.0));
-        let mut leashed: Vec<(u32, usize)> = self
+        let mut leashed: Vec<Keyed<Leashed>> = self
             .mobs
             .iter()
-            .enumerate()
-            .filter(|(_, m)| {
-                !m.removed && m.extra.leash == Some(holder) && overlaps(m.bounds(), area)
-            })
-            .map(|(j, m)| (m.id, j))
+            .filter(|m| !m.removed && held(m.extra.leash, m.extra.leash_player))
+            .filter(|m| overlaps(m.bounds(), area))
+            .map(|m| ((section_order(m.position), m.id), Leashed::Mob(m.id)))
             .collect();
-        leashed.sort_unstable();
-        let own_leashed = own.is_some_and(|i| self.mobs[i].extra.leash.is_some());
-        if leashed.is_empty() && !own_leashed {
+        leashed.extend(
+            self.boats
+                .iter()
+                .filter(|b| held(b.leash, b.leash_player) && overlaps(b.bounds(), area))
+                .map(|b| ((section_order(b.position), b.id), Leashed::Boat(b.id))),
+        );
+        leashed.sort_by_key(|(k, _)| *k);
+        // dropAllLeashConnections: its own lead first. The last lead on a
+        // knot takes the knot along.
+        let mut dropped = !leashed.is_empty();
+        if let Some(own) = own {
+            dropped |= self.detach_leash(own, true);
+        }
+        for (_, end) in leashed {
+            self.detach_leash(end, true);
+        }
+        if !dropped {
             return false;
         }
-        // Leashable.dropLeash: a lead item at the leashed entity's feet.
-        let drop = |game: &mut Self, j: usize| {
-            if horizon_client::mobs::leash::remove(&mut game.mobs[j]).is_some() {
-                let at = game.mobs[j].position;
-                game.spawn_at_location(at, 0.0, ItemStack::new("minecraft:lead", 1));
-            }
-        };
-        if let Some(i) = own.filter(|_| own_leashed) {
-            drop(self, i);
-        }
-        for (_, j) in leashed {
-            drop(self, j);
-        }
-        // The snip plays on the entity's own `getSoundSource()`.
-        let (at, who, source) = match t {
-            Target::Mob(i) => {
-                let m = &self.mobs[i];
-                (m.position, Who::Mob(m.id), m.sound_source())
-            }
-            _ => (
-                self.player.as_ref().map_or(Vec3::ZERO, |p| p.position),
-                Who::Player,
-                SoundSource::Players,
-            ),
-        };
-        let ctx = self.who_context(Some(who), None);
+        let ctx = self.who_context(None, None);
         self.post_game_event("minecraft:shear", [at.x, at.y, at.z], ctx);
         let block = [at.x.floor() + 0.5, at.y.floor() + 0.5, at.z.floor() + 0.5];
         self.audio.play_on(

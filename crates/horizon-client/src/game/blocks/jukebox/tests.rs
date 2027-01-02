@@ -756,8 +756,14 @@ fn a_playlist_song_that_ends_is_heard_before_the_next_plays() {
                 panic!("the jukebox");
             };
             (j.playing, j.song_clock_present, j.ticks) = (true, true, 1_000_000);
+            game.audio.capture = Some(Vec::new());
+            game.hub_outbox.songs.clear();
             let events = record(|| game.tick_jukebox((0, 64, 0)));
             assert_eq!(events, vec![("minecraft:jukebox_stop_play", AT, None)]);
+            // What the guests hear, in this order: the end, then the next song.
+            let song = next.replace("music_disc_", "");
+            let heard = std::mem::take(&mut game.hub_outbox.songs);
+            assert_eq!(heard, [([0, 64, 0], None), ([0, 64, 0], Some(song))]);
             let j = game.jukebox([0, 64, 0]).unwrap();
             assert_eq!(&*j.record().unwrap().item, next);
             assert_eq!((j.playing, j.ticks), (true, 0));

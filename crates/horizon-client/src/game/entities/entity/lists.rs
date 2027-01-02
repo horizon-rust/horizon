@@ -4,6 +4,11 @@ macro_rules! stored_motion {
         fn current_fall_distance(&self) -> f64 {
             self.$fall
         }
+        fn check_fall_distance_accumulation(&mut self) {
+            if self.velocity.y > -0.5 && self.$fall > 1.0 {
+                self.$fall = 1.0;
+            }
+        }
         $(
             fn stuck_multiplier(&self) -> Vec3 {
                 self.$stuck

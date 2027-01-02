@@ -14,8 +14,10 @@ NAME = 'server-jukebox-parity'
 ITEMS = {'disc': 'minecraft:music_disc_cat', 'playable stick': 'minecraft:stick[minecraft:jukebox_playable="minecraft:cat"]',
          'disc that is not playable': 'minecraft:music_disc_cat[!minecraft:jukebox_playable]'}
 SETUP = {'hopper loads a disc': True, 'hopper loads a playable stick': True,
-         'hopper loads a disc that is not playable': False, 'hopper: the disc plays': True,
-         'hopper: a sculk sensor hears it go in': True, 'chest: the disc plays': True,
+         'hopper loads a disc that is not playable': False, 'dropper loads a disc': True,
+         'dropper loads a playable stick': True, 'dropper loads a disc that is not playable': False,
+         'hopper: the disc goes in': True, 'hopper: the disc plays': True,
+         'hopper: a sculk sensor hears it go in': True, 'chest: the disc goes in': True, 'chest: the disc plays': True,
          'chest: a sculk sensor hears it go in': False}
 
 
@@ -37,7 +39,8 @@ def script(server):
             found[f'{source} loads a {name}'] = server.passes(f'if block {x} -60 {z} minecraft:jukebox[has_record=true]')
     # `/item` itself makes no vibration, so a sensor wakes only from the disc that then goes into the jukebox.
     for z, source in ((16, 'hopper[facing=down]'), (28, 'chest')):
-        server.run(f'setblock 2 -60 {z} minecraft:jukebox', f'setblock 2 -59 {z} minecraft:{source}')
+        server.run(f'setblock 2 -60 {z} minecraft:jukebox', f'setblock 2 -59 {z} minecraft:{source}',
+                   f'setblock 2 -60 {z + 1} minecraft:redstone_wire')
         server.ticks(5)
         server.run(f'setblock 5 -60 {z} minecraft:sculk_sensor')
         server.ticks(10)
@@ -47,7 +50,9 @@ def script(server):
             woke |= not server.passes(quiet)
             server.ticks(2)
         name = source.split('[')[0]
-        found[f'{name}: the disc plays'] = server.passes(f'if block 2 -60 {z} minecraft:jukebox[has_record=true]')
+        found[f'{name}: the disc goes in'] = server.passes(f'if block 2 -60 {z} minecraft:jukebox[has_record=true]')
+        # A jukebox gives a signal only while a song plays (`JukeboxBlock.getSignal`).
+        found[f'{name}: the disc plays'] = server.passes(f'if block 2 -60 {z + 1} minecraft:redstone_wire[power=15]')
         found[f'{name}: a sculk sensor hears it go in'] = woke
     return found
 

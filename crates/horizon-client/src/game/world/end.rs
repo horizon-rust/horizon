@@ -416,6 +416,21 @@ impl EndState {
 }
 
 impl EndState {
+    /// The motions of the eyes whose box meets `area`.
+    pub(super) fn eye_motions_in(
+        &mut self,
+        area: horizon_core::geometry::Aabb,
+    ) -> impl Iterator<Item = &mut glam::DVec3> {
+        self.eyes
+            .iter_mut()
+            .filter(move |e| {
+                // An eye of ender is as big as a bobber: 0.25 by 0.25.
+                let at = e.position;
+                let feet = horizon_core::geometry::Vec3::new(at.x, at.y, at.z);
+                horizon_gameplay::fishing::bounds(feet).intersects(area)
+            })
+            .map(|e| &mut e.velocity)
+    }
     /// The eyes' entity ids, for a server to number them.
     pub(super) fn eye_ids(&mut self) -> impl Iterator<Item = &mut u32> {
         self.eyes.iter_mut().map(|e| &mut e.id)

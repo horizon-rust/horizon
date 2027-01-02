@@ -266,6 +266,16 @@ impl PotionState {
     pub(super) fn clear_thrown(&mut self) {
         self.thrown.clear();
     }
+    /// The entity type and motion of those whose box meets `area`.
+    pub(super) fn thrown_motions_in(
+        &mut self,
+        area: Aabb,
+    ) -> impl Iterator<Item = (&'static str, &mut Vec3)> {
+        self.thrown
+            .iter_mut()
+            .filter(move |t| horizon_gameplay::fishing::bounds(t.position).intersects(area))
+            .map(|t| (t.kind, &mut t.velocity))
+    }
     /// Their entity ids, for a server to number them.
     pub(super) fn thrown_ids(&mut self) -> impl Iterator<Item = &mut u32> {
         self.thrown.iter_mut().map(|t| &mut t.id)

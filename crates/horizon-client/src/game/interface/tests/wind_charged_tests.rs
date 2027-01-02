@@ -237,6 +237,38 @@ fn a_mobs_burst_leaves_vehicles_alone_with_mob_griefing_off() {
         return;
     };
 }
+/// `BeehiveBlock.onExplosionHit` does not ask `canTriggerBlocks`: the bees about turn on the
+/// player after any charge's burst, a breeze's with mob griefing off too, which leaves a door shut.
+#[test]
+#[ignore = "daily"]
+fn a_burst_on_a_hive_angers_the_bees_about() {
+    use crate::game::wind::Source;
+    use horizon_client::{mobs::Who, motion::PlayerMotion};
+    use horizon_core::geometry::Vec3;
+    with_game(|game| {
+        let feet = Vec3::new(8.5, 64.0, 8.5);
+        game.player = Some(PlayerMotion::new(game.motion, feet).unwrap());
+        for command in [
+            "setblock 5 64 4 bee_nest",
+            "setblock 4 64 4 oak_door[half=lower,facing=north,hinge=left,open=false,powered=false]",
+            "gamerule mob_griefing false",
+        ] {
+            assert!(game.run_command(command), "{command}");
+        }
+        game.summon_with_nbt("minecraft:bee", [8.5, 66.0, 4.5], "{}")
+            .unwrap()
+            .expect("summoned bee");
+        let door = game.world.block(4, 64, 4);
+        for breeze in [true, false] {
+            game.mobs[0].ai.target = None;
+            let source = Source::charge(breeze, false);
+            game.wind_burst([4.5, 64.5, 4.5], 3.0, 1.0, source).unwrap();
+            assert_eq!(game.mobs[0].ai.target, Some(Who::Player), "{breeze}");
+            assert_eq!(game.world.block(4, 64, 4) == door, breeze);
+        }
+    });
+}
+
 /// Blowback (adventure/blowback, #20394): a breeze killed by its own charge
 /// deflected back by the player dies to the charge's point
 /// (AbstractWindCharge.onHitEntity, windCharge(this, owner)), whose direct

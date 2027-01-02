@@ -4,7 +4,11 @@
 //! its next change of state and push the entities an eruption throws up. The
 //! client's draw the gas clouds and the eruption's plume, play its sound and
 //! push the local player, who moves on its own client and not on the server.
-use super::{Game, potions::mob_effect_id};
+use super::{
+    Game,
+    entity::{Entity as _, EntityHandle, with_entity, with_entity_mut},
+    potions::mob_effect_id,
+};
 use horizon_client::{
     Result,
     block_entities::Pos,
@@ -376,10 +380,10 @@ impl Game<'_> {
         self.process_level_events()
     }
 
-    /// `PotentSulfurBlockEntity.LAUNCH_ENTITY_TICKER` on the server: mobs, items,
-    /// primed TNT, projectiles, boats and minecarts in the geyser's column with less than
-    /// `0.3 + 0.1 * water` upward speed get 0.2 more, unless they ride
-    /// something or are of a type geysers do not move. Guests keep their
+    /// `PotentSulfurBlockEntity.LAUNCH_ENTITY_TICKER` on the server: every
+    /// entity in the geyser's column with less than
+    /// `0.3 + 0.1 * water` upward speed gets 0.2 more, unless it rides
+    /// something or is of a type geysers do not move. Guests keep their
     /// client's launch motion, but their fall distance is capped here too.
     fn launch_entity_ticker(&mut self, pos: Pos) {
         let Some(source) = self.potent_sulfur_source(pos) else {
@@ -452,42 +456,61 @@ impl Game<'_> {
         {
             pass.wrote(&self.mobs);
         }
-        for item in self
-            .dropped
-            .iter_mut()
-            .filter(|i| i.bounds().intersects(area))
-        {
-            if item.velocity.y < limit {
-                item.velocity.y += push;
+        // Every other entity of the level, whatever its kind, at rest or in flight.
+        for handle in self.entity_handles() {
+            if matches!(handle, EntityHandle::Mob(_)) {
+                continue;
+            }
+            let inside =
+                with_entity!(self, handle, e => e.is_alive() && e.bounds().intersects(area));
+            if !inside {
+                continue;
+            }
+            let id = with_entity!(self, handle, e => e.id());
+            let rides = match handle {
+                EntityHandle::ArmorStand(i) if self.armor_stands[i].vehicle.is_some() => true,
+                _ => self.passenger_object_vehicle(id).is_some(),
+            };
+            with_entity_mut!(self, handle, e => {
+                e.check_fall_distance_accumulation();
+                if !rides
+                    && !immune.is_some_and(|t| t.contains(&*e.native_type()))
+                    && e.velocity().y < limit
+                {
+                    e.push_from_explosion(Vec3::new(0.0, push, 0.0));
+                }
+            });
+        }
+        // The kinds with lists of their own: thrown potions, eyes of ender and fishing bobbers.
+        for (kind, velocity) in self.potions.thrown_motions_in(area) {
+            if !immune.is_some_and(|t| t.contains(kind)) && velocity.y < limit {
+                velocity.y += push;
             }
         }
-        for tnt in self.tnts.iter_mut().filter(|t| t.bounds().intersects(area)) {
-            if tnt.velocity.y < limit {
-                tnt.velocity.y += push;
+        if !immune.is_some_and(|t| t.contains("minecraft:eye_of_ender")) {
+            for velocity in self.end.eye_motions_in(area) {
+                if velocity.y < limit {
+                    velocity.y += push;
+                }
             }
         }
-        // Every entity in the column is launched (`getEntitiesOfClass(Entity.class)`):
-        // a projectile in flight or at rest, a boat and a minecart too.
-        self.creatures.projectiles.for_each_mut(|p| {
-            if p.bounds().intersects(area) && p.velocity.y < limit {
-                p.velocity.y += push;
-                p.needs_sync = true;
+        if !immune.is_some_and(|t| t.contains("minecraft:fishing_bobber")) {
+            let hooks: Vec<u32> = self
+                .fishing_hooks_here()
+                .filter(|(h, _)| h.velocity.y < limit && h.bounds().intersects(area))
+                .map(|(h, _)| h.id)
+                .collect();
+            for id in hooks {
+                if let Some(hook) = self.fishing_hook_by_id_mut(id) {
+                    hook.velocity.y += push;
+                }
             }
-        });
-        self.boats.for_each_mut(|boat| {
-            if boat.bounds().intersects(area) && boat.velocity.y < limit {
-                boat.velocity.y += push;
-            }
-        });
-        self.carts.for_each_mut(|cart| {
-            if cart.bounds().intersects(area) && cart.velocity.y < limit {
-                cart.velocity.y += push;
-            }
-        });
+        }
     }
 
     /// `PotentSulfurBlockEntity.LAUNCH_ENTITY_TICKER` on the client: the local
-    /// player in the column, unless spectating, flying or riding. Run among
+    /// player in the column, unless spectating, flying or riding, and a server's
+    /// experience orbs, which move on both sides (`getMoveSimulationType`). Run among
     /// the moving pistons by `launch_geyser` when the push already ran there
     /// this tick (stamped in `geyser_early_launches`); otherwise here.
     pub(super) fn launch_local_player_ticker(&mut self, pos: Pos) {
@@ -506,6 +529,15 @@ impl Game<'_> {
             unobstructed_block_count(&level, [pos.0, pos.1 + 1, pos.2], water_blocks)
         };
         let area = launch_area(pos, height);
+        let limit = f64::from(0.3f32) + f64::from(water_blocks) * 0.1;
+        let push = f64::from(0.2f32);
+        if self.remote.is_some() {
+            for i in 0..self.orbs.len() {
+                if self.orbs[i].velocity.y < limit && self.orbs[i].bounds().intersects(area) {
+                    self.orbs.update(i, |orb| orb.velocity.y += push);
+                }
+            }
+        }
         let (spectator, riding) = (self.spectator(), self.riding.is_some());
         let Some(p) = self.player.as_mut() else {
             return;
@@ -517,9 +549,8 @@ impl Game<'_> {
         if p.velocity.y > -0.5 && p.fall_distance > 1.0 {
             p.fall_distance = 1.0;
         }
-        if !p.flying && !riding && p.velocity.y < f64::from(0.3f32) + f64::from(water_blocks) * 0.1
-        {
-            p.velocity.y += f64::from(0.2f32);
+        if !p.flying && !riding && p.velocity.y < limit {
+            p.velocity.y += push;
         }
     }
 
@@ -743,6 +774,69 @@ mod pass_tests {
                     "the second geyser applies nausea"
                 );
             });
+        });
+    }
+
+    /// `LAUNCH_ENTITY_TICKER` takes `getEntitiesOfClass(Entity.class)`: `0.2F` more for every
+    /// kind but a passenger, and an end to a long fall (`checkFallDistanceAccumulation`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_geyser_launches_every_kind_of_entity() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let water = game.pack.assets.registry.default_state("minecraft:water");
+            game.world.set(4, 65, 4, water.unwrap()).unwrap();
+            for entity in [
+                "armor_stand 4.5 67 4.5 {}",
+                "falling_block 4.5 67 4.5 {BlockState:\"minecraft:gravel\"}",
+                "experience_orb 4.5 67 4.5 {Value:5s}",
+                "firework_rocket 4.5 67 4.5 {}",
+                "trident 4.5 67 4.5 {}",
+                "minecart 4.5 67 4.5 {Passengers:[{id:\"minecraft:armor_stand\"}]}",
+            ] {
+                assert!(game.run_command(&format!("summon {entity}")), "{entity}");
+            }
+            let at = Vec3::new(4.5, 67.0, 4.5);
+            game.potions
+                .add_remote_thrown(77, "minecraft:splash_potion", at, Vec3::ZERO);
+            game.end.add_remote_eye(78, [4.5, 67.0, 4.5], [0.0; 3]);
+            let hook = crate::game::fishing::Hook::remote(900, at, [0, 0, 0, 900]);
+            game.as_guest(12, |guest| guest.install_fishing_hook(hook))
+                .unwrap();
+            for handle in game.entity_handles() {
+                with_entity_mut!(game, handle, e => *e.velocity_mut() = Vec3::ZERO);
+            }
+            game.falling.update(0, |f| f.fall_distance = 5.0);
+
+            game.launch_entity_ticker((4, 64, 4));
+
+            let up = f64::from(0.2f32);
+            let speeds: Vec<(String, f64)> = game
+                .entity_handles()
+                .map(|handle| {
+                    with_entity!(game, handle, e => (e.native_type().into_owned(), e.velocity().y))
+                })
+                .collect();
+            let expected = [
+                ("minecraft:minecart", up),
+                ("minecraft:armor_stand", up),
+                // The minecart's rider.
+                ("minecraft:armor_stand", 0.0),
+                ("minecraft:falling_block", up),
+                ("minecraft:experience_orb", up),
+                ("minecraft:firework_rocket", up),
+                ("minecraft:trident", up),
+            ];
+            assert_eq!(speeds, expected.map(|(kind, y)| (kind.to_owned(), y)));
+            assert_eq!(game.falling[0].fall_distance, 1.0);
+            assert_eq!(game.potions.thrown_entities()[0].2.y, up);
+            assert_eq!(game.end.eyes_tracked().next().unwrap().2[1], up);
+            assert_eq!(game.fishing_hook_by_id(900).unwrap().0.velocity.y, up);
         });
     }
 

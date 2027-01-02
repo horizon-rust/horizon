@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""A geyser launches every entity in its column: projectiles, boats and minecarts too. Dedicated servers.
+"""A geyser launches every entity in its column, not only mobs and items. Dedicated servers.
 
 `PotentSulfurBlockEntity.LAUNCH_ENTITY_TICKER` takes `getEntitiesOfClass(Entity.class)` in the column over an
 erupting potent sulfur block and adds 0.2 of upward motion to each one moving up slower than `0.3 + 0.1 * water
 blocks`, unless it rides something or its type is in `#not_affected_by_geysers`.
 
 A vanilla dedicated server and Horizon's each load a copy of one flat world vanilla generated first. Ticking is
-frozen. Each lane is a continuous geyser (lava, potent sulfur, one water source held by glass) with one entity
-without gravity or motion in the air of its column: a snowball, a breeze wind charge, an arrow, a boat and a
-minecart. The servers are stepped; after every step each entity's exact Pos and Motion are read with `data get`. The
-transcripts must match vanilla's (the oracle) line for line, and vanilla's must show every one of them rising.
+frozen. Each lane is a continuous geyser (lava, potent sulfur, one water source held by glass) with one entity without
+motion in the air of its column: a snowball, a breeze wind charge, an arrow, a boat, a minecart, an armor stand, a
+falling block, an experience orb, a trident and a firework rocket. The servers are stepped; after every step each
+entity's exact Pos and Motion are read with `data get`. The transcripts must match vanilla's (the oracle) line for
+line, and vanilla's must show every one of them rising.
 """
 import re
 import sys
@@ -28,7 +29,12 @@ TICKS = 5
 STILL = 'Motion:[0.0d,0.0d,0.0d],NoGravity:1b,'
 # tag, the entity, its data, its lane's x
 LANES = [('snowball', 'snowball', STILL, 4), ('charge', 'breeze_wind_charge', STILL + 'acceleration_power:0.0d,', 12),
-         ('arrow', 'arrow', STILL, 20), ('boat', 'oak_boat', STILL, 28), ('cart', 'minecart', STILL, 36)]
+         ('arrow', 'arrow', STILL, 20), ('boat', 'oak_boat', STILL, 28), ('cart', 'minecart', STILL, 36),
+         # A stand without gravity does not move at all.
+         ('stand', 'armor_stand', 'Motion:[0.0d,0.0d,0.0d],', 44),
+         ('falling', 'falling_block', STILL + 'BlockState:"minecraft:gravel",Time:1,', 52),
+         ('orb', 'experience_orb', STILL + 'Value:5s,', 60), ('trident', 'trident', STILL, 68),
+         ('rocket', 'firework_rocket', STILL + 'LifeTime:100,', 76)]
 NUMBER = re.compile(r'(-?[0-9][0-9.E-]*)[df]')
 
 
@@ -55,7 +61,7 @@ def run(label, command, world, build):
     try:
         server.wait_for(r'Done \(', timeout=600)
         server.console('tick freeze')
-        force_load(server, 47, 31)
+        force_load(server, 79, 31)
         for command_line in BLOCKS:
             server.console(command_line)
         game_time(server, timeout=120)  # Drain the console queue while frozen.

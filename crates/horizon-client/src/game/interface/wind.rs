@@ -1041,23 +1041,23 @@ impl Game<'_> {
             .collect();
         self.wind_burst_knockback(center, radius, multiplier, &targets);
         let block_count = targets.len();
+        // Util.shuffle(list, level.random)
+        for i in (2..=targets.len()).rev() {
+            let swap = self.world.random.next_int_bound(i as i32).unwrap_or(0) as usize;
+            targets.swap(i - 1, swap);
+        }
         // Explosion.canTriggerBlocks: a breeze's charge needs mob griefing.
-        if !src.breeze
+        let can_trigger = !src.breeze
             || self
                 .ui
                 .rules
-                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
-        {
-            // Util.shuffle(list, level.random)
-            for i in (2..=targets.len()).rev() {
-                let swap = self.world.random.next_int_bound(i as i32).unwrap_or(0) as usize;
-                targets.swap(i - 1, swap);
-            }
+                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING);
+        if can_trigger {
             let dimension = self.dim.id();
             self.native_wind_burst(dimension, center, &mut targets);
-            for pos in targets {
-                self.wind_trigger_block(pos)?;
-            }
+        }
+        for pos in targets {
+            self.wind_trigger_block(pos, can_trigger)?;
         }
         for ([x, y, z], was) in before {
             let now = self.world.block(x, y, z);
@@ -1101,7 +1101,7 @@ impl Game<'_> {
     /// `ServerExplosion.interactWithBlocks` for a `TRIGGER_BLOCK` blast that
     /// is not a wind charge's burst (a mod's `ExplosionInteraction::Trigger`):
     /// the blocks, shuffled, react and none breaks. `canTriggerBlocks`: with a
-    /// breeze's charge as the source they react only under mob griefing.
+    /// breeze's charge as the source all but hives react only under mob griefing.
     pub(super) fn explosion_trigger_blocks(&mut self, targets: &mut [[i32; 3]]) -> Result<()> {
         // Util.shuffle(list, level.random)
         for i in (2..=targets.len()).rev() {
@@ -1114,24 +1114,33 @@ impl Game<'_> {
                 .iter()
                 .any(|p| p.id == id && p.kind == ProjectileKind::BreezeWindCharge)
         });
-        if breeze
-            && !self
+        let can_trigger = !breeze
+            || self
                 .ui
                 .rules
-                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
-        {
-            return Ok(());
-        }
+                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING);
         for &pos in targets.iter() {
-            self.wind_trigger_block(pos)?;
+            self.wind_trigger_block(pos, can_trigger)?;
         }
         Ok(())
     }
     /// `BlockBehaviour.onExplosionHit` for `TRIGGER_BLOCK`: doors, gates,
-    /// buttons, levers and bells react as if used; candles go out.
-    fn wind_trigger_block(&mut self, pos: [i32; 3]) -> Result<()> {
+    /// buttons, levers and bells react as if used; candles go out. Those ask
+    /// `Explosion.canTriggerBlocks` (`can_trigger`); a hive's bees do not.
+    fn wind_trigger_block(&mut self, pos: [i32; 3], can_trigger: bool) -> Result<()> {
         use horizon_world::level::classes::Class;
         let state = self.world.block(pos[0], pos[1], pos[2]);
+        // BeehiveBlock.onExplosionHit: the bees about turn on the players.
+        if matches!(
+            horizon_client::block_entity_types::factory_acts_as(&self.res.facts().get(state).name),
+            "minecraft:beehive" | "minecraft:bee_nest"
+        ) {
+            self.anger_nearby_bees(pos);
+            return Ok(());
+        }
+        if !can_trigger {
+            return Ok(());
+        }
         let data = self.res.behaviours().data(state);
         let prop = |game: &Self, key: &str| {
             game.pack

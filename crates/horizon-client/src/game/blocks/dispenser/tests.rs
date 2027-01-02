@@ -1110,6 +1110,101 @@ fn dispensed_shears_cut_the_leads_a_server_player_holds() {
     assert!(!game.shear_entity((8, 200, 8)).unwrap());
 }
 
+/// Shears on a LAN world's host cut the leads the host holds, not those of a guest close by.
+#[test]
+#[ignore = "daily"]
+fn dispensed_shears_on_the_host_leave_a_guests_leads() {
+    use crate::game::boats::Boat;
+    use horizon_client::{lan::playerdata::uuid_ints, mobs::leash::Holder};
+    let mut resources = None;
+    let mut game = server_with_guest(&mut resources);
+    let at = Vec3::new(20.5, 200.0, 8.5);
+    game.player = Some(crate::game::PlayerMotion::new(game.motion, at).unwrap());
+    game.level.player_uuid = Some(uuid_ints(1));
+    let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+    for (id, holder) in [(40, 1), (41, 208)] {
+        let mut cow = Mob::new(id, kind.clone(), at, 0.0);
+        cow.extra.leash = Some(Holder::Player);
+        cow.extra.leash_player = Some(uuid_ints(holder));
+        game.mobs.push(cow);
+        let mut boat = Boat::new(id + 10, "oak".into(), at, 0.0);
+        boat.leash = Some(Holder::Player);
+        boat.leash_player = Some(uuid_ints(holder));
+        game.boats.push(boat);
+    }
+    assert!(game.shear_off_leashes(ShearTarget::Entity(Target::Player)));
+    let mobs = (game.mobs.iter()).map(|m| (m.id, m.extra.leash));
+    let boats = (game.boats.iter()).map(|b| (b.id, b.leash));
+    let held = Some(Holder::Player);
+    assert_eq!(
+        mobs.chain(boats).collect::<Vec<_>>(),
+        [(40, None), (41, held), (50, None), (51, held)]
+    );
+}
+
+/// `ShearDispenseBehavior.tryShearEntity` calls `shearOffAllLeashConnections(null)` on any entity:
+/// a leash knot and a boat in the block give up the leads on them, a boat its own one first.
+#[test]
+#[ignore = "daily"]
+fn dispensed_shears_cut_the_leads_on_a_fence_and_on_a_boat() {
+    use crate::game::{boats::Boat, sculk::TEST_POSTED_EVENTS};
+    use horizon_client::mobs::leash::Holder;
+    let mut resources = None;
+    let mut game = server_with_guest(&mut resources);
+    let fence = [4, 200, 4];
+    let (cow_at, boat_at) = (Vec3::new(6.5, 200.0, 4.5), Vec3::new(2.5, 200.0, 4.5));
+    let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+    let mut cow = Mob::new(40, kind, cow_at, 0.0);
+    cow.extra.leash = Some(Holder::Knot(fence));
+    game.mobs.push(cow);
+    let mut boat = Boat::new(41, "oak".into(), boat_at, 0.0);
+    boat.leash = Some(Holder::Knot(fence));
+    game.boats.push(boat);
+    game.tie_knot(fence);
+    // What a cut leaves: the dropped leads, where the shear event is and where the snip plays.
+    let cut = |game: &mut Game<'_>, block: Pos| {
+        game.dropped.clear();
+        game.audio.capture = Some(Vec::new());
+        TEST_POSTED_EVENTS.with(|e| *e.borrow_mut() = Some(Vec::new()));
+        assert!(game.shear_entity(block).unwrap());
+        let leads: Vec<Vec3> = (game.dropped.iter())
+            .filter(|i| &*i.stack.item == "minecraft:lead")
+            .map(|i| i.position)
+            .collect();
+        let events = TEST_POSTED_EVENTS.with(|e| e.borrow_mut().take().unwrap());
+        let shears: Vec<_> = (events.into_iter())
+            .filter(|e| e.0 == "minecraft:shear")
+            .map(|e| (e.1, e.2))
+            .collect();
+        let snips: Vec<_> = (game.audio.capture.take().unwrap().into_iter())
+            .filter(|s| s.event == "minecraft:item.shears.snip")
+            .map(|s| (s.position, s.source))
+            .collect();
+        (leads, shears, snips)
+    };
+    let neutral = SoundSource::Neutral.index();
+    let (leads, shears, snips) = cut(&mut game, (4, 200, 4));
+    assert_eq!(leads, [cow_at, boat_at]);
+    assert_eq!(shears, [([4.5, 200.375, 4.5], None)]);
+    assert_eq!(snips, [([4.5, 200.5, 4.5], neutral)]);
+    assert_eq!(
+        game.mobs.iter().find(|m| m.id == 40).unwrap().extra.leash,
+        None
+    );
+    assert_eq!(game.boats[0].leash, None);
+    // The knot went with its last lead: nothing is left to cut.
+    assert!(!game.knot_ids.contains_key(&fence));
+    assert!(!game.shear_entity((4, 200, 4)).unwrap());
+
+    let cow = game.mobs.iter().position(|m| m.id == 40).unwrap();
+    game.mobs[cow].extra.leash = Some(Holder::Boat(41));
+    game.boats.update(0, |b| b.leash = Some(Holder::Mob(42)));
+    let (leads, shears, snips) = cut(&mut game, (2, 200, 4));
+    assert_eq!(leads, [boat_at, cow_at]);
+    assert_eq!(shears, [([2.5, 200.0, 4.5], None)]);
+    assert_eq!(snips, [([2.5, 200.5, 4.5], neutral)]);
+}
+
 /// A spectator is not a target (`canEquipWithDispenser`: `!isSpectator()`).
 #[test]
 #[ignore = "daily"]

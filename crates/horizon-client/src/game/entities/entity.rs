@@ -111,6 +111,8 @@ pub(super) trait Entity: EntityRules {
     /// `Entity.resetFallDistance`: how far it has fallen is forgotten, so its next landing
     /// hurts it as a step does. Required, so a new kind states whether it keeps a fall distance.
     fn reset_fall_distance(&mut self);
+    /// `Entity.checkFallDistanceAccumulation`.
+    fn check_fall_distance_accumulation(&mut self);
     /// `Entity.getYRot` and `getXRot`: yaw, pitch.
     fn rotation(&self) -> [f32; 2];
     /// The rotation part of `Entity.teleportSetPosition`: `setYRot`, `setXRot`

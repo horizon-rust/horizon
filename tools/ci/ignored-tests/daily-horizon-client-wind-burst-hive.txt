@@ -1,0 +1,1 @@
+horizon-client game::wind::wind_charged_tests::a_burst_on_a_hive_angers_the_bees_about lib daily game-boot

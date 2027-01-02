@@ -1,0 +1,2 @@
+horizon-client game::dispenser::tests::dispensed_shears_cut_the_leads_on_a_fence_and_on_a_boat lib daily game-boot
+horizon-client game::dispenser::tests::dispensed_shears_on_the_host_leave_a_guests_leads lib daily game-boot

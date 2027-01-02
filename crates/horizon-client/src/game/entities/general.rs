@@ -1509,6 +1509,11 @@ impl Entity for GeneralRow {
     fn reset_fall_distance(&mut self) {
         self.fall_distance = 0.0;
     }
+    fn check_fall_distance_accumulation(&mut self) {
+        if self.velocity.y > -0.5 && self.fall_distance > 1.0 {
+            self.fall_distance = 1.0;
+        }
+    }
     /// The caller has already resolved the displacement against collisions.
     fn move_entity(&mut self, gate: &mut MoveGate, movement: Vec3) {
         if gate.skipped() {
