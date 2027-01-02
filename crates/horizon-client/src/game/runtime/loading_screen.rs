@@ -300,6 +300,7 @@ impl Loading {
             return;
         }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
+        horizon_client::keybinds::probe_system_layout();
         let fullscreen =
             self.settings.fullscreen || self.options.as_ref().is_some_and(|o| o.fullscreen);
         let size = self

@@ -331,8 +331,18 @@ pub fn mouse_button(name: &str) -> Option<MouseButton> {
 }
 pub use horizon_client_core::key_display::{
     clear_action_bindings, clear_action_resolver, display_name, replace_action_bindings,
-    reset_action_bindings, set_action_binding, set_action_resolver,
+    replace_layout, reset_action_bindings, set_action_binding, set_action_resolver,
 };
+
+/// Populate key display names from the active OS keyboard layout, matching
+/// vanilla's `InputConstants.Type.KEYBOARD` (`SDL_GetKeyFromScancode`).
+/// Called at startup and when the window regains focus so non-QWERTY layouts
+/// (such as AZERTY) show their real key labels before any key is pressed.
+pub fn probe_system_layout() {
+    if let Some(entries) = horizon_threads::keyboard_layout::probe_keyboard_layout() {
+        replace_layout(entries);
+    }
+}
 
 /// A key event: what the layout writes on its key, without modifiers, names
 /// that key from now on (`key_display::learn_layout`), so an AZERTY player's

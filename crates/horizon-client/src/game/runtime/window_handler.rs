@@ -868,6 +868,7 @@ impl ApplicationHandler for Game<'_> {
             return;
         }
         debug_keys::warm_debug_cpu();
+        horizon_client::keybinds::probe_system_layout();
         self.hidden_cursor = Some(
             event_loop.create_custom_cursor(
                 winit::window::CustomCursor::from_rgba(vec![0, 0, 0, 0], 1, 1, 0, 0)

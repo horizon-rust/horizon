@@ -611,6 +611,7 @@ impl Game<'_> {
         self.focused = focused;
         self.focus_lost = (!focused).then(Instant::now);
         if focused {
+            horizon_client::keybinds::probe_system_layout();
             self.regrab_on_refocus();
         } else {
             // A held pointer goes with the focus, wherever the

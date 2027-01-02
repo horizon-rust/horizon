@@ -103,18 +103,15 @@ fn resolve_action(key: &str) -> Option<String> {
     None
 }
 
-/// The keyboard layout writes `text` on the key `key` (`key.keyboard.q`):
-/// its name from now on, as `SDL_GetKeyFromScancode` names it with SDL's
-/// default keycode options. Only letter and symbol keys take it; a letter
-/// key keeps its Latin letter on a non-Latin layout (`latin_letters`), and
-/// the number row keeps its digits (`french_numbers`).
-pub fn learn_layout(key: &str, text: &str) {
-    let Some(rest) = key.strip_prefix("key.keyboard.") else {
-        return;
-    };
+/// Validate and uppercase a single key layout label, matching
+/// `SDL_GetKeyFromScancode` with SDL's default keycode options: only letter
+/// and symbol keys take it; a letter key keeps its Latin letter on a non-Latin
+/// layout (`latin_letters`), and the number row keeps its digits.
+fn normalize_layout_entry(key: &str, text: &str) -> Option<String> {
+    let rest = key.strip_prefix("key.keyboard.")?;
     let mut chars = text.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else {
-        return;
+        return None;
     };
     let letter_key = rest.len() == 1 && rest.as_bytes()[0].is_ascii_lowercase();
     let latin = c.is_ascii() || ('\u{C0}'..='\u{24F}').contains(&c);
@@ -123,10 +120,43 @@ pub fn learn_layout(key: &str, text: &str) {
         || !(letter_key || SYMBOLS.iter().any(|(k, _)| *k == key))
         || (letter_key && c.is_alphabetic() && !latin)
     {
+        return None;
+    }
+    Some(c.to_uppercase().collect())
+}
+
+/// The keyboard layout writes `text` on the key `key` (`key.keyboard.q`):
+/// its name from now on, as `SDL_GetKeyFromScancode` names it with SDL's
+/// default keycode options. Only letter and symbol keys take it; a letter
+/// key keeps its Latin letter on a non-Latin layout (`latin_letters`), and
+/// the number row keeps its digits (`french_numbers`).
+pub fn learn_layout(key: &str, text: &str) {
+    let Some(label) = normalize_layout_entry(key, text) else {
         return;
+    };
+    if let Ok(mut layout) = LAYOUT.write() {
+        layout.insert(key.to_owned(), label);
+    }
+}
+
+/// Replace the learned keyboard layout map atomically (used when probing the
+/// active OS layout at startup or on focus regain, so switching layouts leaves
+/// no stale labels behind).
+pub fn replace_layout<I, K, V>(entries: I)
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let mut next = BTreeMap::new();
+    for (key, text) in entries {
+        let key = key.as_ref();
+        if let Some(label) = normalize_layout_entry(key, text.as_ref()) {
+            next.insert(key.to_owned(), label);
+        }
     }
     if let Ok(mut layout) = LAYOUT.write() {
-        layout.insert(key.to_owned(), c.to_uppercase().collect());
+        *layout = next;
     }
 }
 
@@ -189,6 +219,35 @@ mod tests {
         assert_eq!(display_name("key.keyboard.g").plain(), "G");
         assert_eq!(display_name("key.keyboard.h").plain(), "H");
         assert_eq!(display_name("key.keyboard.slash").plain(), "/");
+        *LAYOUT.write().unwrap() = prior_layout;
+    }
+
+    #[test]
+    fn replace_layout_swaps_all_labels_without_leaving_stale_entries() {
+        let _guard = TEST_BINDINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let prior_layout = std::mem::take(&mut *LAYOUT.write().unwrap());
+
+        replace_layout([
+            ("key.keyboard.w", "z"),
+            ("key.keyboard.a", "q"),
+            ("key.keyboard.s", "s"),
+            ("key.keyboard.d", "d"),
+            ("key.keyboard.left.bracket", "^"),
+        ]);
+        assert_eq!(display_name("key.keyboard.w").plain(), "Z");
+        assert_eq!(display_name("key.keyboard.a").plain(), "Q");
+        assert_eq!(display_name("key.keyboard.s").plain(), "S");
+        assert_eq!(display_name("key.keyboard.d").plain(), "D");
+        assert_eq!(display_name("key.keyboard.left.bracket").plain(), "^");
+
+        // Switching to a non-Latin layout (or a layout where a key isn't
+        // present) drops the previous AZERTY entries instead of keeping stale
+        // labels.
+        replace_layout([("key.keyboard.w", "ц"), ("key.keyboard.a", "ф")]);
+        assert_eq!(display_name("key.keyboard.w").plain(), "W");
+        assert_eq!(display_name("key.keyboard.a").plain(), "A");
+        assert_eq!(display_name("key.keyboard.left.bracket").plain(), "[");
+
         *LAYOUT.write().unwrap() = prior_layout;
     }
 
