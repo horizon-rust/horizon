@@ -484,11 +484,24 @@ impl Game<'_> {
         }
     }
 
+    /// Normalizes a vertical touch drag from physical pixels to logical pixels
+    /// for the synthetic mouse wheel (`game_window_input` divides `PixelDelta`
+    /// by `30.0`). Without this, 3x Retina displays scroll 3x too fast.
+    fn touch_scroll_dy(&self, dy: f32) -> f32 {
+        let scale = self
+            .window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32)
+            .max(1.0);
+        dy / scale
+    }
+
     /// A mouse wheel turn of `dy` pixels (positive: up), the pointer at `at`.
     fn touch_wheel(&mut self, event_loop: &dyn EventLoopCtl, at: [f32; 2], dy: f32) {
         let Some(id) = self.window.as_ref().map(|w| w.id()) else {
             return;
         };
+        let dy = self.touch_scroll_dy(dy);
         self.touch_pointer(event_loop, at, None);
         // Mark touch wheel events as scroll-only so cycle buttons (Create World,
         // World Options, dialogs) don't step through values during a swipe.
