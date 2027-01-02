@@ -391,7 +391,7 @@ fn angry_piglin_brute_fallback_outlives_retaliation_window() {
 fn angry_piglin_switches_to_a_second_close_attacker_uuid() {
     let mut first = view(10.0, false);
     first.uuid = [1, 2, 3, 4];
-    let mut second = view(12.0, false);
+    let mut second = view(10.5, false);
     second.uuid = [5, 6, 7, 8];
     let mut piglin = make_mob(Species::Piglin, "minecraft:piglin");
     piglin.extra.anger = 600;
