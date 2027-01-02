@@ -827,7 +827,8 @@ fn reads_profiles_and_refuses_invalid_definitions() {
     );
     let fp_m = Manifest::parse(&fp_ok).unwrap();
     assert_eq!(fp_m.profiles[0].values[0].1, f64::from(100.01_f32));
-    assert_eq!(fp_m.profiles[0].values[1].1, f64::from(0.9_f32));
+    // The ninth slider stop of an f32 step of 0.1 is one ULP above 0.9_f32.
+    assert_eq!(fp_m.profiles[0].values[1].1, f64::from(0.90000004_f32));
     assert!(fp_m.options[1].kind.values_equal(
         fp_m.options[1].kind.default_constant(),
         fp_m.profiles[0].values[1].1

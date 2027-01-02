@@ -708,123 +708,158 @@ fn profiled_horizon_pack(with_pages: bool) -> Settings {
     s
 }
 
+fn profile_label(screen: &ShaderScreen, s: &Settings) -> Value {
+    screen
+        .sheets(s)
+        .into_iter()
+        .find(|sheet| sheet.id == Tab::Screen(0))
+        .expect("General screen")
+        .groups[0]
+        .rows
+        .iter()
+        .find(|row| row.id == Item::Profile)
+        .expect("Profile selector on General")
+        .value
+        .clone()
+}
+
+fn press_footer(
+    shell: &mut Shell<ShaderScreen>,
+    s: &mut Settings,
+    target: Target<Tab, Item>,
+) -> Vec<Output> {
+    let (_, [x, y, w, h]) = shell
+        .foot_at(s, SIZE)
+        .into_iter()
+        .find(|f| f.0 == target)
+        .unwrap();
+    shell.click(s, (x + w / 2.0, y + h / 2.0), SIZE, false, false, false)
+}
+
 #[test]
-fn native_profiles_show_on_general_cycle_preserve_unrelated_and_round_trip() {
+fn native_profile_selector_appears_only_on_general() {
+    for with_pages in [false, true] {
+        let s = profiled_horizon_pack(with_pages);
+        let shell = shell_at(Tab::Screen(0));
+        assert_eq!(
+            profile_label(&shell.screen, &s),
+            Value::Choice("Balanced".into())
+        );
+        let pages: Vec<_> = shell
+            .screen
+            .sheets(&s)
+            .into_iter()
+            .filter(|sheet| sheet.groups[0].rows.iter().any(|r| r.id == Item::Profile))
+            .map(|sheet| sheet.id)
+            .collect();
+        assert_eq!(pages, [Tab::Screen(0)]);
+    }
+}
+
+#[test]
+fn cycling_native_profiles_preserves_unmanaged_options() {
     for with_pages in [false, true] {
         let mut s = profiled_horizon_pack(with_pages);
         let mut shell = shell_at(Tab::Screen(0));
-        let label = |screen: &ShaderScreen, s: &Settings| {
-            let general = &screen.sheets(s)[0..];
-            let sheet = general
-                .iter()
-                .find(|sh| sh.id == Tab::Screen(0))
-                .expect("General screen");
-            let row = sheet.groups[0]
-                .rows
-                .iter()
-                .find(|r| r.id == Item::Profile)
-                .expect("Profile selector on General");
-            row.value.clone()
-        };
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Balanced".into()));
-        // Only the first screen gets Profile alongside Reset.
-        let screens = shell.screen.sheets(&s);
-        let profiles_on_pages: Vec<Tab> = screens
-            .iter()
-            .filter(|sh| sh.groups[0].rows.iter().any(|r| r.id == Item::Profile))
-            .map(|sh| sh.id)
-            .collect();
-        assert_eq!(profiles_on_pages, [Tab::Screen(0)]);
-        // Personal unrelated setting stays untouched across profile switches.
-        s.shader_packs[0].values[2] = f64::from(1.2_f32);
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Balanced".into()));
-
-        // Balanced -> Fast -> Balanced preserves exposure=1.2 and batches as one pending edit.
-        assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
-        assert_eq!(s.shader_packs[0].values[0], 0.0);
-        assert_eq!(s.shader_packs[0].values[1], 4.0);
-        assert_eq!(s.shader_packs[0].values[2], f64::from(1.2_f32));
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Fast".into()));
-
-        assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
-        assert_eq!(s.shader_packs[0].values[0], 1.0);
-        assert_eq!(s.shader_packs[0].values[1], 8.0);
-        assert_eq!(s.shader_packs[0].values[2], f64::from(1.2_f32));
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Balanced".into()));
-
-        // Modifying a managed value shows Custom; moving forward from Custom picks the first preset.
-        s.shader_packs[0].values[1] = 6.0;
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Custom".into()));
-        assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
-        assert_eq!(s.shader_packs[0].values[0], 1.0);
-        assert_eq!(s.shader_packs[0].values[1], 8.0);
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Balanced".into()));
-
-        // Moving to Fast and pressing Apply schedules exactly one save event.
-        assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
-        let apply = shell
-            .foot_at(&s, SIZE)
-            .into_iter()
-            .find(|f| f.0 == Target::Apply)
-            .unwrap();
-        let [ax, ay, aw, ah] = apply.1;
-        let applied = shell.click(
-            &mut s,
-            (ax + aw / 2.0, ay + ah / 2.0),
-            SIZE,
-            false,
-            false,
-            false,
+        let exposure = f64::from(1.2_f32);
+        s.shader_packs[0].values[2] = exposure;
+        assert_eq!(
+            profile_label(&shell.screen, &s),
+            Value::Choice("Balanced".into())
         );
-        assert_eq!(applied, [CLICK, Output::Event(Event::NativePackOptions(0))]);
+        for (name, values) in [
+            ("Fast", [0.0, 4.0, exposure]),
+            ("Balanced", [1.0, 8.0, exposure]),
+        ] {
+            assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+            assert_eq!(s.shader_packs[0].values, values);
+            assert_eq!(profile_label(&shell.screen, &s), Value::Choice(name.into()));
+        }
+    }
+}
 
-        // Persisting and reloading derives the same active profile label.
-        let dir = std::env::temp_dir().join(format!(
-            "horizon-shader-profiles-{}-{with_pages}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        s.shader_packs[0].save_values(&dir);
+#[test]
+fn custom_native_values_cycle_to_the_first_profile() {
+    let mut s = profiled_horizon_pack(false);
+    let mut shell = shell_at(Tab::Screen(0));
+    s.shader_packs[0].values[1] = 6.0;
+    assert_eq!(
+        profile_label(&shell.screen, &s),
+        Value::Choice("Custom".into())
+    );
+    assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+    assert_eq!(s.shader_packs[0].values, [1.0, 8.0, 1.0]);
+    assert_eq!(
+        profile_label(&shell.screen, &s),
+        Value::Choice("Balanced".into())
+    );
+}
+
+#[test]
+fn undo_rewrites_an_applied_native_profile() {
+    for with_pages in [false, true] {
+        let mut s = profiled_horizon_pack(with_pages);
+        let mut shell = shell_at(Tab::Screen(0));
+        assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+        assert_eq!(
+            press_footer(&mut shell, &mut s, Target::Apply),
+            [CLICK, Output::Event(Event::NativePackOptions(0))]
+        );
+        let undone = press_footer(&mut shell, &mut s, Target::Undo);
+        assert!(undone.contains(&Output::Event(Event::NativePackOptions(0))));
+        assert_eq!(
+            profile_label(&shell.screen, &s),
+            Value::Choice("Balanced".into())
+        );
+    }
+}
+
+#[test]
+fn saved_native_options_recover_the_selected_profile() {
+    for with_pages in [false, true] {
+        let mut s = profiled_horizon_pack(with_pages);
+        let mut shell = shell_at(Tab::Screen(0));
+        s.shader_packs[0].values[2] = f64::from(1.2_f32);
+        press(&mut shell, &mut s, Item::Profile);
+        let dir = tempfile::tempdir().unwrap();
+        s.shader_packs[0].save_values(dir.path());
         let mut reloaded = profiled_horizon_pack(with_pages);
-        let path =
-            crate::shader_pack_list::native_values_pack(&dir.join("preset_test"), "preset_test");
+        let path = crate::shader_pack_list::native_values_pack(
+            &dir.path().join("preset_test"),
+            "preset_test",
+        );
         reloaded.shader_packs[0].values =
             crate::shader_pack_list::load_values(&path, &reloaded.shader_packs[0].options);
         assert_eq!(reloaded.shader_packs[0].active_profile(), Some(1));
         assert_eq!(reloaded.shader_packs[0].values[2], f64::from(1.2_f32));
-        let _ = std::fs::remove_dir_all(&dir);
-
-        // Undo restores opening values and rewrites once over the applied Fast values.
-        let undo = shell
-            .foot_at(&s, SIZE)
-            .into_iter()
-            .find(|f| f.0 == Target::Undo)
-            .unwrap();
-        let [ux, uy, uw, uh] = undo.1;
-        let undone = shell.click(
-            &mut s,
-            (ux + uw / 2.0, uy + uh / 2.0),
-            SIZE,
-            false,
-            false,
-            false,
-        );
-        assert!(undone.contains(&Output::Event(Event::NativePackOptions(0))));
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Balanced".into()));
-
-        // Reset restores defaults across all options.
-        s.shader_packs[0].values[0] = 0.0;
-        s.shader_packs[0].values[2] = 0.5;
-        assert_eq!(press(&mut shell, &mut s, Item::Reset), [CLICK, CHANGED]);
-        assert_eq!(s.shader_packs[0].values, [1.0, 8.0, 1.0]);
-        assert_eq!(label(&shell.screen, &s), Value::Choice("Balanced".into()));
-
-        // Leaving with an unapplied profile switch flushes once.
-        assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
-        assert_eq!(shell.screen.flush_native(&s), [Event::NativePackOptions(0)]);
     }
+}
 
+#[test]
+fn resetting_native_options_restores_the_default_profile() {
+    let mut s = profiled_horizon_pack(true);
+    let mut shell = shell_at(Tab::Screen(0));
+    s.shader_packs[0].values[0] = 0.0;
+    s.shader_packs[0].values[2] = 0.5;
+    assert_eq!(press(&mut shell, &mut s, Item::Reset), [CLICK, CHANGED]);
+    assert_eq!(s.shader_packs[0].values, [1.0, 8.0, 1.0]);
+    assert_eq!(
+        profile_label(&shell.screen, &s),
+        Value::Choice("Balanced".into())
+    );
+}
+
+#[test]
+fn leaving_flushes_a_pending_native_profile_once() {
+    let mut s = profiled_horizon_pack(false);
+    let mut shell = shell_at(Tab::Screen(0));
+    assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+    assert_eq!(shell.screen.flush_native(&s), [Event::NativePackOptions(0)]);
+    assert!(shell.screen.flush_native(&s).is_empty());
+}
+
+#[test]
+fn a_native_pack_without_profiles_has_no_selector() {
     // Packs without [[profiles]] keep no Profile row on General.
     let s = horizon_pack();
     let shell = shell_at(Tab::Screen(0));
@@ -835,8 +870,10 @@ fn native_profiles_show_on_general_cycle_preserve_unrelated_and_round_trip() {
             .flat_map(|sh| &sh.groups[0].rows)
             .all(|r| r.id != Item::Profile)
     );
+}
 
-    // Changing only profile metadata must invalidate the row cache stamp.
+#[test]
+fn renaming_a_native_profile_invalidates_the_row_cache() {
     let mut s = profiled_horizon_pack(false);
     let screen = ShaderScreen::default();
     let before = screen.stamp(&s);

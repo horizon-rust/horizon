@@ -1745,14 +1745,16 @@ fn check_profile_value(kind: &OptionKind, value: &toml::Value) -> Result<f64, St
                 return Err("expected a finite number".into());
             }
             let v = f as f32;
-            if !v.is_finite() || float_grid_stop(v, min, max, step).is_none() {
+            let Some(stop) = float_grid_stop(v, min, max, step) else {
                 return Err(if (min..=max).contains(&v) && v.is_finite() {
                     format!("{f} is not a step of {step} from {min}")
                 } else {
                     format!("{f} is not in [{min}, {max}]")
                 });
-            }
-            f64::from(v)
+            };
+            // An explicit zero can disable a shader feature. Preserve it even if
+            // a signed grid's arithmetic leaves a tiny cancellation residual.
+            if v == 0.0 { 0.0 } else { f64::from(stop) }
         }
         OptionKind::Choice { ref values, .. } => {
             let s = value.as_str().ok_or("expected one of the choice strings")?;
