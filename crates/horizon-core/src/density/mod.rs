@@ -480,6 +480,7 @@ pub type CellRangeMemo = crate::fast_hash::FxHashMap<usize, Option<Interval>>;
 
 pub trait DensitySampler: std::fmt::Debug + Send + Sync {
     /// The arithmetic this sampler compiles to, for exporters. `None` if it can't say.
+    #[doc(hidden)]
     fn shape(&self) -> Option<SamplerShape<'_>> {
         None
     }

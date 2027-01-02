@@ -2397,6 +2397,7 @@ impl SmearedPerlinNoise {
     pub fn table(&self) -> &GradientTable {
         self.base.table()
     }
+    #[doc(hidden)]
     pub fn fudge_y_scale(&self) -> f64 {
         self.fudge_y_scale
     }
