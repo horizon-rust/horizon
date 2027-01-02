@@ -1620,7 +1620,11 @@ impl TickPlayers<'_> {
             let fallback_piglin = matches!(m.species(), Species::Piglin | Species::PiglinBrute)
                 && m.extra.anger > 0
                 && m.extra.piglin.angry_at == Some(Who::Player)
-                && m.extra.piglin.guarded_angry_at.flatten().is_some_and(|uuid| uuid != view.uuid);
+                && m.extra
+                    .piglin
+                    .guarded_angry_at
+                    .flatten()
+                    .is_some_and(|uuid| uuid != view.uuid);
             if !fallback_piglin {
                 m.ai.guest_identity = Some((conn, view.uuid));
             }
