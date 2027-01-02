@@ -61,9 +61,151 @@ pub fn usage() -> Option<[u64; 3]> {
 }
 
 /// [`usage`]'s counters: not read on this system.
-#[cfg(not(windows))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
 pub fn usage() -> Option<[u64; 3]> {
     None
+}
+
+/// The private anonymous memory this process holds in RAM, its total resident memory, and the
+/// machine's total RAM, in bytes. Falls back to resident memory if `RssAnon` is unavailable.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn usage() -> Option<[u64; 3]> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    parse_linux_usage(&status, &meminfo)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn parse_linux_usage(status: &str, meminfo: &str) -> Option<[u64; 3]> {
+    let kib = |text: &str, key: &str| -> Option<u64> {
+        let line = text.lines().find(|l| l.starts_with(key))?;
+        Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
+    };
+    let resident = kib(status, "VmRSS:")?;
+    let used = kib(status, "RssAnon:").unwrap_or(resident);
+    let max = kib(meminfo, "MemTotal:")?.max(1);
+    Some([used, resident, max])
+}
+
+#[cfg(target_os = "ios")]
+fn mach_task_self() -> libc::mach_port_t {
+    unsafe extern "C" {
+        // libc declares it for macOS only.
+        static mach_task_self_: libc::mach_port_t;
+    }
+    // SAFETY: reads the process-wide Mach task port handle.
+    unsafe { mach_task_self_ }
+}
+
+/// Total physical RAM reported by Darwin's `hw.memsize`, in bytes.
+#[cfg(target_vendor = "apple")]
+fn apple_total_ram() -> Option<u64> {
+    let mut mib = [libc::CTL_HW, libc::HW_MEMSIZE];
+    let mut memsize: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: `mib` has length 2, and `sysctl` writes at most `len` bytes into `memsize`.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            (&raw mut memsize).cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (ok == 0 && len == std::mem::size_of::<u64>() && memsize > 0).then_some(memsize)
+}
+
+/// Physical memory footprint, resident memory, and effective ceiling (Jetsam limit when
+/// available, otherwise physical RAM), in bytes.
+#[cfg(target_os = "ios")]
+pub fn usage() -> Option<[u64; 3]> {
+    const TASK_VM_INFO: u32 = 22;
+    #[repr(C)]
+    struct TaskVmInfoRev1 {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        resident_size: u64,
+        resident_size_peak: u64,
+        device: u64,
+        device_peak: u64,
+        internal: u64,
+        internal_peak: u64,
+        external: u64,
+        external_peak: u64,
+        reusable: u64,
+        reusable_peak: u64,
+        purgeable_volatile_pmap: u64,
+        purgeable_volatile_resident: u64,
+        purgeable_volatile_virtual: u64,
+        compressed: u64,
+        compressed_peak: u64,
+        compressed_lifetime: u64,
+        phys_footprint: u64,
+    }
+    const _: () = {
+        assert!(std::mem::size_of::<TaskVmInfoRev1>() == 152);
+        assert!(std::mem::offset_of!(TaskVmInfoRev1, phys_footprint) == 144);
+    };
+    unsafe extern "C" {
+        fn os_proc_available_memory() -> usize;
+    }
+    let mut count = (std::mem::size_of::<TaskVmInfoRev1>() / std::mem::size_of::<u32>()) as u32;
+    // SAFETY: all-zero is valid for this plain C struct; `task_info` writes at most `count`
+    // `natural_t` words and updates `count` with how many it filled.
+    let (used, resident_fallback) = unsafe {
+        let mut info: TaskVmInfoRev1 = std::mem::zeroed();
+        let ok = libc::task_info(
+            mach_task_self(),
+            TASK_VM_INFO,
+            (&raw mut info).cast(),
+            &raw mut count,
+        );
+        let needed = (std::mem::offset_of!(TaskVmInfoRev1, phys_footprint)
+            + std::mem::size_of::<u64>()) as u32;
+        if ok != libc::KERN_SUCCESS || count * 4 < needed {
+            return None;
+        }
+        (info.phys_footprint, info.resident_size)
+    };
+    let resident = resident_bytes().unwrap_or(resident_fallback);
+    // SAFETY: query-only Apple system call returning remaining bytes before Jetsam.
+    let available = unsafe { os_proc_available_memory() } as u64;
+    let max = if available > 0 {
+        used.saturating_add(available)
+    } else {
+        apple_total_ram().unwrap_or(used.max(resident))
+    }
+    .max(1);
+    Some([used, resident, max])
+}
+
+/// Physical memory footprint, resident memory, and the machine's physical RAM, in bytes.
+#[cfg(all(target_vendor = "apple", not(target_os = "ios")))]
+pub fn usage() -> Option<[u64; 3]> {
+    // SAFETY: all-zero is valid for this plain C struct, and `proc_pid_rusage` fills it.
+    let (used, resident_fallback) = unsafe {
+        let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+        let ok = libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V2,
+            (&raw mut info).cast::<libc::rusage_info_t>(),
+        );
+        if ok != 0 {
+            return None;
+        }
+        (info.ri_phys_footprint, info.ri_resident_size)
+    };
+    let resident = resident_bytes().unwrap_or(resident_fallback);
+    let max = apple_total_ram().unwrap_or(used.max(resident)).max(1);
+    Some([used, resident, max])
 }
 
 /// The memory this process holds in RAM, in bytes.
@@ -81,17 +223,13 @@ pub fn resident_bytes() -> Option<u64> {
 #[cfg(target_os = "ios")]
 #[allow(deprecated)]
 pub fn resident_bytes() -> Option<u64> {
-    unsafe extern "C" {
-        // libc declares it for macOS only.
-        static mach_task_self_: libc::mach_port_t;
-    }
     let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
-    // SAFETY: all-zero is a valid value of this plain C struct; task_info writes at most `count`
+    // SAFETY: all-zero is valid for this plain C struct; task_info writes at most `count`
     // natural_t words into it.
     unsafe {
         let mut info: libc::mach_task_basic_info = std::mem::zeroed();
         let ok = libc::task_info(
-            mach_task_self_,
+            mach_task_self(),
             libc::MACH_TASK_BASIC_INFO,
             (&raw mut info).cast(),
             &raw mut count,
@@ -144,6 +282,25 @@ mod tests {
         assert!(
             during >= before + SIZE as u64 / 2,
             "{before} then {during} bytes"
+        );
+    }
+
+    #[test]
+    fn usage_reports_process_and_limit() {
+        let [used, resident, max] = usage().expect("platform reports process memory usage");
+        assert!(
+            used > 0 && resident > 0 && max >= used,
+            "{used} {resident} {max}"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn linux_usage_falls_back_to_vmrss_without_rss_anon() {
+        let status = "Name:\thorizon\nVmRSS:\t  2048 kB\n";
+        assert_eq!(
+            parse_linux_usage(status, "MemTotal:       8192 kB\n"),
+            Some([2048 * 1024, 2048 * 1024, 8192 * 1024])
         );
     }
 }
