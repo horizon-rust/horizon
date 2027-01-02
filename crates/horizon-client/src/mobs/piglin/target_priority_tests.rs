@@ -11,6 +11,7 @@ fn mob(id: u32, species: Species, at: Vec3) -> Mob {
 }
 
 #[test]
+#[ignore = "daily"]
 fn angry_player_valid_requires_the_guarded_uuid() {
     let ran = with_test_world(&[], |w, _| {
         let mut w = w.clone();
