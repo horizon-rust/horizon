@@ -85,6 +85,13 @@ impl ParticleEngine {
                             self.elder_guardians.push(ELDER_GUARDIAN_LIFETIME);
                         }
                     }
+                    PendingParticle::TntSmoke {
+                        offers,
+                        set,
+                        sprite,
+                    } => {
+                        self.admit_tnt_smoke(offers, set, sprite);
+                    }
                     PendingParticle::Ordinary(mut p) => {
                         if !self.polytone_joins(&p, level) {
                             continue;
@@ -128,8 +135,9 @@ impl ParticleEngine {
         if size >= MAX_PARTICLES {
             return false;
         }
-        if size >= 12288 {
-            let free = (MAX_PARTICLES - size) as f32 / 4096.0;
+        if size >= GROUP_THINNING_START {
+            let free =
+                (MAX_PARTICLES - size) as f32 / (MAX_PARTICLES - GROUP_THINNING_START) as f32;
             return self.random.next_float() < free * free;
         }
         true

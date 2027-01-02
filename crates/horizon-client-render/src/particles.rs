@@ -489,6 +489,11 @@ impl<'a> ParticleLevel<'a> {
 )]
 enum PendingParticle {
     Ordinary(Particle),
+    TntSmoke {
+        offers: Vec<([f64; 3], i64)>,
+        set: Option<u32>,
+        sprite: Sprite,
+    },
     Starter(Starter),
     ElderGuardian,
 }
@@ -594,6 +599,8 @@ pub const ELDER_GUARDIAN_LIFETIME: i32 = 30;
 /// `ParticleGroup.MAX_PARTICLES` (per render group): no more of a group live
 /// at once, however many a tick adds.
 pub const MAX_PARTICLES: usize = 16384;
+/// The last quarter of each group uses probabilistic admission.
+const GROUP_THINNING_START: usize = MAX_PARTICLES * 3 / 4;
 /// `ParticleLimit.SPORE_BLOSSOM`, the only limited particle.
 const SPORE_BLOSSOM_LIMIT: usize = 1000;
 
@@ -963,19 +970,31 @@ impl ParticleEngine {
         override_limiter: bool,
         always_show: bool,
     ) {
-        let c = self.camera;
-        let d2 = (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2);
         if let Some(requested) = &mut self.requested {
             requested.push((options.clone(), p, v));
             return;
         }
+        if self.should_create(options, p, override_limiter, always_show) {
+            self.create(options, p, v);
+        }
+    }
+
+    fn should_create(
+        &mut self,
+        options: &ParticleOptions,
+        p: [f64; 3],
+        override_limiter: bool,
+        always_show: bool,
+    ) -> bool {
+        let c = self.camera;
+        let d2 = (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2);
         let minimal = self.calculate_particle_level(always_show) == 2;
         let range = options
             .polytone_seed
             .as_ref()
             .and_then(|seed| seed.max_distance)
             .unwrap_or(32.0);
-        if override_limiter
+        override_limiter
             || options.ty.override_limiter()
             || (d2 <= range * range && !minimal)
             || self
@@ -983,10 +1002,8 @@ impl ParticleEngine {
                 .as_ref()
                 .and_then(|registry| registry.get(self.polytone_name(options)?))
                 .is_some_and(|def| def.force_spawn)
-        {
-            self.create(options, p, v);
-        }
     }
+
     /// `NoxiousGasCloudParticle.spawnNoxiousGasParticle`: the gas, as an
     /// always visible particle (`ClientLevel.addAlwaysVisibleParticle`).
     fn spawn_noxious_gas_particle(&mut self, pos: [f64; 3]) {
