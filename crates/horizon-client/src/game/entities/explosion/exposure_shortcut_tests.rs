@@ -70,8 +70,13 @@ fn exposure_by_the_table_and_the_cell_walk_is_the_rays_exposure() {
                 feet[1] + 2.0 * half * (1.0 + next()),
                 feet[2] + half,
             ];
-            let rays = game.seen_percent_rays(center, min, max, None, false);
+            let rays = game.seen_percent_rays(center, min, max, None, false, &mut true);
             let fast = game.seen_percent(center, min, max);
+            // The same box again: the answer kept for it.
+            assert_eq!(
+                game.seen_percent(center, min, max).to_bits(),
+                fast.to_bits()
+            );
             assert_eq!(
                 fast.to_bits(),
                 rays.to_bits(),
@@ -90,4 +95,124 @@ fn exposure_by_the_table_and_the_cell_walk_is_the_rays_exposure() {
         partial > 50 && open > 50 && hidden > 50,
         "the case must have open, hidden and half-hidden boxes: {open} {hidden} {partial}"
     );
+    // One box asked about one centre again and again, as TNT lying in one place is, while the world changes between
+    // the questions: no answer outlives what it came from.
+    let assets = game.pack.assets.clone();
+    let registry = &assets.registry;
+    let block = |name: &str| registry.default_state(name).unwrap();
+    let stone = block("minecraft:stone");
+    game.world.chunks.insert(
+        (3, 1),
+        std::sync::Arc::new(horizon_client::chunk::Chunk::empty(3, 1)),
+    );
+    let near = (
+        [24.5, 201.06, 24.5],
+        [25.51, 201.0, 24.01],
+        [26.49, 201.98, 24.99],
+    );
+    // Beyond the collider table of its centre, and so are the blocks that change.
+    let far = (near.0, [52.01, 201.0, 24.01], [52.99, 201.98, 24.99]);
+    let set = |game: &mut crate::game::Game<'_>, p: [i32; 3], name: &str| {
+        game.world.set(p[0], p[1], p[2], block(name)).unwrap();
+    };
+    let lid = |game: &mut crate::game::Game<'_>, progress: f32| {
+        game.world.shulkers.insert(
+            [25, 200, 24],
+            horizon_client::block_entity_anim::Shulker {
+                status: horizon_client::block_entity_anim::ShulkerStatus::Opening,
+                progress,
+                progress_old: progress,
+                ..Default::default()
+            },
+        );
+    };
+    let piston = |game: &mut crate::game::Game<'_>, progress: f32| {
+        game.world.moving_pistons.clear();
+        game.world.moving_pistons.push((
+            [25, 201, 24],
+            horizon_world::piston_shape::MovingPistonState {
+                moved_state: stone,
+                direction: horizon_core::geometry::Direction::Up,
+                extending: true,
+                source: false,
+                progress,
+                previous_progress: progress,
+            },
+        ));
+    };
+    type Step<'a> = Box<dyn Fn(&mut crate::game::Game<'_>) + 'a>;
+    let blocks: Vec<Step<'_>> = vec![
+        Box::new(|g| set(g, [25, 201, 24], "minecraft:air")),
+        Box::new(|g| set(g, [25, 201, 24], "minecraft:stone_slab")),
+        Box::new(|g| set(g, [25, 201, 24], "minecraft:stone")),
+        Box::new(|g| set(g, [25, 202, 24], "minecraft:stone")),
+        Box::new(|g| set(g, [25, 201, 24], "minecraft:air")),
+        Box::new(|g| set(g, [25, 202, 24], "minecraft:air")),
+    ];
+    // No block is written here: the lid and the piston move in a block entity.
+    let lids: Vec<Step<'_>> = vec![
+        Box::new(|g| {
+            set(g, [25, 200, 24], "minecraft:shulker_box");
+            lid(g, 0.0);
+        }),
+        Box::new(|g| lid(g, 1.0)),
+        Box::new(|g| lid(g, 0.0)),
+    ];
+    let pistons: Vec<Step<'_>> = vec![
+        Box::new(|g| {
+            set(g, [25, 200, 24], "minecraft:stone");
+            set(g, [25, 201, 24], "minecraft:moving_piston");
+            piston(g, 0.0);
+        }),
+        Box::new(|g| piston(g, 0.5)),
+        Box::new(|g| piston(g, 1.0)),
+    ];
+    let outside: Vec<Step<'_>> = vec![
+        Box::new(|g| {
+            g.world.moving_pistons.clear();
+            set(g, [25, 201, 24], "minecraft:air");
+            set(g, [49, 201, 24], "minecraft:stone_slab");
+        }),
+        Box::new(|g| set(g, [49, 201, 24], "minecraft:stone")),
+        Box::new(|g| set(g, [49, 201, 24], "minecraft:air")),
+    ];
+    for (what, (center, min, max), steps) in [
+        ("blocks", near, blocks),
+        ("a shulker's lid", near, lids),
+        ("a moving piston", near, pistons),
+        ("blocks far from the centre", far, outside),
+    ] {
+        let mut answers = Vec::new();
+        for (i, step) in steps.iter().enumerate() {
+            step(&mut game);
+            for _ in 0..4 {
+                let rays = game.seen_percent_rays(center, min, max, None, false, &mut true);
+                assert_eq!(
+                    game.seen_percent(center, min, max),
+                    rays,
+                    "{what}, step {i}"
+                );
+                answers.push(rays);
+            }
+        }
+        answers.dedup();
+        assert!(
+            answers.len() > 1,
+            "{what} must change the answer: {answers:?}"
+        );
+    }
+    // Bodies that move on leave their boxes behind: the store of answers stays small.
+    set(&mut game, [25, 201, 24], "minecraft:stone_slab");
+    let (center, min, max) = near;
+    let mut kept = 0;
+    for i in 0..10_000 {
+        let by = f64::from(i) * 1.0e-5;
+        game.seen_percent(
+            center,
+            [min[0] + by, min[1], min[2]],
+            [max[0] + by, max[1], max[2]],
+        );
+        kept = kept.max(game.combat.air_memo.borrow().seen.len());
+    }
+    assert!((1_000..=5_000).contains(&kept), "{kept} answers kept");
 }

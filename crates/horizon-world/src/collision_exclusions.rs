@@ -178,6 +178,9 @@ impl<W: BlockCollisionWorld> BlockCollisionWorld for Excluding<'_, W> {
     fn missing_chunks_stay_missing(&self) -> bool {
         self.world.missing_chunks_stay_missing()
     }
+    fn far_moves_read_their_path(&self) -> bool {
+        self.world.far_moves_read_their_path()
+    }
 }
 
 impl<W: EntityMovementWorld> EntityMovementWorld for Excluding<'_, W> {
