@@ -1706,6 +1706,7 @@
   "Used from the next start.": "Used from the next start.",
   "Uses game internals ({count})": "Uses game internals ({count})",
   "Uses the removed [[inject]] and shares its id with another mod: remove this file.": "Uses the removed [[inject]] and shares its id with another mod: remove this file.",
+  "Using Windows proxy ({proxy}). Enter a proxy here to override it.": "Using Windows proxy ({proxy}). Enter a proxy here to override it.",
   "Using the mod tools already downloaded": "Using the mod tools already downloaded",
   "Using the mod tools for {build} kept from an earlier build": "Using the mod tools for {build} kept from an earlier build",
   "Vanilla": "Vanilla",

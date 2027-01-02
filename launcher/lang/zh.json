@@ -1979,6 +1979,7 @@
   "Used by {names}": "被 {names} 使用",
   "Used by {name} and {count} other instances": "被 {name} 和另外 {count} 个实例使用",
   "Uses the removed [[inject]] and shares its id with another mod: remove this file.": "使用了已被移除的 [[inject]]，且与另一个模组共用 id：请移除此文件。",
+  "Using Windows proxy ({proxy}). Enter a proxy here to override it.": "正在使用 Windows 代理（{proxy}）。在此输入代理以覆盖它。",
   "Using the mod tools already downloaded": "正在使用已下载的模组工具",
   "Using the mod tools for {build} kept from an earlier build": "正在使用此前构建保留的 {build} 模组工具",
   "Wait for the version's download to finish, then press Play again.": "等待该版本的下载完成，然后再次点击开始游戏。",
