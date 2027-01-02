@@ -181,7 +181,7 @@ impl Game<'_> {
     pub(in crate::game) fn take_boarded_seat(&mut self, vehicle: u32) {
         let below = self.rider_attachment();
         let seat = if let Some(i) = self.boats.iter().position(|b| b.id == vehicle) {
-            let index = usize::from(self.ridden_by_guest(vehicle));
+            let index = self.player_passenger_index(vehicle);
             Some(self.boat_seat(i, index, below))
         } else {
             (self.carts.iter().find(|c| c.id == vehicle))

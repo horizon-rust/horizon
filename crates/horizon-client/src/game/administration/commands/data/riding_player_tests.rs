@@ -108,14 +108,15 @@ fn players_boarding_a_boat_in_one_command_take_their_own_seats_and_keep_their_lo
                 g.ride_mount(Target::Player, Target::Boat(42)).is_ok()
             });
             assert_eq!(second, Some(true));
+            // The same when a `started_riding` reward boards the second: the first is seated after it, in front.
+            g.take_boarded_seat(42);
         })
         .unwrap();
         let z = |conn| {
             let guest = game.lan.as_ref().unwrap().hub.guest(conn).unwrap();
             guest.position[2]
         };
-        // The first was alone in the boat when they sat down.
-        assert_eq!(z(12), 8.5);
+        assert!((z(12) - 8.7).abs() < 1e-6, "{}", z(12));
         assert!((z(13) - 7.9).abs() < 1e-6, "{}", z(13));
         // Off and on again in one turn is a new ride.
         game.for_player(Target::Guest(13), |g| {

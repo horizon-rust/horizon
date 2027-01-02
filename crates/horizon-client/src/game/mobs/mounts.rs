@@ -932,7 +932,7 @@ impl Game<'_> {
         }
     }
     /// The place of the player in place in `getPassengers` of `vehicle`.
-    fn player_passenger_index(&self, vehicle: u32) -> usize {
+    pub(in crate::game) fn player_passenger_index(&self, vehicle: u32) -> usize {
         if let Some(remote) = &self.remote {
             return remote.passenger_index;
         }
