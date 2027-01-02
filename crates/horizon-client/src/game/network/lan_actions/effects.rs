@@ -237,11 +237,52 @@ impl Game<'_> {
         });
     }
 
+    /// Whether the guest's own client is told of the swing of a use: vanilla does so for a
+    /// `SwingSource.SERVER_ONLY` result alone (the items and blocks named here), a client swings by itself for every
+    /// other one and would swing twice. Horizon's client predicts no use and is always told.
+    pub(super) fn swings_back(&self, gi: usize, hand: Hand, clicked: Option<[i32; 3]>) -> bool {
+        let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guests.get(gi)) else {
+            return false;
+        };
+        if g.is_horizon() {
+            return true;
+        }
+        let held = if hand == Hand::Off {
+            g.offhand.as_ref()
+        } else {
+            g.inventory.get(g.selected).and_then(Option::as_ref)
+        };
+        let item = held.map_or("", |s| s.item.trim_start_matches("minecraft:"));
+        // A thrown eye; one set into a frame is a predicted swing.
+        if matches!(item, "carrot_on_a_stick" | "warped_fungus_on_a_stick")
+            || (item == "ender_eye" && clicked.is_none())
+        {
+            return true;
+        }
+        let Some([x, y, z]) = clicked else {
+            return false;
+        };
+        let block = self.res.facts().get(self.world.block(x, y, z));
+        // Charging an anchor is a predicted swing, setting the spawn at it is not.
+        if item == "glowstone" && block.has_class("RespawnAnchorBlock") {
+            return false;
+        }
+        matches!(item, "bone_meal" | "lead")
+            || [
+                "AbstractBedBlock",
+                "CampfireBlock",
+                "LightBlock",
+                "RespawnAnchorBlock",
+                "ShelfBlock",
+                "SignBlock",
+                "VaultBlock",
+            ]
+            .iter()
+            .any(|class| block.has_class(class))
+    }
+
     /// A use the server ran swung the guest's hand: their own client is told
-    /// too (`swing(hand, true)` for a SwingSource.SERVER result). Horizon's
-    /// client does not run uses itself, so it does not predict the swing; a
-    /// client that did (a block placed) is still in the first half of its
-    /// swing and ignores it (`SwingState.startIfAble`).
+    /// too (`swing(hand, true)`), where `swings_back` says so.
     pub(super) fn lan_swing_back(&mut self, conn: u32, swung: Option<bool>) {
         let Some(host) = self.lan.as_ref() else {
             return;

@@ -68,10 +68,7 @@ impl Game<'_> {
             self.stabbed.retain(|(who, _), _| *who != actor);
             self.stabbed_projectiles.retain(|(who, _)| *who != actor);
             self.stabbed_crystals.retain(|(who, _)| *who != actor);
-            if let Some(p) = &self.player {
-                let at = [p.position.x, p.position.y, p.position.z];
-                self.audio.play(kinetic.sound, Some(at), 1.0, 1.0);
-            }
+            self.play_own_at_feet(kinetic.sound);
         }
         true
     }
@@ -747,7 +744,7 @@ impl Game<'_> {
         self.attack_ticks = 0;
         self.post_piercing_attack();
         if hit {
-            self.play_at_feet(kinetic.hit_sound);
+            self.play_own_at_feet(kinetic.hit_sound);
         }
         self.keep_player_stabs(kinetic, false, hit, on_players);
         // swingAndResetAttackStrength (ServerPlayer): a swing that starts
@@ -765,6 +762,25 @@ impl Game<'_> {
         if let Some(p) = &self.player {
             let at = [p.position.x, p.position.y, p.position.z];
             self.audio.play(sound, Some(at), 1.0, 1.0);
+        }
+    }
+
+    /// [`Self::play_own`] at the player's feet.
+    pub(super) fn play_own_at_feet(&mut self, sound: &str) {
+        if let Some(p) = &self.player {
+            let at = [p.position.x, p.position.y, p.position.z];
+            self.play_own(sound, at, 1.0, 1.0);
+        }
+    }
+
+    /// `level.playSound(player, ...)`: a guest's own client plays it, so it goes to the others.
+    pub(super) fn play_own(&mut self, sound: &str, at: [f64; 3], volume: f32, pitch: f32) {
+        if self.lan_acting.is_some() {
+            self.audio.play_unshared(sound, Some(at), volume, pitch);
+            self.guest_player_sounds
+                .push((sound.to_owned(), at, volume, pitch));
+        } else {
+            self.audio.play(sound, Some(at), volume, pitch);
         }
     }
 

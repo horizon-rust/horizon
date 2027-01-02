@@ -1240,6 +1240,8 @@ impl Game<'_> {
             }
             let logged = self.world.block_log.as_ref().map_or(0, Vec::len);
             let heard = self.audio.capture.as_ref().map_or(0, Vec::len);
+            // Asked before the use, which may take the stack or change the block.
+            let tells = self.swings_back(gi, hand, Some(hit.pos));
             let used = self
                 .as_guest_at(gi, conn, |g| {
                     let attempt = g.was_block_placement_attempt(hand);
@@ -1271,7 +1273,7 @@ impl Game<'_> {
             resync =
                 used.is_some_and(|(_, consumed, attempt, failed)| attempt && (!consumed || failed));
             consumed = used.is_some_and(|u| u.1);
-            let swung = used.map(|u| u.0);
+            let swung = used.map(|u| u.0 && tells);
             self.lan_swing_back(conn, swung);
             self.guest_use_sounds(conn, Some(hit.pos), logged, heard);
             // A placement that did nothing at the top or bottom of the
@@ -1367,6 +1369,7 @@ impl Game<'_> {
         let placed = self.blocks_placed;
         let logged = self.world.block_log.as_ref().map_or(0, Vec::len);
         let heard = self.audio.capture.as_ref().map_or(0, Vec::len);
+        let tells = self.swings_back(gi, hand, None);
         let used = self
             .as_guest_at(gi, conn, |g| {
                 // A horn's sound, inline instruments included.
@@ -1392,7 +1395,7 @@ impl Game<'_> {
             Some((swung, horn, consumed)) => (Some(swung), horn, consumed),
             None => (None, None, false),
         };
-        self.lan_swing_back(conn, swung);
+        self.lan_swing_back(conn, swung.map(|swung| swung && tells));
         if self.blocks_placed != placed {
             self.guest_use_sounds(conn, None, logged, heard);
         }

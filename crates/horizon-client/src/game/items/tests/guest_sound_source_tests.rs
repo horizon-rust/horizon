@@ -217,3 +217,71 @@ fn a_guests_beehive_bottle_fill_is_not_sent_back_to_the_guest() {
     );
     assert_eq!(heard(&game), [("item.bottle.fill", SoundSource::Blocks)]);
 }
+
+/// The events the guest's own client is sent.
+fn told<'g>(game: &'g Game<'_>) -> Vec<&'g str> {
+    let capture = game.audio.capture.as_ref().unwrap();
+    capture
+        .iter()
+        .map(|entry| entry.event.trim_start_matches("minecraft:"))
+        .collect()
+}
+
+/// A guest raising a spear: `KineticWeapon.makeSound` is `playSound(user, ...)`, for the others only.
+#[test]
+#[ignore = "daily"]
+fn a_guests_spear_use_is_not_sent_back_to_the_guest() {
+    let mut resources = None;
+    let mut game = guest_game(&mut resources);
+    let spear = ItemStack::new("minecraft:iron_spear", 1);
+    *game.held_mut() = Some(spear.clone());
+    assert!(game.use_spear(&spear));
+    let others: Vec<_> = game.guest_player_sounds.iter().map(|s| &s.0).collect();
+    assert_eq!(others, ["minecraft:item.spear.use"]);
+    assert!(told(&game).is_empty(), "{:?}", told(&game));
+}
+
+/// A guest filling a bucket: `BucketItem.use` plays it with `player.playSound`, for the others only.
+#[test]
+#[ignore = "daily"]
+fn a_guests_bucket_fill_is_not_sent_back_to_the_guest() {
+    let mut resources = None;
+    let mut game = guest_game(&mut resources);
+    let pos = [2, 4, 3];
+    place(&mut game, pos, "minecraft:water");
+    *game.held_mut() = Some(ItemStack::new("minecraft:bucket", 1));
+    let hit = top(pos);
+    game.forced_hit = Some(hit);
+    assert!(game.use_hand(Some(&hit)).unwrap());
+    assert!(
+        !told(&game).contains(&"item.bucket.fill"),
+        "{:?}",
+        told(&game)
+    );
+    assert!(
+        heard(&game)
+            .iter()
+            .any(|(event, _)| *event == "item.bucket.fill")
+    );
+}
+
+/// `FireChargeItem.useOn` is `playSound(null, ...)`: the guest is sent it too.
+#[test]
+#[ignore = "daily"]
+fn a_guests_fire_charge_is_sent_to_the_guest_too() {
+    let mut resources = None;
+    let mut game = guest_game(&mut resources);
+    let pos = [2, 4, 3];
+    place(&mut game, pos, "minecraft:stone");
+    *game.held_mut() = Some(ItemStack::new("minecraft:fire_charge", 1));
+    let hit = top(pos);
+    game.forced_hit = Some(hit);
+    game.guest_use = Some(GuestUse::OnBlock(Hand::Main));
+    game.with_player_actor(|g| g.use_hand(Some(&hit))).unwrap();
+    assert!(
+        told(&game).contains(&"item.firecharge.use"),
+        "{:?}",
+        told(&game)
+    );
+    assert!(heard(&game).is_empty());
+}
