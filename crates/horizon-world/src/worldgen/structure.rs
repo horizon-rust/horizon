@@ -538,8 +538,10 @@ mod tests {
             r#"{DataVersion:0,states:[
             {id:"minecraft:candle",properties:{lit:"true",waterlogged:"false"}},
             {id:"minecraft:candle",properties:{lit:"true",waterlogged:"true"}},
-            {id:"minecraft:candle",properties:{lit:"false",waterlogged:"true"}}],
-            defaults:{"minecraft:candle":0}}"#,
+            {id:"minecraft:candle",properties:{lit:"false",waterlogged:"true"}},
+            {id:"mod:candle",properties:{waterlogged:"false"}},
+            {id:"mod:candle",properties:{waterlogged:"true"}}],
+            defaults:{"minecraft:candle":0,"mod:candle":3}}"#,
         )
         .unwrap();
         *tag.get_mut("DataVersion").unwrap() = horizon_core::nbt::Tag::Int(crate::DATA_VERSION);
@@ -552,6 +554,7 @@ mod tests {
             &Default::default(),
         );
         assert_eq!(resources.waterlogged[&BlockStateId(0)], BlockStateId(2));
+        assert_eq!(resources.waterlogged[&BlockStateId(3)], BlockStateId(4));
     }
 
     #[test]
