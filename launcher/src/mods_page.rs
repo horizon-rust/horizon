@@ -1,11 +1,11 @@
 //! The Mods page: its tabs are the kinds (mods, modpacks, resource packs, shader packs, data
-//! packs). Search Horizon's own registry for what was made for Horizon, or Modrinth for
-//! resource packs, shader packs and data packs (a Java instance's supported files
-//! always come from Modrinth, for its version), see where each comes
-//! from and how well it runs (a Java mod's jar is checked first; a Horizon mod says whether it is
-//! signed and what it may do), install it with its checksum checked, turn Horizon mods on and
-//! off, and update or remove what was installed (`horizon_launcher::browser`). Imported modpacks
-//! are listed on its Modpacks tab.
+//! packs) plus an Installed tab beside Mods for the selected instance's installed content. Search
+//! Horizon's own registry for what was made for Horizon, or Modrinth for resource packs, shader
+//! packs and data packs (a Java instance's supported files always come from Modrinth, for its
+//! version), see where each comes from and how well it runs (a Java mod's jar is checked first; a
+//! Horizon mod says whether it is signed and what it may do), install it with its checksum
+//! checked, turn Horizon mods on and off, and update or remove what was installed
+//! (`horizon_launcher::browser`). Imported modpacks are listed on its Modpacks tab.
 mod actions;
 mod install;
 mod installed_cull;
@@ -24,13 +24,25 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-/// The kinds, as the Mods page's tabs: name and icon.
-const KINDS: [(PackKind, &str, &str); 5] = [
-    (PackKind::Mod, "Mods", "box"),
-    (PackKind::Modpack, "Modpacks", "archive"),
-    (PackKind::ResourcePack, "Resource packs", "image"),
-    (PackKind::Shader, "Shader packs", "zap"),
-    (PackKind::DataPack, "Data packs", "notes"),
+/// The Mods page's tabs: browsing each pack kind, or managing what is installed in the instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModsTab {
+    Kind(PackKind),
+    Installed,
+}
+
+/// The Mods page's tabs: name and icon.
+const TABS: [(ModsTab, &str, &str); 6] = [
+    (ModsTab::Kind(PackKind::Mod), "Mods", "box"),
+    (ModsTab::Installed, "Installed", "check"),
+    (ModsTab::Kind(PackKind::Modpack), "Modpacks", "archive"),
+    (
+        ModsTab::Kind(PackKind::ResourcePack),
+        "Resource packs",
+        "image",
+    ),
+    (ModsTab::Kind(PackKind::Shader), "Shader packs", "zap"),
+    (ModsTab::Kind(PackKind::DataPack), "Data packs", "notes"),
 ];
 /// Java mods checked at once.
 const CHECKING: usize = 2;
@@ -121,6 +133,7 @@ impl InstallRequest {
 }
 
 pub(super) struct Mods {
+    pub(super) tab: ModsTab,
     pub(super) kind: PackKind,
     pub(super) source: SourceId,
     text: LineEdit,
@@ -380,20 +393,25 @@ impl Mods {
 
     /// Whether the Modpacks tab is open (the sidebar marks the pack shown there).
     pub(super) fn on_modpacks(&self) -> bool {
-        self.kind == PackKind::Modpack
+        self.tab == ModsTab::Kind(PackKind::Modpack)
     }
 
     pub(super) fn new(cx: &mut App) -> Self {
         let (tx, rx) = channel();
         let page = std::env::var("HORIZON_LAUNCHER_PAGE");
-        let kind = match page.as_deref() {
-            Ok("modpacks") => PackKind::Modpack,
-            Ok("resourcepacks") => PackKind::ResourcePack,
-            Ok("shaders") => PackKind::Shader,
-            Ok("datapacks") => PackKind::DataPack,
-            _ => PackKind::Mod,
+        let (tab, kind) = match page.as_deref() {
+            Ok("installed") => (ModsTab::Installed, PackKind::Mod),
+            Ok("modpacks") => (ModsTab::Kind(PackKind::Modpack), PackKind::Modpack),
+            Ok("resourcepacks") => (
+                ModsTab::Kind(PackKind::ResourcePack),
+                PackKind::ResourcePack,
+            ),
+            Ok("shaders") => (ModsTab::Kind(PackKind::Shader), PackKind::Shader),
+            Ok("datapacks") => (ModsTab::Kind(PackKind::DataPack), PackKind::DataPack),
+            _ => (ModsTab::Kind(PackKind::Mod), PackKind::Mod),
         };
         Self {
+            tab,
             kind,
             source: source_for(kind),
             text: LineEdit::new(String::new(), 100, 40),
@@ -694,17 +712,39 @@ impl Mods {
         changed
     }
 
-    fn set_kind(&mut self, kind: PackKind) -> bool {
-        if self.kind == kind {
+    /// Switches the open Mods page tab. Returns `true` when the new tab needs a browse search.
+    fn set_tab(&mut self, tab: ModsTab) -> bool {
+        if self.tab == tab {
+            self.browse.open = None;
             return false;
         }
-        self.kind = kind;
-        self.source = source_for(kind);
-        self.reset_browse_context();
-        if kind == PackKind::DataPack {
-            self.read_worlds();
+        self.tab = tab;
+        self.browse.open = None;
+        self.world_picker_open = false;
+        match tab {
+            ModsTab::Installed => {
+                self.confirm_remove = None;
+                self.installed_list.reset();
+                false
+            }
+            ModsTab::Kind(kind) => {
+                if self.kind != kind {
+                    self.kind = kind;
+                    self.source = source_for(kind);
+                    self.reset_browse_context();
+                    if kind == PackKind::DataPack {
+                        self.read_worlds();
+                    }
+                    true
+                } else {
+                    !self.asked
+                }
+            }
         }
-        true
+    }
+
+    fn set_kind(&mut self, kind: PackKind) -> bool {
+        self.set_tab(ModsTab::Kind(kind))
     }
 
     fn set_build(&mut self, plays: Option<String>) -> bool {
@@ -1123,6 +1163,17 @@ fn can_install_in(kind: PackKind, source: SourceId, java: Option<&Target>) -> bo
 
 fn reviews_resource_pack(kind: PackKind, source: SourceId, java: Option<&Target>) -> bool {
     java.is_none() && kind == PackKind::ResourcePack && source == SourceId::Modrinth
+}
+
+/// One project's kind, as a singular label (`Resource pack`).
+pub(super) fn kind_name(kind: PackKind) -> &'static str {
+    match kind {
+        PackKind::Mod => "Mod",
+        PackKind::Modpack => "Modpack",
+        PackKind::ResourcePack => "Resource pack",
+        PackKind::Shader => "Shader pack",
+        PackKind::DataPack => "Data pack",
+    }
 }
 
 /// Whether a done line fits the toast whole: one line, short enough not to be cut off in the

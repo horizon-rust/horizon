@@ -172,7 +172,7 @@ impl Launcher {
     pub(crate) fn mods_page(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         self.mods_load();
-        if !self.mods.asked {
+        if self.mods.tab != ModsTab::Installed && !self.mods.asked {
             self.mods_search(0);
         }
         if t.glass {
@@ -184,16 +184,70 @@ impl Launcher {
             &t,
         );
         let this = cx.entity().downgrade();
-        let open = self.mods.kind;
-        let kinds = blocks::tabs("mods-kind", &KINDS, open, &t, {
+        let open = self.mods.tab;
+        let kinds = blocks::tabs("mods-kind", &TABS, open, &t, {
             let this = this.clone();
-            move |kind, _, cx| {
+            move |tab, _, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.mods_set_kind(kind);
+                    this.mods_set_tab(tab);
                     cx.notify();
                 });
             }
         });
+        // The kinds are inventory tabs on the panel that holds the open one.
+        let body = blocks::panel(&t).flex().flex_col().gap(px(24.)).p(px(20.));
+        let page = |body: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(32.))
+                .child(header)
+                .child(div().flex().flex_col().child(kinds).child(body))
+        };
+        if let Some(project) = self.mods_project_page(cx) {
+            return page(body.children(self.mods_busy_plate()).child(project));
+        }
+        let mut body = body.children(self.mods_busy_plate());
+        if self.mods.tab == ModsTab::Installed {
+            let github_status = self
+                .mods
+                .java
+                .is_none()
+                .then(|| self.github_status_panel(cx))
+                .flatten();
+            let instance = self
+                .selected_instance()
+                .map_or_else(|| "Horizon".to_owned(), |i| i.name.clone());
+            let installed = self.mods_installed_list(cx).unwrap_or_else(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(centered(
+                        &trf(
+                            "Nothing installed in {instance} yet.",
+                            &[("instance", &instance)],
+                        ),
+                        &t,
+                    ))
+                    .child(
+                        button(
+                            "mods-installed-browse",
+                            tr("Find mods"),
+                            Kind::Secondary,
+                            &t,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.mods_set_tab(ModsTab::Kind(PackKind::Mod));
+                                cx.notify();
+                            },
+                        )),
+                    )
+            });
+            return page(body.children(github_status).child(installed));
+        }
         // The registry lists only what was made for Horizon: no "everything", and of the filters
         // only its categories.
         let registry = self.mods.source() == SourceId::Horizon;
@@ -222,20 +276,6 @@ impl Launcher {
             )
             .child(filters)
             .children(self.mods_target_line(cx));
-        // The kinds are inventory tabs on the panel that holds the open one.
-        let body = blocks::panel(&t).flex().flex_col().gap(px(24.)).p(px(20.));
-        let page = |body: Div| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(32.))
-                .child(header)
-                .child(div().flex().flex_col().child(kinds).child(body))
-        };
-        if let Some(project) = self.mods_project_page(cx) {
-            return page(body.children(self.mods_busy_plate()).child(project));
-        }
-        let mut body = body.children(self.mods_busy_plate());
         if self.mods.kind == PackKind::Modpack {
             body = body
                 .child(self.imported_packs(cx))
@@ -248,9 +288,6 @@ impl Launcher {
             body = body.child(self.github_panel(cx));
         }
         body = body.children(registry_sort);
-        if let Some(list) = self.mods_installed_list(cx) {
-            body = body.child(list);
-        }
         page(body.child(self.mods_results(cx)))
     }
 
@@ -427,13 +464,12 @@ impl Launcher {
 
     pub(super) fn mods_installed_list(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let kind = self.mods.kind;
         // Each project's own icon (Modrinth's, asked for once), at the row's size.
         let ids = self
             .mods
             .installed
             .iter()
-            .filter(|e| e.kind == kind && e.source == SourceId::Modrinth)
+            .filter(|e| e.source == SourceId::Modrinth)
             .map(|e| e.project.clone())
             .collect();
         self.ask_project_icons(ids, cx);
@@ -441,7 +477,6 @@ impl Launcher {
             .mods
             .installed
             .iter()
-            .filter(|e| e.kind == kind)
             .map(|e| {
                 (e.source == SourceId::Modrinth)
                     .then(|| self.project_icons.url(&e.project).map(str::to_owned))
@@ -453,17 +488,12 @@ impl Launcher {
             .map(|url| url.and_then(|url| self.mods_image(&url, browser::images::ROW)))
             .collect();
         let all_dep_statuses = self.mods.dep_statuses();
-        let entries_with_deps: Vec<(&installed::Entry, installed::DependencyStatus)> = self
-            .mods
-            .installed
-            .iter()
-            .zip(all_dep_statuses)
-            .filter(|(e, _)| e.kind == kind)
-            .collect();
+        let entries_with_deps: Vec<(&installed::Entry, installed::DependencyStatus)> =
+            self.mods.installed.iter().zip(all_dep_statuses).collect();
         let entries: Vec<&installed::Entry> = entries_with_deps.iter().map(|(e, _)| *e).collect();
         let dep_statuses: Vec<installed::DependencyStatus> =
             entries_with_deps.into_iter().map(|(_, s)| s).collect();
-        let native_entries = if kind == PackKind::Mod && self.mods.java.is_none() {
+        let native_entries = if self.mods.java.is_none() {
             self.native_files()
         } else {
             Vec::new()
@@ -471,7 +501,10 @@ impl Launcher {
         if entries.is_empty() && native_entries.is_empty() {
             return None;
         }
-        let mods_list = (kind == PackKind::Mod && self.mods.java.is_none())
+        let mods_list = self
+            .mods
+            .java
+            .is_none()
             .then(|| java::mods_list(&self.mods.home()));
         let busy = self.mods.busy.is_some();
         let native = native_status::asks_for_build(&native_entries)
@@ -690,9 +723,10 @@ impl Launcher {
                         .chain(part)
                         .chain(with)
                         .collect();
-                    e.verdict
-                        .iter()
-                        .map(|v| tr(v).to_string())
+                    (e.kind != PackKind::Mod)
+                        .then(|| tr(kind_name(e.kind)).to_string())
+                        .into_iter()
+                        .chain(e.verdict.iter().map(|v| tr(v).to_string()))
                         .chain([self.mods.held_label(e).unwrap_or_else(|| e.number.clone())])
                         .chain((!origin.is_empty()).then(|| origin.join(", ")))
                         .chain([e.file.clone()])
@@ -739,15 +773,15 @@ impl Launcher {
                 &t,
             )
         };
-        // Every kind's updates at once, whichever tab is open.
+        // Every kind's updates at once.
         let updatable = self.mods_updatable().len();
         let update_all = (updatable > 0).then(|| {
-            let b = button(
+            let b = crate::glass_ui::tabular(button(
                 "mods-update-all",
                 trf("Update all ({count})", &[("count", &updatable.to_string())]),
                 Kind::Secondary,
                 &t,
-            );
+            ));
             if busy {
                 disabled(b)
             } else {

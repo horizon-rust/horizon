@@ -6,6 +6,7 @@ impl Launcher {
     /// sidebar's packs and its + button).
     pub(crate) fn show_modpack(&mut self, slug: Option<String>) {
         self.go(Page::Mods);
+        self.mods_back_home = false;
         if slug.is_some() {
             self.pack_open = slug;
             self.mods.report_list.reset();
@@ -649,11 +650,37 @@ impl Launcher {
         }
     }
 
-    /// Opens a kind's tab: its first source, its own filters, a new search.
-    pub(crate) fn mods_set_kind(&mut self, kind: PackKind) {
-        if self.mods.set_kind(kind) {
+    /// Switches to a tab on the Mods page: Installed shows the instance's installed content, and
+    /// a pack kind tab searches when switching kinds or not yet searched.
+    pub(crate) fn mods_set_tab(&mut self, tab: ModsTab) {
+        self.mods_back_home = false;
+        let changed = self.mods.tab != tab;
+        if self.mods.set_tab(tab) {
             self.mods_search(0);
         }
+        if changed {
+            self.content_scroll
+                .handle
+                .set_offset(gpui::point(px(0.), px(0.)));
+        }
+    }
+
+    /// Leaves the Installed tab for browsing mods (used by Home's "Find mods" / "Add mods").
+    pub(crate) fn mods_open_browse(&mut self) {
+        self.go(Page::Mods);
+        if self.mods.tab == ModsTab::Installed {
+            self.mods_set_tab(ModsTab::Kind(PackKind::Mod));
+        }
+    }
+
+    /// Opens the Mods page on its Installed tab and scrolls to the top (used by GitHub update
+    /// check and review actions so progress/review controls are immediately visible).
+    pub(crate) fn mods_open_installed(&mut self) {
+        self.go(Page::Mods);
+        self.mods_set_tab(ModsTab::Installed);
+        self.content_scroll
+            .handle
+            .set_offset(gpui::point(px(0.), px(0.)));
     }
 
     /// Remove, then Remove for good: an installed project leaves the instance on the second

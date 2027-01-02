@@ -900,3 +900,42 @@ fn explicit_page_choice_does_not_auto_scan_past_empty_page(cx: &mut gpui::TestAp
         assert_eq!(mods.page, 0);
     });
 }
+
+#[gpui::test]
+fn installed_tab_sits_next_to_mods_and_preserves_browse_results(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        assert_eq!(TABS[0].0, ModsTab::Kind(PackKind::Mod));
+        assert_eq!(TABS[1].0, ModsTab::Installed);
+
+        let mut mods = Mods::new(cx);
+        assert_eq!(mods.tab, ModsTab::Kind(PackKind::Mod));
+        mods.asked = true;
+        mods.results = vec![named_project(
+            PackKind::Mod,
+            SourceId::Horizon,
+            "skycraft",
+            "Skycraft",
+        )];
+        mods.confirm_remove = Some("skycraft".into());
+
+        // Switching to Installed does not trigger a browse search and clears pending remove confirmation.
+        assert!(!mods.set_tab(ModsTab::Installed));
+        assert_eq!(mods.tab, ModsTab::Installed);
+        assert!(!mods.on_modpacks());
+        assert!(mods.confirm_remove.is_none());
+
+        // Returning to the same browse tab reuses the already-loaded results without searching again.
+        assert!(!mods.set_tab(ModsTab::Kind(PackKind::Mod)));
+        assert_eq!(mods.results.len(), 1);
+
+        // Switching to Modpacks starts a search and reports on_modpacks; moving to Installed clears it.
+        assert!(mods.set_tab(ModsTab::Kind(PackKind::Modpack)));
+        assert!(mods.on_modpacks());
+        assert!(!mods.set_tab(ModsTab::Installed));
+        assert!(!mods.on_modpacks());
+
+        // Returning to a browse tab that has not searched yet requests a search.
+        mods.asked = false;
+        assert!(mods.set_tab(ModsTab::Kind(PackKind::Modpack)));
+    });
+}

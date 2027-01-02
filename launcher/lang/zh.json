@@ -804,6 +804,7 @@
   "Nothing found that runs in Horizon. Show everything lists the rest.": "未找到可在 Horizon 中运行的内容。开启“显示全部”可查看其余结果。",
   "Nothing found.": "未找到任何内容。",
   "Nothing in Horizon's registry matches yet.": "Horizon 注册表中暂无匹配项。",
+  "Nothing installed in {instance} yet.": "{instance} 中尚未安装任何内容。",
   "Nothing is on sale right now.": "目前没有在售的物品。",
   "Nothing matches “{query}”.": "没有与“{query}”匹配的内容。",
   "Nothing to build": "无需构建",

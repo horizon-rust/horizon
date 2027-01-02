@@ -1096,6 +1096,7 @@
   "Nothing found.": "Nothing found.",
   "Nothing in Horizon's registry matches yet.": "Nothing in Horizon's registry matches yet.",
   "Nothing in Settings matches “{query}”": "Nothing in Settings matches “{query}”",
+  "Nothing installed in {instance} yet.": "Nothing installed in {instance} yet.",
   "Nothing is on sale right now.": "Nothing is on sale right now.",
   "Nothing matches “{query}”.": "Nothing matches “{query}”.",
   "Nothing signed this program: Horizon can't check where it came from. It runs with your rights, so it can read and change your files. Import it only if you trust who built it.": "Nothing signed this program: Horizon can't check where it came from. It runs with your rights, so it can read and change your files. Import it only if you trust who built it.",

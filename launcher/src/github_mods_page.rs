@@ -321,14 +321,76 @@ impl Launcher {
         line_edit::mouse(field, cx, |this| &mut this.github.text)
     }
 
-    /// The Add from GitHub panel. Installed mods share the main list.
-    pub(super) fn github_panel(&mut self, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
+    fn github_sync_home(&mut self) {
         let home = self.mods.home();
         if self.github.home.as_deref() != Some(home.as_path()) {
             self.github.reread(&home);
             self.github.newer.clear();
         }
+    }
+
+    fn github_activity(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme;
+        let mut items: Vec<AnyElement> = Vec::new();
+        match std::mem::replace(&mut self.github.stage, Stage::Idle) {
+            Stage::Idle => {}
+            Stage::Working(line) => {
+                self.github.stage = Stage::Working(line.clone());
+                items.push(
+                    text(theme::CAPTION)
+                        .text_color(t.ink_soft)
+                        .child(line)
+                        .into_any_element(),
+                );
+            }
+            Stage::Review(found, only) => {
+                items.push(
+                    self.github_review(&found, only.clone(), cx)
+                        .into_any_element(),
+                );
+                self.github.stage = Stage::Review(found, only);
+            }
+            Stage::Pick(found, mods) => {
+                items.push(self.github_choice(&found, &mods, cx).into_any_element());
+                self.github.stage = Stage::Pick(found, mods);
+            }
+            Stage::Plan(found, chosen, plan, home) => {
+                items.push(
+                    self.github_plan(&found, &chosen, &plan, &home, cx)
+                        .into_any_element(),
+                );
+                self.github.stage = Stage::Plan(found, chosen, plan, home);
+            }
+        }
+        match &self.github.message {
+            Some(Ok(done)) => items.push(
+                plate(&t)
+                    .p(px(12.))
+                    .text_color(t.ink)
+                    .child(done.clone())
+                    .into_any_element(),
+            ),
+            Some(Err(e)) => items.push(notice(e.clone(), &t).into_any_element()),
+            None => {}
+        }
+        items
+    }
+
+    /// Active GitHub update/check progress, review controls, and result message for the
+    /// Installed tab (without the "Add from GitHub" form).
+    pub(super) fn github_status_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        self.github_sync_home();
+        let items = self.github_activity(cx);
+        if items.is_empty() {
+            return None;
+        }
+        Some(div().flex().flex_col().gap(px(12.)).children(items))
+    }
+
+    /// The Add from GitHub panel. Installed mods share the main list.
+    pub(super) fn github_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        self.github_sync_home();
         let busy = self.github.busy();
         let mut add = button("github-add", "Add from GitHub", Kind::Secondary, &t);
         add = match busy {
@@ -338,7 +400,7 @@ impl Launcher {
                 cx.notify();
             })),
         };
-        let mut panel = div()
+        div()
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -356,34 +418,8 @@ impl Launcher {
                     .gap(px(12.))
                     .child(self.github_field(cx))
                     .child(add),
-            );
-        match std::mem::replace(&mut self.github.stage, Stage::Idle) {
-            Stage::Idle => {}
-            Stage::Working(line) => {
-                self.github.stage = Stage::Working(line.clone());
-                panel = panel.child(text(theme::CAPTION).text_color(t.ink_soft).child(line));
-            }
-            Stage::Review(found, only) => {
-                panel = panel.child(self.github_review(&found, only.clone(), cx));
-                self.github.stage = Stage::Review(found, only);
-            }
-            Stage::Pick(found, mods) => {
-                panel = panel.child(self.github_choice(&found, &mods, cx));
-                self.github.stage = Stage::Pick(found, mods);
-            }
-            Stage::Plan(found, chosen, plan, home) => {
-                panel = panel.child(self.github_plan(&found, &chosen, &plan, &home, cx));
-                self.github.stage = Stage::Plan(found, chosen, plan, home);
-            }
-        }
-        match &self.github.message {
-            Some(Ok(done)) => {
-                panel = panel.child(plate(&t).p(px(12.)).text_color(t.ink).child(done.clone()))
-            }
-            Some(Err(e)) => panel = panel.child(notice(e.clone(), &t)),
-            None => {}
-        }
-        panel
+            )
+            .children(self.github_activity(cx))
     }
 
     /// The warning, the exact source, and the only way forward: saying they trust it.
@@ -604,7 +640,7 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.go(Page::Mods);
+                    this.mods_open_installed();
                     this.github.stage = Stage::Review((*latest).clone(), Some(only.clone()));
                     cx.notify();
                 }))
@@ -620,7 +656,7 @@ impl Launcher {
                 match busy {
                     true => disabled(check),
                     false => check.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.go(Page::Mods);
+                        this.mods_open_installed();
                         this.github_resolve(link.clone(), Some(only.clone()));
                         cx.notify();
                     })),

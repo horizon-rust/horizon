@@ -5,14 +5,14 @@
 //! icon, name, line, summary, what it may do, downloads, and Install in or Remove from the
 //! instance).
 //!
-//! The page is by kind (mods, modpacks, resource packs, shader packs, data packs); each kind
-//! searches its own source. Resource packs, shader packs and data packs can switch between
-//! Horizon and Modrinth. A Java instance's supported files come from Modrinth. Kept in the mockup's
-//! patterns: Show everything, the filters, which instance or world installs go to (under the
-//! search); the
+//! The page has tabs by kind (mods, modpacks, resource packs, shader packs, data packs) plus an
+//! Installed tab beside Mods for the instance's installed content and updates; each kind searches
+//! its own source. Resource packs, shader packs and data packs can switch between Horizon and
+//! Modrinth. A Java instance's supported files come from Modrinth. Kept in the mockup's patterns:
+//! Show everything, the filters, which instance or world installs go to (under the search); the
 //! project's page, its rating and why it runs or not (in the project's card); adding a native mod
-//! from GitHub, the instance's installed list and its native build, imported modpacks and the
-//! install's progress (cards under the two).
+//! from GitHub, imported modpacks and the install's progress (cards under the two), and the
+//! instance's installed list and its native build on the Installed tab.
 
 use super::*;
 use crate::glass_ui::{self as ui, white};
@@ -66,17 +66,40 @@ impl Launcher {
         )
         .pt_0()
         .mb_0();
-        let open = self.mods.kind;
-        let active = KINDS.iter().position(|(k, _, _)| *k == open).unwrap_or(0);
-        let items: Vec<_> = KINDS
+        let open = self.mods.tab;
+        let active = TABS
+            .iter()
+            .position(|(tab, _, _)| *tab == open)
+            .unwrap_or(0);
+        let updatable = self.mods_updatable().len();
+        let items: Vec<_> = TABS
             .into_iter()
-            .map(|(kind, label, _)| {
-                small_tab(format!("mods-tab-{label}").into(), label, kind == open, &t)
-                    .child(tr(label).to_string())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.mods_set_kind(kind);
-                        cx.notify();
-                    }))
+            .map(|(tab, label, _)| {
+                let mut item =
+                    small_tab(format!("mods-tab-{label}").into(), label, tab == open, &t)
+                        .child(tr(label).to_string());
+                if tab == ModsTab::Installed && updatable > 0 {
+                    item = item.child(ui::tabular(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .min_w(px(18.))
+                            .h(px(18.))
+                            .px(px(5.))
+                            .rounded_full()
+                            .bg(ui::live().opacity(0.18))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ui::live())
+                            .child(updatable.to_string()),
+                    ));
+                }
+                item.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mods_set_tab(tab);
+                    cx.notify();
+                }))
             })
             .collect();
         let tabs = ui::pill_strip(
@@ -124,6 +147,42 @@ impl Launcher {
                     .p(px(20.))
                     .children(self.mods_busy_plate())
                     .child(project),
+            );
+        }
+
+        let card = |inner: Div| crate::glass::plate(radius::PANEL).p(px(20.)).child(inner);
+        if self.mods.tab == ModsTab::Installed {
+            let github_status = self
+                .mods
+                .java
+                .is_none()
+                .then(|| self.github_status_panel(cx))
+                .flatten();
+            let installed = self.mods_installed_list(cx).unwrap_or_else(|| {
+                ui::empty()
+                    .flex()
+                    .gap(px(4.))
+                    .child(trf(
+                        "Nothing installed in {instance} yet.",
+                        &[("instance", &instance)],
+                    ))
+                    .child(
+                        ui::link("mods-installed-browse", tr("Find mods"), &t).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.mods_set_tab(ModsTab::Kind(PackKind::Mod));
+                                cx.notify();
+                            }),
+                        ),
+                    )
+            });
+            return div().flex().flex_col().child(header).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(self.mods_busy_plate().into_iter().map(card))
+                    .children(github_status.map(card))
+                    .child(card(installed)),
             );
         }
 
@@ -201,7 +260,6 @@ impl Launcher {
             .children(detail);
 
         // What the mockup doesn't have, as cards under the two.
-        let card = |inner: Div| crate::glass::plate(radius::PANEL).p(px(20.)).child(inner);
         let mut more: Vec<Div> = Vec::new();
         more.extend(self.mods_busy_plate().into_iter().map(card));
         if self.mods.kind == PackKind::Modpack {
@@ -210,15 +268,21 @@ impl Launcher {
         if self.mods.kind == PackKind::Mod && self.mods.java.is_none() {
             more.push(card(self.github_panel(cx)));
         }
-        more.extend(self.mods_installed_list(cx).map(card));
-        div().flex().flex_col().child(header).child(cards).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .mt(px(10.))
-                .children(more),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(cards)
+            .when(!more.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .mt(px(10.))
+                        .children(more),
+                )
+            })
     }
 
     /// The sort picker matches the search field's height and opens above the results.
@@ -1094,15 +1158,4 @@ fn small_tab(id: SharedString, label: &'static str, open: bool, t: &theme::Theme
         .flex_none()
         .gap(px(6.))
         .text_size(px(13.))
-}
-
-/// One project's kind, for a Modrinth result's second word (`Resource pack`).
-fn kind_name(kind: PackKind) -> &'static str {
-    match kind {
-        PackKind::Mod => "Mod",
-        PackKind::Modpack => "Modpack",
-        PackKind::ResourcePack => "Resource pack",
-        PackKind::Shader => "Shader pack",
-        PackKind::DataPack => "Data pack",
-    }
 }
