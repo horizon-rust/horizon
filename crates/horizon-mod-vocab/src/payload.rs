@@ -343,4 +343,11 @@ pub trait IPayloadContext {
         &mut self,
         work: Arc<dyn PayloadWork>,
     ) -> Result<PayloadWorkStatus, PayloadContextError>;
+    /// Finish the calling mod's current server configuration task on this connection.
+    /// Returns true once for that task, false on the client, in play, for another
+    /// mod, or for a different or already finished task. The server advances after
+    /// this callback and its queued work have committed successfully.
+    fn finish_configuration_task(&mut self, _id: &PayloadId) -> bool {
+        false
+    }
 }

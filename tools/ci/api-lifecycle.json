@@ -78,6 +78,21 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Server configuration tasks",
+      "owner": "Mod API",
+      "design": 32861,
+      "level": "preview",
+      "items": [
+        "handle:PayloadRegistrar::configuration_task",
+        "method:IPayloadContext::finish_configuration_task",
+        "method:PayloadsRegistrar::add_configuration_task"
+      ],
+      "calls": [
+        "IPayloadContext::finish_configuration_task",
+        "Registrar::add_configuration_task"
+      ]
     }
   ]
 }

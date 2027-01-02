@@ -27,6 +27,8 @@ pub(crate) struct Registered {
 #[non_exhaustive]
 pub struct Payloads {
     pub(crate) phases: [HashMap<String, Registered>; 2],
+    /// Server configuration callbacks in registration order. They are not channels.
+    pub(crate) tasks: Vec<RegisteredTask>,
     /// Raw play channels by exact id, each with its declaring mods in load order.
     pub(crate) raw: HashMap<String, Vec<RawRegistered>>,
     /// Typed declarations by the slot their tokens carry, in registration order.
@@ -44,6 +46,16 @@ pub(crate) struct TypedSlot {
     pub(crate) direction: PayloadDirection,
     pub(crate) schema: u64,
     pub(crate) owner_index: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct RegisteredTask {
+    pub(crate) id: PayloadId,
+    pub(crate) owner: &'static str,
+    pub(crate) owner_index: usize,
+    pub(crate) thread: HandlerThread,
+    pub(crate) start: Arc<dyn IPayloadHandler>,
+    pub(crate) panicked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -114,6 +126,24 @@ impl PayloadReceiver {
 }
 
 impl Payloads {
+    /// The enabled server tasks to start on one configuring connection, in load order.
+    pub fn configuration_tasks(&self) -> impl Iterator<Item = (&PayloadId, PayloadReceiver)> {
+        self.tasks
+            .iter()
+            .filter(|task| crate::mod_index_on(task.owner_index))
+            .map(|task| {
+                (
+                    &task.id,
+                    PayloadReceiver {
+                        handler: task.start.clone(),
+                        owner: task.owner,
+                        thread: task.thread,
+                        owner_index: task.owner_index,
+                        panicked: task.panicked.clone(),
+                    },
+                )
+            })
+    }
     /// Iterate normalized single-protocol declarations for negotiation.
     pub fn declarations(&self) -> impl Iterator<Item = &PayloadDeclaration> {
         self.phases
@@ -299,4 +329,13 @@ pub trait PayloadsRegistrar {
     /// with no asking mod does not offer the channel. The default does nothing, so registrars
     /// written against an older SDK still compile.
     fn ask_player_exhaustion(&mut self) {}
+    /// Register the callback backing `PayloadRegistrar::configuration_task`.
+    /// The engine starts it with an empty body, without advertising a channel.
+    fn add_configuration_task(
+        &mut self,
+        _id: PayloadId,
+        _thread: HandlerThread,
+        _start: Arc<dyn IPayloadHandler>,
+    ) {
+    }
 }

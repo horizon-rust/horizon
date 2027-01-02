@@ -255,3 +255,32 @@ fn raw_channels_refuse_engine_namespaces_bare_ids_and_typed_collisions() {
     assert!(registrar.refused[0].starts_with("typed registered payload typed:data"));
     assert!(registrar.refused[0].contains("declared by rawmod"));
 }
+
+#[test]
+fn configuration_task_ids_are_owned_unique_and_separate_from_channels() {
+    let mut registrar = PartRegistrar::new("test");
+    let id = PayloadId("test:rules".into());
+    {
+        let mut events = (&mut registrar as &mut dyn Registrar).payload_handlers();
+        let mut view = events.registrar("1");
+        view.configuration_to_server(id.clone(), handler())
+            .configuration_task(id.clone(), |_| Ok(()))
+            .configuration_task(PayloadId("test:ready".into()), |_| Ok(()));
+    }
+    assert!(registrar.refused.is_empty());
+    for name in ["bare", "other:rules", "test:rules"] {
+        (&mut registrar as &mut dyn Registrar)
+            .payload_handlers()
+            .registrar("1")
+            .configuration_task(PayloadId(name.into()), |_| Ok(()));
+        let reason = registrar.refused.pop().expect("invalid task accepted");
+        assert!(reason.contains(name), "{reason}");
+    }
+    let registered = frozen(&registrar);
+    let tasks: Vec<_> = registered
+        .configuration_tasks()
+        .map(|(id, _)| id.0.as_str())
+        .collect();
+    assert_eq!(tasks, ["test:rules", "test:ready"]);
+    assert_eq!(registered.declarations().count(), 1);
+}

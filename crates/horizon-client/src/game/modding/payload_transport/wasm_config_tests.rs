@@ -85,7 +85,8 @@ fn run() {
                     })
                     .expect("integrated server answered publication request")
                     .unwrap();
-                let (mut connection, local, _known) = super::config_tests::configuration_peer(port);
+                let (mut connection, local, _known) =
+                    super::config_tests::configuration_peer(port, "ConfigPeer");
 
                 // A reply while the Game thread is held proves Network dispatch did not
                 // silently move this handler to main. Known packs also keeps it out of Play

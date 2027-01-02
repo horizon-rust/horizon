@@ -98,6 +98,60 @@ fn register(r: &mut dyn Registrar) {
   handler does not run. A handler that panics is disabled: its transaction rolls back, nothing it
   staged is sent, the session closes, and it is not called again.
 
+## Have the server start a configuration exchange
+
+Call `configuration_task` in `Hooks::register` to send something before the player exists.
+The server runs each task once per admitted connection, in registration order, after
+negotiation and before it sends Finish Configuration. Each join advances independently.
+
+This example sends the server's rules revision first. The client acknowledges a supported
+revision and the server checks the answer before allowing play.
+
+```rust,ignore
+use mod_api::*;
+
+fn check_rules(r: &mut dyn Registrar) {
+    const REVISION: i32 = 3;
+    let mut payloads = r.payload_handlers();
+    let mut view = payloads.registrar("1");
+    let task = PayloadId("example:check_rules".into());
+    let pending = task.clone();
+    let ack = view.configuration_to_server_typed::<VarInt>(
+        PayloadId("example:ack".into()),
+        move |revision, cx| {
+            if revision.0 == REVISION {
+                cx.finish_configuration_task(&pending);
+            } else {
+                cx.disconnect(Text::translate("example.rules_mismatch", vec![]));
+            }
+            Ok(())
+        },
+    );
+    let rules = view.configuration_to_client_typed::<VarInt>(
+        PayloadId("example:rules".into()),
+        move |revision, cx| {
+            let supported = VarInt(revision.0.min(REVISION));
+            ack.reply(cx, &supported).map(drop).map_err(|e| format!("{e:?}"))
+        },
+    );
+    view.configuration_task(task, move |cx| {
+        rules.reply(cx, &VarInt(REVISION)).map(drop).map_err(|e| format!("{e:?}"))
+    });
+}
+```
+
+The task id must be unique within your mod's namespace. Only the payload channels are
+negotiated. A task uses the registrar's `executes_on` setting and runs even for a vanilla
+client that passed admission. If you declare an optional channel, handle
+`PayloadSendError::UnsupportedPeer` and finish the task to skip that exchange.
+
+Return from the start callback to let the server read the answer. You can finish there
+for a one-way update, in your configuration handler, or in its `enqueue_work` callback.
+`finish_configuration_task` returns `true` once for your active task on that connection.
+The server waits for the callback and queued work to commit before starting the next task.
+Use `disconnect` to refuse a join. All tasks on one connection share 15 seconds of waiting
+for client packets before the server disconnects the client.
+
 ## Negotiated connection type (`ConnectionType`)
 
 Query whether a peer actually negotiated Horizon's `horizon:payloads` protocol rather than

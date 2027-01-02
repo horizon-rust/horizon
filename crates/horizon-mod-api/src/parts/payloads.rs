@@ -290,6 +290,45 @@ impl PayloadsRegistrar for PartRegistrar {
             });
     }
 
+    fn add_configuration_task(
+        &mut self,
+        id: PayloadId,
+        thread: HandlerThread,
+        start: Arc<dyn IPayloadHandler>,
+    ) {
+        let checked = (|| {
+            if !id.0.contains(':') {
+                return Err("configuration task ids must be explicitly namespaced".to_owned());
+            }
+            let owned = self.owned_declaration_id(&id.0)?;
+            if let Some(payloads) = &self.parts.payloads
+                && let Some(task) = payloads.tasks.iter().find(|task| task.id.0 == owned)
+            {
+                return Err(format!("already registered by {}", task.owner));
+            }
+            Ok(PayloadId(owned))
+        })();
+        let id = match checked {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(format!(
+                    "{} registered configuration task {}: {reason}",
+                    self.mod_id, id.0
+                ));
+                return;
+            }
+        };
+        let (owner, owner_index) = (self.mod_id, self.mod_index);
+        self.payloads_table().tasks.push(RegisteredTask {
+            id,
+            owner,
+            owner_index,
+            thread,
+            start,
+            panicked: Arc::default(),
+        });
+    }
+
     fn ask_player_exhaustion(&mut self) {
         self.parts.asked_player_exhaustion = true;
     }

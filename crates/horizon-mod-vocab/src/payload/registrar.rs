@@ -1,7 +1,7 @@
 //! Registration views over the single load-owned registrar.
 use crate::{
-    HandlerThread, IPayloadHandler, PayloadDeclaration, PayloadDirection, PayloadId,
-    PayloadProtocol, Registrar,
+    HandlerThread, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadDeclaration,
+    PayloadDirection, PayloadHandleError, PayloadId, PayloadProtocol, Registrar,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -71,7 +71,46 @@ impl<'a> PayloadRegistrar<'a> {
     }
 }
 
+// The handler crosses the same native and Wasm registration boundary as a
+// payload receiver. Only the server can invoke it, never a packet on this id.
+struct StartTask<F>(F);
+impl<F> IPayloadHandler for StartTask<F>
+where
+    F: Fn(&mut dyn IPayloadContext) -> Result<(), String> + Send + Sync + 'static,
+{
+    fn handle(
+        &self,
+        _: PayloadBytes,
+        context: &mut dyn IPayloadContext,
+    ) -> Result<(), PayloadHandleError> {
+        (self.0)(context).map_err(PayloadHandleError::Failed)
+    }
+}
+
 impl PayloadRegistrar<'_> {
+    /// Start a server task once per admitted configuration, in registration order,
+    /// after negotiation and before joining the world. Its namespaced id belongs
+    /// to this mod and is independent of payload ids. Only the executor setting
+    /// applies to tasks. They run for vanilla clients too.
+    ///
+    /// Send registered configuration payloads with `context.reply`. Call
+    /// `context.finish_configuration_task(&id)` here or in this mod's reply
+    /// handler to advance, or `context.disconnect(reason)` to refuse the join.
+    /// Do not block the callback waiting for a packet. All tasks on this connection
+    /// share 15 seconds of waiting for the client's replies.
+    pub fn configuration_task(
+        &mut self,
+        id: PayloadId,
+        start: impl Fn(&mut dyn IPayloadContext) -> Result<(), String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.registrar.borrow_mut().add_configuration_task(
+            id,
+            self.thread,
+            Arc::new(StartTask(start)),
+        );
+        self
+    }
+
     /// Declare a raw play channel by its exact id (`bungeecord:main`,
     /// `voicechat:secret`): opaque bytes towards any peer, a vanilla client
     /// included, as a Paper plugin channel. It is not a negotiated payload:

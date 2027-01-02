@@ -82,6 +82,10 @@ impl Endpoint {
     pub fn configuration(sender: ConfigSender) -> Self {
         Self(Target::Configuration(sender))
     }
+    /// Only the configuring server endpoint can advance its owner's current task.
+    pub fn finish_configuration_task(&self, owner: &str, id: &PayloadId) -> bool {
+        matches!(&self.0, Target::Configuration(sender) if sender.finish_task(owner, id))
+    }
     pub fn side(&self) -> Side {
         match self.0 {
             Target::Client { .. } => Side::Client,

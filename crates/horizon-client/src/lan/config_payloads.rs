@@ -9,14 +9,61 @@ use horizon_protocol::{
     payload_negotiation::{self, Phase},
 };
 use mod_api::{PayloadId, PayloadSendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Only endpoints captured during this task can complete it, including main
+/// work queued by a network handler. The next task gets a fresh identity.
+pub(super) struct ActiveTask {
+    owner: &'static str,
+    id: PayloadId,
+    epoch: Arc<crate::raw_payloads::connection::Epoch>,
+    finished: AtomicBool,
+}
+impl ActiveTask {
+    pub(super) fn pending(&self) -> Result<bool, String> {
+        // A network handler can enqueue work that finishes or refuses this
+        // task. Observe the decision only after the root and that work commit.
+        if !self.epoch.wait_main() {
+            return Err("configuration payload epoch ended".into());
+        }
+        Ok(!self.finished.load(Ordering::Acquire))
+    }
+}
 
 #[derive(Clone)]
 pub struct ConfigSender {
     writer: QueuedWriter,
     transport: Arc<Transport>,
+    task: Option<Arc<ActiveTask>>,
 }
 impl ConfigSender {
+    pub(crate) fn finish_task(&self, owner: &str, id: &PayloadId) -> bool {
+        self.task.as_ref().is_some_and(|task| {
+            task.owner == owner
+                && task.id == *id
+                && task.epoch.active()
+                && !task.finished.swap(true, Ordering::AcqRel)
+        })
+    }
+    fn dispatch(
+        &self,
+        incoming: Incoming,
+        events: &crate::net::ingress::Producer<super::NetEvent>,
+    ) {
+        let endpoint = crate::raw_payloads::Endpoint::configuration(self.clone());
+        crate::raw_payloads::dispatch(
+            incoming,
+            endpoint.clone(),
+            crate::raw_payloads::MainQueue::Server {
+                events: events.clone(),
+                endpoint,
+                conn: None,
+            },
+        );
+    }
     pub fn framing(&self) -> horizon_protocol::connection::Framing {
         self.writer.framing()
     }
@@ -117,6 +164,7 @@ impl<'a> ConfigIo<'a> {
             Some(ConfigSender {
                 writer: QueuedWriter::new(connection.writer.take())?,
                 transport,
+                task: None,
             })
         };
         Ok(Self {
@@ -149,6 +197,29 @@ impl<'a> ConfigIo<'a> {
         let query = self.channels.chunk_ref.query(world);
         self.send(&cfg::Clientbound::CustomPayload(query).encode())
     }
+    pub(super) fn start_task(
+        &mut self,
+        id: &PayloadId,
+        receiver: mod_api::__private::game::PayloadReceiver,
+    ) -> Result<Arc<ActiveTask>, String> {
+        let sender = self.sender.as_mut().ok_or("no configuration writer")?;
+        let epoch = sender
+            .transport
+            .epoch()
+            .ok_or("configuration payload epoch ended")?;
+        let task = Arc::new(ActiveTask {
+            owner: receiver.owner(),
+            id: id.clone(),
+            epoch: epoch.clone(),
+            finished: AtomicBool::new(false),
+        });
+        let incoming =
+            Incoming::registered(&sender.transport, epoch, receiver, id.clone(), Vec::new())
+                .map_err(|error| error.to_string())?;
+        sender.task = Some(task.clone());
+        sender.dispatch(incoming, &self.events);
+        Ok(task)
+    }
     pub fn application(
         &mut self,
         payload: cfg::CustomPayload,
@@ -171,16 +242,7 @@ impl<'a> ConfigIo<'a> {
             // Raw channels are play-only: configuration never classifies one.
             crate::raw_payloads::Classified::Raw(_) => Ok(None),
             crate::raw_payloads::Classified::Application(incoming) => {
-                let endpoint = crate::raw_payloads::Endpoint::configuration(sender.clone());
-                crate::raw_payloads::dispatch(
-                    incoming,
-                    endpoint.clone(),
-                    crate::raw_payloads::MainQueue::Server {
-                        events: self.events.clone(),
-                        endpoint,
-                        conn: None,
-                    },
-                );
+                sender.dispatch(incoming, &self.events);
                 Ok(None)
             }
         }

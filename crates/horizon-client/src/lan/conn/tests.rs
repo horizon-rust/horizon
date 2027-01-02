@@ -975,12 +975,17 @@ fn accepting_transfers_can_be_turned_on_and_off_live() {
 }
 
 fn owner_connection(motd: &str) -> (crate::lan::Lan, Connection) {
+    owner_connection_with_timeout(motd, CONFIGURATION_LIMIT)
+}
+
+fn owner_connection_with_timeout(motd: &str, automatic: Duration) -> (crate::lan::Lan, Connection) {
     let config = crate::lan::NetConfig {
         announce: false,
         listen: false,
         ..crate::lan::NetConfig::lan(0, motd.into(), 8)
     };
     let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+    lan.shared.configuration_limits.lock().unwrap().automatic = automatic;
     let mut c = Connection::local(lan.connect_local().unwrap());
     c.reader
         .set_read_timeout(Some(Duration::from_secs(10)))

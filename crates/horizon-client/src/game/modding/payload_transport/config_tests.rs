@@ -190,6 +190,16 @@ fn tcp_configuration_reply_precedes_finish() {
         }),
     )]
     .into();
+    with_config_server(mods, |port, game| {
+        controlled_peer(port, &expected, game, network);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    });
+}
+
+pub(super) fn with_config_server(
+    mods: mod_platform::Mods,
+    run: impl FnOnce(u16, &super::Game<'_>),
+) {
     mod_platform::testing::with_mods(mods, || {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             game.settings.render_distance = 2;
@@ -230,8 +240,7 @@ fn tcp_configuration_reply_precedes_finish() {
                 })
                 .expect("integrated server answered publication request")
                 .unwrap();
-            controlled_peer(port, &expected, game, network);
-            assert_eq!(hits.load(Ordering::SeqCst), 1);
+            run(port, game);
             game.leave_server(None).unwrap();
         });
     });
@@ -240,6 +249,7 @@ fn tcp_configuration_reply_precedes_finish() {
 /// Real login and payload negotiation, stopped at the known-packs configuration barrier.
 pub(super) fn configuration_peer(
     port: u16,
+    name: &str,
 ) -> (
     horizon_protocol::connection::Connection,
     Arc<horizon_client::raw_payloads::Local>,
@@ -266,8 +276,8 @@ pub(super) fn configuration_peer(
     .unwrap();
     c.send(
         &login::Serverbound::Hello(login::ServerHello {
-            name: "ConfigPeer".into(),
-            uuid: horizon_protocol::crypto::offline_uuid("ConfigPeer"),
+            name: name.into(),
+            uuid: horizon_protocol::crypto::offline_uuid(name),
         })
         .encode(),
     )
@@ -342,7 +352,7 @@ pub(super) fn configuration_peer(
 
 fn controlled_peer(port: u16, expected: &[u8], game: &super::super::Game<'_>, network: bool) {
     use horizon_protocol::packets::{Empty, configuration as cfg, play};
-    let (mut c, local, known) = configuration_peer(port);
+    let (mut c, local, known) = configuration_peer(port, "ConfigPeer");
     struct Release(std::sync::mpsc::Sender<()>);
     impl Drop for Release {
         fn drop(&mut self) {

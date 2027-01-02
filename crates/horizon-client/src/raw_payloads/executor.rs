@@ -287,6 +287,12 @@ impl IPayloadContext for NetworkContext<'_> {
     fn disconnect(&mut self, reason: Text) {
         self.disconnect = Some(reason);
     }
+    fn finish_configuration_task(&mut self, id: &PayloadId) -> bool {
+        self.disconnect.is_none()
+            && self
+                .endpoint
+                .finish_configuration_task(self.incoming.receiver.owner(), id)
+    }
     fn enqueue_work(
         &mut self,
         work: Arc<dyn PayloadWork>,

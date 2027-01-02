@@ -486,10 +486,48 @@ pub(super) fn configure(
     // The server's own work holds no deadline.
     watch.pause(None);
     let ended = (payload_transport.epoch()).is_some_and(|epoch| !epoch.wait_main());
-    watch.resume();
     if ended {
         return Err("configuration payload epoch ended".into());
     }
+    // ServerConfigurationPacketListenerImpl.startNextTask: each mod's task
+    // owns this connection until it finishes. As for the built-in optional
+    // tasks, a client cannot acknowledge JoinWorldTask ahead of it. Share one
+    // keep-alive interval across all replies, also on memory connections.
+    let mut wait = automatic.min(KEEP_ALIVE_EVERY);
+    for (id, start) in payload_transport.local.configuration_tasks() {
+        let task = c.start_task(id, start)?;
+        while task.pending()? {
+            // Only waiting for the client spends its allowance. Dispatch and
+            // any main work that pending() waits for are the server's time.
+            watch.resume();
+            let (id, payload) = recv_bounded(c, &mut wait).map_err(|error| {
+                if error.is_timed_out() {
+                    c.disconnect(translatable("disconnect.timeout", &[]));
+                }
+                error.to_string()
+            })?;
+            watch.pause(None);
+            match receive_configuration(
+                c,
+                id,
+                &payload,
+                &payload_transport,
+                &mut payload_negotiation,
+            )? {
+                Some(cfg::Serverbound::ClientInformation(i)) => info = i,
+                Some(cfg::Serverbound::CookieResponse(_)) => {
+                    return refuse_cookie_in_configuration(c, shared, user);
+                }
+                Some(
+                    cfg::Serverbound::SelectKnownPacks(_)
+                    | cfg::Serverbound::AcceptCodeOfConduct(_)
+                    | cfg::Serverbound::FinishConfiguration(_),
+                ) => return Err(UNEXPECTED_TASK.into()),
+                _ => {}
+            }
+        }
+    }
+    watch.resume();
     send(c, cfg::Clientbound::FinishConfiguration(Empty))?;
     loop {
         let (id, payload) = recv_within(c, &mut automatic)?;
@@ -572,22 +610,29 @@ pub(super) fn recv_within(
     c: &mut ConfigIo<'_>,
     left: &mut Duration,
 ) -> Result<(i32, Vec<u8>), String> {
-    let e = |e: horizon_protocol::Error| e.to_string();
     if c.is_memory() {
-        return c.recv().map_err(e);
+        c.recv()
+    } else {
+        recv_bounded(c, left)
     }
-    // Ended as a read timeout, so the flood report counts it as a configuration timeout.
+    .map_err(|e| e.to_string())
+}
+
+/// Charge just the time spent waiting for packets, never the mod's own
+/// handler. Receiving another packet does not renew the budget.
+fn recv_bounded(
+    c: &mut ConfigIo<'_>,
+    left: &mut Duration,
+) -> horizon_protocol::Result<(i32, Vec<u8>)> {
     if left.is_zero() {
-        return Err(e(horizon_protocol::Error::timed_out()));
+        return Err(horizon_protocol::Error::timed_out());
     }
     let start = Instant::now();
-    c.reader
-        .set_deadline(Some(start + *left), READ_TIMEOUT)
-        .map_err(e)?;
+    c.reader.set_deadline(Some(start + *left), READ_TIMEOUT)?;
     let packet = c.recv();
     *left = left.saturating_sub(start.elapsed());
-    let cleared = c.reader.set_deadline(None, READ_TIMEOUT).map_err(e);
-    let packet = packet.map_err(e)?;
+    let cleared = c.reader.set_deadline(None, READ_TIMEOUT);
+    let packet = packet?;
     cleared?;
     Ok(packet)
 }

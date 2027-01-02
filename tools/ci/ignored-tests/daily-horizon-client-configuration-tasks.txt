@@ -1,0 +1,3 @@
+# Per-connection mod configuration, using a real integrated client and two loopback TCP peers.
+horizon-client game::payload_transport::task_tests::configuration_tasks_gate_each_join lib daily resources
+horizon-client-lib lan::conn::tests::a_slow_configuration_task_does_not_spend_the_clients_time lib daily network

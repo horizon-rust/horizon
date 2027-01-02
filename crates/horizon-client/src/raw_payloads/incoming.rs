@@ -185,18 +185,33 @@ impl Incoming {
             }
             Err(error) => return Err(fail(error, packet)),
         };
-        let owned = packet
-            .channel
-            .capacity()
-            .saturating_add(packet.data.capacity());
+        Self::registered(
+            transport,
+            epoch,
+            receiver,
+            PayloadId(packet.channel),
+            packet.data,
+        )
+        .map(Classified::Application)
+    }
+    /// A negotiated application message or a local configuration task start.
+    /// Both retain ingress credit and the phase barrier through root publication.
+    pub(crate) fn registered(
+        transport: &Transport,
+        epoch: Arc<Epoch>,
+        receiver: PayloadReceiver,
+        id: PayloadId,
+        data: Vec<u8>,
+    ) -> Result<Self, Failure> {
+        let owned = id.0.capacity().saturating_add(data.capacity());
         let lease = transport
             .reserve_ingress(owned)
-            .map_err(|error| Failure::new(transport, PayloadId(packet.channel.clone()), error))?;
+            .map_err(|error| Failure::new(transport, id.clone(), error))?;
         let main = epoch.main_task();
-        Ok(Classified::Application(Self {
+        Ok(Self {
             epoch,
-            id: PayloadId(packet.channel),
-            body: Body::Payload(PayloadBytes(packet.data)),
+            id,
+            body: Body::Payload(PayloadBytes(data)),
             receiver,
             main,
             lease: Arc::new(lease),
@@ -204,7 +219,7 @@ impl Incoming {
             raw: false,
             turn: None,
             busy: None,
-        }))
+        })
     }
     /// A serverbound play message on a raw channel: one delivery for each
     /// declaring mod, in load order, each charged its own ingress credit. An

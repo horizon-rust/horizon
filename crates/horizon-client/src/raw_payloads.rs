@@ -230,6 +230,12 @@ impl Local {
     pub fn raw_receivers(&self, id: &str) -> &[PayloadReceiver] {
         self.raw.get(id).map_or(&[], Vec::as_slice)
     }
+    /// Load-ordered task starts, separate from the channels negotiated with a peer.
+    pub(crate) fn configuration_tasks(
+        &self,
+    ) -> impl Iterator<Item = (&PayloadId, PayloadReceiver)> {
+        self.registry.iter().flat_map(|r| r.configuration_tasks())
+    }
     /// Whether a channel belongs to this transport, including wrong-phase declarations.
     pub fn owns(&self, id: &str) -> bool {
         id == negotiation::CHANNEL || self.declarations.iter().any(|phase| phase.contains_key(id))
