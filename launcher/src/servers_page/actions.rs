@@ -765,7 +765,7 @@ impl Launcher {
 
     /// Escape closes the Create dialog. Whether it did.
     pub(crate) fn servers_escape(&mut self) -> bool {
-        if self.page == Page::Servers && self.servers.confirm_delete {
+        if self.page == Page::Servers && self.servers.confirming_delete() {
             self.servers.confirm_delete = false;
             return true;
         }

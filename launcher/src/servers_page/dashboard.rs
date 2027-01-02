@@ -22,6 +22,7 @@ impl Launcher {
                 return self.server_dashboard(&dir, cx);
             }
             self.servers.open = None;
+            self.servers.confirm_delete = false;
         }
         let header = page_header(
             "Servers",
@@ -250,6 +251,7 @@ impl Launcher {
                         .hover(move |s| s.text_color(t.ink))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.servers.open = None;
+                            this.servers.confirm_delete = false;
                             this.servers.polled = None;
                             this.servers.problem = None;
                             this.servers.note = None;
@@ -449,8 +451,7 @@ impl Launcher {
             &t,
             move |tab, _, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.servers.tab = tab;
-                    this.servers.confirm_restore = None;
+                    this.servers.set_tab(tab);
                     cx.notify();
                 });
             },

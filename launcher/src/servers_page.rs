@@ -405,6 +405,18 @@ impl Servers {
         self.texts.get(&f).map_or("", LineEdit::text)
     }
 
+    /// Switches the open server's tab, clearing any inline confirmation from the previous tab.
+    pub(super) fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.confirm_restore = None;
+        self.confirm_delete = false;
+    }
+
+    /// Whether the delete-server confirmation is visible on the open server's Settings tab.
+    pub(super) fn confirming_delete(&self) -> bool {
+        self.open.is_some() && self.tab == Tab::Settings && self.confirm_delete
+    }
+
     /// Mark a field invalid without an explanatory message, or clear its previous error.
     pub(super) fn set_field_invalid(&mut self, field: Field, invalid: bool) {
         if invalid {

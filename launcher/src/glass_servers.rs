@@ -783,8 +783,7 @@ impl Launcher {
                 .text_size(px(15.))
                 .child(div().relative().child(tr(label)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.servers.tab = tab;
-                    this.servers.confirm_restore = None;
+                    this.servers.set_tab(tab);
                     cx.notify();
                 }))
             })
