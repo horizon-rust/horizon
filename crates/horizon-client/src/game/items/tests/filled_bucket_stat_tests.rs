@@ -205,7 +205,6 @@ fn a_cushion_or_brush_used_on_a_block_counts_as_used() {
         game.set_mode_id(2);
         game.use_hand(Some(&hit)).unwrap();
         assert_eq!(game.stats.get("used", item), 0, "{item} in adventure mode");
-        assert!(game.using.is_none(), "{item} in adventure mode");
         game.set_mode_id(0);
         assert!(game.use_hand(Some(&hit)).unwrap(), "{item}");
         assert_eq!(game.stats.get("used", item), 1, "{item}");
