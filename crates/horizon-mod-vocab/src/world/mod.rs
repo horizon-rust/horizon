@@ -14,6 +14,7 @@ pub(crate) mod biome_source;
 pub(crate) mod carrier_mass;
 pub(crate) mod chunk_generator;
 pub(crate) mod chunk_refusal;
+pub(crate) mod chunk_topology;
 pub(crate) mod clip;
 pub(crate) mod clock_adjustment;
 pub(crate) mod criteria;

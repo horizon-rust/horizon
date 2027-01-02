@@ -11,6 +11,17 @@ pub(crate) fn installed_chunk_generator_list()
     installed_field(&[], |installed| installed.chunk_generators.as_slice())
 }
 
+/// The chunk topologies registered at startup, for the executable to hand to the engine.
+pub(crate) fn installed_chunk_topology_list()
+-> Lookup<[crate::world::chunk_topology::ChunkTopologyInfo]> {
+    installed_field(&[], |installed| installed.chunk_topologies.as_slice())
+}
+
+/// The topology bindings registered at startup, `(level, topology)`.
+pub(crate) fn installed_dimension_topology_list() -> Lookup<[(Box<str>, Box<str>)]> {
+    installed_field(&[], |installed| installed.dimension_topologies.as_slice())
+}
+
 /// The level generator replacements registered at startup, `(level, generator)`, for the executable
 /// to hand to the engine.
 pub(crate) fn installed_level_generator_list() -> Lookup<[(Box<str>, Box<str>)]> {
@@ -72,6 +83,22 @@ impl dyn Registrar + '_ {
     /// registered twice refuse the mods at startup, naming the mod.
     pub fn register_chunk_generator<T: crate::ChunkGenerator>(&mut self, name: &str, generator: T) {
         self.add_chunk_generator(name, Arc::new(generator));
+    }
+    /// Register a custom finite or seam-aware chunk topology `name` for use by
+    /// [`Self::bind_dimension_topology`]. The topology runs on game and worldgen
+    /// worker threads and must be deterministic and thread-safe.
+    ///
+    /// Not on wasm: topology callbacks are native worker callbacks.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn register_chunk_topology<T: crate::ChunkTopology>(&mut self, name: &str, topology: T) {
+        self.add_chunk_topology(name, Arc::new(topology));
+    }
+    /// Bind a topology registered by `register_chunk_topology` to a dimension.
+    /// A vanilla dimension such as `minecraft:overworld` may be bound directly;
+    /// a non-vanilla dimension must have been registered by this mod earlier in
+    /// the same registration pass.
+    pub fn bind_dimension_topology(&mut self, dimension: &str, topology: &str) {
+        self.bind_topology(dimension, topology);
     }
     /// Let the chunk generator `generator` (a name given to `register_chunk_generator`: `world` or
     /// `mymod:world`) own the vanilla level `level` (`minecraft:overworld`), as if its stem named
@@ -153,6 +180,19 @@ pub trait DimensionsRegistrar {
     /// dimension the mod has not registered, a second time for it and a negative time refuse the
     /// mods at startup, naming the mod.
     fn dimension_fixed_time(&mut self, name: &str, ticks: i64);
+    /// Register a native topology with `name`; mods reach it through
+    /// `register_chunk_topology`.
+    ///
+    /// Not on wasm: chunk topologies are native callbacks on game and worldgen worker threads.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_chunk_topology(&mut self, name: &str, topology: Arc<dyn crate::ChunkTopology>) {
+        let _ = topology;
+        panic!("chunk topology {name:?}: a wasm mod cannot register a chunk topology");
+    }
+    /// Bind a registered topology to a dimension. Vanilla dimensions such as
+    /// `minecraft:overworld` can be bound directly; a non-vanilla dimension must
+    /// have been registered by this mod earlier in the same registration pass.
+    fn bind_topology(&mut self, dimension: &str, topology: &str);
     /// Register chunk generator `name` with `generator`; mods reach it through
     /// `register_chunk_generator`.
     ///

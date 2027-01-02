@@ -57,6 +57,9 @@ impl ModChunkGenerator for Adapter {
         self.generator
             .create_biomes(&mut ConvertingBiomes { inner: chunk });
     }
+    fn supports_topology(&self) -> bool {
+        self.generator.supports_topology()
+    }
     fn vanilla_stages(&self) -> VanillaStages {
         self.stages
     }
@@ -330,6 +333,7 @@ mod tests {
         impl mod_api::DimensionsRegistrar for Guest {
             fn add_dimension(&mut self, _: &str, _: DimensionSettings) {}
             fn dimension_fixed_time(&mut self, _: &str, _: i64) {}
+            fn bind_topology(&mut self, _: &str, _: &str) {}
         }
         mod_api::DimensionsRegistrar::add_chunk_generator(&mut Guest, "chaos", Arc::new(Decorated));
     }

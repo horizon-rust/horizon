@@ -80,6 +80,8 @@ impl PartRegistrar {
             dimensions,
             preset_spawn_centers,
             chunk_generators,
+            chunk_topologies,
+            dimension_topologies,
             level_generators,
             biome_sources,
             biome_mapper_types,
@@ -124,6 +126,27 @@ mod tests {
         )
     }
 
+    #[derive(Debug)]
+    struct IdentityTopology;
+    impl crate::ChunkTopology for IdentityTopology {
+        fn stored_chunk(
+            &self,
+            pos: horizon_core::position::ChunkPos,
+        ) -> horizon_core::position::ChunkPos {
+            pos
+        }
+        fn compatibility_key(&self) -> String {
+            "test:identity".into()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct UnsupportedGenerator;
+    #[cfg(not(target_arch = "wasm32"))]
+    impl crate::ChunkGenerator for UnsupportedGenerator {
+        fn build_terrain(&self, _: &mut dyn crate::ChunkAccess) {}
+    }
+
     struct Refuses;
     impl crate::BiomeMapperType for Refuses {
         fn decode(&self, _: &str) -> Result<std::sync::Arc<dyn crate::BiomeMapper>, String> {
@@ -146,6 +169,11 @@ mod tests {
                 .build();
             r.block_entity_part(&kind, Callback).unwrap();
             r.register_preset_spawn_center("islands", Center);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                r.register_chunk_topology("identity", IdentityTopology);
+                r.bind_dimension_topology("minecraft:overworld", "identity");
+            }
             cx.refuse("bootstrap failed: café\nmissing bridge");
             cx.refuse("ignored");
             r.declare_fluid("foreign:after");
@@ -168,6 +196,97 @@ mod tests {
             r.register_preset_spawn_center("islands", Center);
             r.declare_biome_region("kept", region()).unwrap();
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct Topologies;
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Hooks for Topologies {
+        fn subscribed(&self) -> &'static [Option<crate::HookId>] {
+            &[]
+        }
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.register_chunk_topology("identity", IdentityTopology);
+            r.register_dimension("pocket", crate::DimensionSettings::default());
+            r.bind_dimension_topology("minecraft:overworld", "identity");
+            r.bind_dimension_topology("mods:pocket", "identity");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct InvalidTopologies;
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Hooks for InvalidTopologies {
+        fn subscribed(&self) -> &'static [Option<crate::HookId>] {
+            &[]
+        }
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.register_chunk_topology("identity", IdentityTopology);
+            r.register_chunk_topology("identity", IdentityTopology);
+            r.bind_dimension_topology("mods:missing", "identity");
+            r.register_dimension("pocket", crate::DimensionSettings::default());
+            r.bind_dimension_topology("mods:pocket", "missing");
+            r.bind_dimension_topology("mods:pocket", "identity");
+            r.bind_dimension_topology("mods:pocket", "identity");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn topologies_bind_to_vanilla_and_owned_dimensions() {
+        let mods = [ModEntry::new("mods", Box::new(Topologies))];
+        let registrar = super::super::register_all(&mods, |_| true);
+        assert!(registrar.refused.is_empty(), "{:?}", registrar.refused);
+        assert_eq!(registrar.chunk_topologies.len(), 1);
+        assert_eq!(registrar.dimension_topologies.len(), 2);
+        assert_eq!(registrar.dimension_topologies[0].0.as_ref(), "minecraft:overworld");
+        assert_eq!(registrar.dimension_topologies[1].0.as_ref(), "mods:pocket");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct IncompatibleTopology;
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Hooks for IncompatibleTopology {
+        fn subscribed(&self) -> &'static [Option<crate::HookId>] {
+            &[]
+        }
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.register_chunk_generator("generator", UnsupportedGenerator);
+            r.register_dimension(
+                "pocket",
+                crate::DimensionSettings {
+                    generator: "mods:generator".into(),
+                    ..Default::default()
+                },
+            );
+            r.register_chunk_topology("identity", IdentityTopology);
+            r.bind_dimension_topology("pocket", "identity");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn topology_binding_refuses_generators_without_coordinate_support() {
+        let mods = [ModEntry::new("mods", Box::new(IncompatibleTopology))];
+        let registrar = super::super::register_all(&mods, |_| true);
+        assert!(registrar
+            .refused
+            .iter()
+            .any(|refusal| refusal.contains("does not support coordinate topologies")));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn invalid_topology_declarations_are_refused_without_duplicate_bindings() {
+        let mods = [ModEntry::new("mods", Box::new(InvalidTopologies))];
+        let registrar = super::super::register_all(&mods, |_| true);
+        assert_eq!(registrar.chunk_topologies.len(), 1);
+        assert_eq!(registrar.dimension_topologies.len(), 1);
+        assert_eq!(registrar.refused.len(), 4, "{:?}", registrar.refused);
+        assert!(registrar.refused[0].contains("registered chunk topology mods:identity twice"));
+        assert!(registrar.refused[1].contains("unknown dimension mods:missing"));
+        assert!(registrar.refused[2].contains("unknown chunk topology mods:missing"));
+        assert!(registrar.refused[3].contains("mods:pocket twice"));
     }
 
     struct Warns;
@@ -295,6 +414,8 @@ mod tests {
         assert!(registrar.biome_mapper_types.is_empty());
         assert!(registrar.block_entity_transforms.is_empty());
         assert!(registrar.parts.block_entity_kinds.is_empty());
+        assert!(registrar.chunk_topologies.is_empty());
+        assert!(registrar.dimension_topologies.is_empty());
         let keys = registrar.registry_keys.borrow();
         assert!(keys.declared_fluids.contains_key("healthy:soup"));
         assert!(keys.declared_fluids.contains_key("later:soup"));

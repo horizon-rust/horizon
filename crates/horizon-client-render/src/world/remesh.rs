@@ -46,6 +46,9 @@ impl World {
         // A copy nearest the centre can miss a narrow box that another copy intersects.
         // On aliased levels wait for every answer before marking any of them dirty.
         let alias = self.chunks.alias();
+        if alias.has_topology() {
+            return None;
+        }
         let mut selected = Vec::new();
         let mut added = 0;
         for &(x, z) in self.chunks.keys() {

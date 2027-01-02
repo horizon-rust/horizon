@@ -52,6 +52,9 @@ pub(crate) struct Installed {
     pub(crate) dimensions: Vec<crate::world::dimension::DimensionInfo>,
     pub(crate) preset_spawn_centers: Vec<(Box<str>, Arc<dyn crate::PresetSpawnCenter>)>,
     pub(crate) chunk_generators: Vec<crate::world::chunk_generator::ChunkGeneratorInfo>,
+    pub(crate) chunk_topologies: Vec<crate::world::chunk_topology::ChunkTopologyInfo>,
+    /// `(level, topology)` bindings made by `bind_dimension_topology`.
+    pub(crate) dimension_topologies: Vec<(Box<str>, Box<str>)>,
     /// `(level, generator)` of each `replace_level_generator`, the generator's full id.
     pub(crate) level_generators: Vec<(Box<str>, Box<str>)>,
     pub(crate) biome_sources: Vec<crate::world::biome_source::BiomeSourceInfo>,
