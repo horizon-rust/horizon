@@ -3,7 +3,7 @@
 //! shader, each kind textured from its own copy of its sprite so that the pack's `texture`
 //! repeats it across the column as a standalone rain or snow texture would.
 
-use crate::weather::{Time, Vertex as WeatherVertex};
+use crate::weather::{Time, Vertex as WeatherVertex, phase};
 
 use super::Vertex;
 use super::pack_post::Weather;
@@ -50,23 +50,6 @@ pub fn inputs() -> horizon_shaders::GbuffersInputs {
         part_clip: None,
         const_draw_stage: None,
     }
-}
-
-/// The UV phase of `v` at `time`: `weather_phase` of entity.wgsl, on the CPU.
-pub fn phase(v: &WeatherVertex, time: Time) -> [f32; 2] {
-    let [ticks, fall_ticks, partial, _] = time.values;
-    let a = v.animation;
-    if v.snow == 0 {
-        let t = ticks + a[1] + partial;
-        return [0.0, (-t / 32.0 * a[0]) % 32.0];
-    }
-    let t = ticks + partial;
-    let du = t * 0.01 * a[2];
-    let dv = t * a[3] * 0.001;
-    let base = |lo: u32, hi: u32| f64::from_bits(u64::from(lo) | u64::from(hi) << 32);
-    let u = (base(v.bases[0], v.bases[1]) + f64::from(du)) as f32;
-    let v_base = (base(v.bases[2], v.bases[3]) + f64::from(dv)) as f32;
-    [u, -(fall_ticks + partial) / 512.0 + v_base]
 }
 
 /// One kind's sprite copied out of the shared atlas: the sprite's rectangle (bits) and its view.

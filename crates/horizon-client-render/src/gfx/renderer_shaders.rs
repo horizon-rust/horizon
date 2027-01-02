@@ -271,7 +271,8 @@ impl Renderer {
     /// holds, so the classic weather pass can draw only those.
     pub fn set_weather_streaks(&mut self, atlas: &crate::hud::HudAtlas) {
         for (kind, name) in crate::weather::SPRITES.into_iter().enumerate() {
-            let rect = (atlas.sprites.get(name)).map_or([0.0; 2], |r| [r.u0, r.v0]);
+            let rect = (atlas.sprites.get(name))
+                .map_or([0.0; 4], |r| [r.u0, r.v0, r.u1 - r.u0, r.v1 - r.v0]);
             let streaks = atlas.weather_streaks[kind].as_deref();
             self.weather.set_streaks(&self.queue, kind, rect, streaks);
         }

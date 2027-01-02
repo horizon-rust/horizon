@@ -1,5 +1,6 @@
 //! Weather's unsplit quads, using the entity atlas/lightmap resources.
-use crate::weather::{Time, Vertex};
+use super::view_frustum::Frustum;
+use crate::weather::{Repeat, Time, Vertex};
 
 pub struct Weather {
     pipeline: wgpu::RenderPipeline,
@@ -16,19 +17,21 @@ pub struct Weather {
     streak_pipeline: wgpu::RenderPipeline,
     /// Rain's and snow's `WeatherCover`.
     covers: [Cover; 2],
-    /// Quad instances of the frame that are rain; the rest are snow.
-    rain: u32,
+    /// The frame's texture repeats in view, rain's first, for the streaks. `None` when a kind
+    /// in the frame has no streaks: the whole quads are drawn.
+    repeats: Option<[u32; 2]>,
+    repeat_list: Vec<Repeat>,
+    repeat_buffer: wgpu::Buffer,
+    repeat_capacity: usize,
 }
 struct Cover {
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     streaks: u32,
-    /// Atlas origin of the sprite the streaks were read from.
-    rect: [f32; 2],
-    /// Streak quads each column draws this frame.
-    slots: u32,
+    /// The sprite the streaks were read from.
+    rect: [f32; 4],
 }
-/// `WeatherCover`: the counts, then the rectangles.
+/// `WeatherCover`: the sprite, then the rectangles.
 const COVER_BYTES: u64 = 16 + 16 * crate::weather::MAX_STREAKS as u64;
 impl Weather {
     /// The weather's pipeline onto a frame of `format`, holding linear light when `linear`.
@@ -122,7 +125,7 @@ impl Weather {
         });
         let streak_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Weather streak layout"),
-            bind_group_layouts: &[Some(entities), Some(&bindings), Some(&cover_bindings)],
+            bind_group_layouts: &[Some(entities), None, Some(&cover_bindings)],
             ..Default::default()
         });
         let streak_pipeline = streak_pipeline(device, (format, linear), &streak_layout, shader);
@@ -145,32 +148,53 @@ impl Weather {
                 uniform,
                 group,
                 streaks: 0,
-                rect: [0.0; 2],
-                slots: 0,
+                rect: [0.0; 4],
             }
         });
         Self {
             streak_pipeline,
             covers,
-            rain: 0,
+            repeats: None,
+            repeat_list: Vec::new(),
+            repeat_buffer: Self::buffer::<Repeat>(device, 4),
+            repeat_capacity: 4,
             pipeline,
             entity_layout: entities.clone(),
             time_layout: bindings,
             group,
             uniform,
-            vertices: Self::buffer(device, 4),
+            vertices: Self::buffer::<Vertex>(device, 4),
             capacity: 4,
             count: 0,
         }
     }
-    fn buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    fn buffer<T>(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Weather vertices"),
-            size: (capacity * std::mem::size_of::<Vertex>()) as u64,
+            size: (capacity * std::mem::size_of::<T>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     }
+    /// `buffer` with room for `len` of `T`, or `None` without the memory for it (#13624). It is
+    /// kept after a scaled screenshot, so it is checked inside one too.
+    fn room<T>(
+        device: &wgpu::Device,
+        buffer: &mut wgpu::Buffer,
+        capacity: &mut usize,
+        len: usize,
+    ) -> Option<()> {
+        if len > *capacity {
+            let more = len.next_power_of_two();
+            let kind = super::frame_targets::Kind::Buffers;
+            *buffer =
+                super::frame_targets::checked(device, kind, || Self::buffer::<T>(device, more))?;
+            *capacity = more;
+        }
+        Some(())
+    }
+    /// The frame's columns (`vertices`), and for the streaks those of their texture repeats that
+    /// `view`, the frustum of everything the frame draws, can see.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -178,86 +202,76 @@ impl Weather {
         uploads: &mut super::upload::Uploads,
         vertices: &[Vertex],
         time: Time,
+        view: &Frustum,
     ) {
         self.count = vertices.len() as u32;
+        self.repeats = None;
         if vertices.is_empty() {
             return;
         }
-        // Vanilla draws every rain column before the snow ones.
-        let quads = vertices.as_chunks::<4>().0.iter();
-        self.rain = quads.clone().take_while(|q| q[0].snow == 0).count() as u32;
-        for (snow, cover) in (0..).zip(&mut self.covers) {
-            // The most texture repeats any of the kind's columns runs down.
-            let down = (quads.clone())
-                .filter(|q| q[0].snow == snow)
-                .map(|q| (q[2].uv[1] - q[0].uv[1]).ceil() as u32 + 1)
-                .max();
-            let across = 1 + snow;
-            let drawn = cover.streaks > 0
-                && (quads.clone())
-                    .find(|q| q[0].snow == snow)
-                    .is_some_and(|q| q[0].rect[..2] == cover.rect);
-            cover.slots = down
-                .filter(|_| drawn)
-                .map_or(0, |d| cover.streaks * across * d);
-            if cover.slots > 0 {
-                let info = [cover.streaks, across, 0, 0];
-                uploads.buffer(encoder, &cover.uniform, 0, bytemuck::cast_slice(&info));
-            }
-        }
-        if vertices.len() > self.capacity {
-            let capacity = vertices.len().next_power_of_two();
-            let kind = super::frame_targets::Kind::Buffers;
-            // Without the room (#13624) the frame draws no weather, and the old buffer stays.
-            let Some(buffer) =
-                super::frame_targets::made(device, kind, || Self::buffer(device, capacity))
-            else {
-                self.count = 0;
-                return;
-            };
-            self.capacity = capacity;
-            self.vertices = buffer;
+        // Without the room the frame draws no weather, and the old buffer stays.
+        let len = vertices.len();
+        if Self::room::<Vertex>(device, &mut self.vertices, &mut self.capacity, len).is_none() {
+            self.count = 0;
+            return;
         }
         uploads.buffer(encoder, &self.vertices, 0, bytemuck::cast_slice(vertices));
         uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&time));
+        // Vanilla draws every rain column before the snow ones.
+        let columns = vertices.as_chunks::<4>().0;
+        let (rain, snow) = columns.split_at(columns.partition_point(|c| c[0].snow == 0));
+        let drawn = |(kind, cover): (&[[Vertex; 4]], &Cover)| {
+            (kind.first()).is_none_or(|c| cover.streaks > 0 && c[0].rect == cover.rect)
+        };
+        if ![rain, snow].into_iter().zip(&self.covers).all(drawn) {
+            return;
+        }
+        let list = &mut self.repeat_list;
+        list.clear();
+        let ends = [rain, snow].map(|kind| {
+            for column in kind {
+                let heights = |lo: [f32; 3], hi: [f32; 3]| view.heights(lo.into(), hi.into());
+                crate::weather::visible_repeats(column, time, heights, list);
+            }
+            list.len() as u32
+        });
+        let (buffer, capacity) = (&mut self.repeat_buffer, &mut self.repeat_capacity);
+        if Self::room::<Repeat>(device, buffer, capacity, list.len()).is_some() {
+            uploads.buffer(encoder, buffer, 0, bytemuck::cast_slice(list));
+            self.repeats = Some(ends);
+        }
     }
-    /// The visible streaks of the rain (`kind` 0) or snow (1) sprite at atlas
-    /// origin `rect` (`crate::weather::streaks`), or `None` to draw whole quads.
+    /// The visible streaks of the rain (`kind` 0) or snow (1) sprite `rect`
+    /// (`crate::weather::streaks`), or `None` to draw whole quads.
     pub fn set_streaks(
         &mut self,
         queue: &wgpu::Queue,
         kind: usize,
-        rect: [f32; 2],
+        rect: [f32; 4],
         streaks: Option<&[[u32; 4]]>,
     ) {
         let cover = &mut self.covers[kind];
         cover.rect = rect;
         cover.streaks = streaks.map_or(0, |s| s.len() as u32);
-        cover.slots = 0;
         if let Some(streaks) = streaks {
+            queue.write_buffer(&cover.uniform, 0, bytemuck::cast_slice(&rect));
             queue.write_buffer(&cover.uniform, 16, bytemuck::cast_slice(streaks));
         }
     }
     /// `draw`'s pixels from the streaks alone, for a frame without dynamic or
     /// colored lights or a world warp (they change a column's vertices between its
-    /// corners). `quads` is the index count the shared quad indices hold.
+    /// corners).
     pub fn draw_streaks(&self, pass: &mut wgpu::RenderPass<'_>, entities: &wgpu::BindGroup) {
-        let instances = self.count / 4;
-        let kinds = [0..self.rain, self.rain..instances];
-        // A kind with columns but no streaks keeps the whole-quad path for both.
-        if self.count == 0
-            || (kinds.iter().zip(&self.covers)).any(|(k, c)| !k.is_empty() && c.slots == 0)
-        {
+        let Some([rain, all]) = self.repeats else {
             return self.draw(pass, entities);
-        }
+        };
         pass.set_pipeline(&self.streak_pipeline);
         pass.set_bind_group(0, entities, &[]);
-        pass.set_bind_group(1, &self.group, &[]);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        for (instances, cover) in kinds.into_iter().zip(&self.covers) {
-            if !instances.is_empty() {
+        pass.set_vertex_buffer(0, self.repeat_buffer.slice(..));
+        for (repeats, cover) in [0..rain, rain..all].into_iter().zip(&self.covers) {
+            if !repeats.is_empty() {
                 pass.set_bind_group(2, &cover.group, &[]);
-                pass.draw_indexed(0..cover.slots * 6, 0, instances);
+                pass.draw_indexed(0..cover.streaks * 6, 0, repeats);
             }
         }
     }
@@ -304,13 +318,8 @@ fn streak_pipeline(
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
 ) -> wgpu::RenderPipeline {
-    const VERTEX: u64 = std::mem::size_of::<Vertex>() as u64;
-    // One instance is a column's four vertices: the first (top left) whole, and
-    // the third's (bottom right) position and uv.
-    let mut attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x4,
-        3=>Float32x4,4=>Uint32x4,5=>Unorm8x4,6=>Uint8x4,7=>Uint32,8=>Float32x3,9=>Float32x2];
-    attributes[8].offset = 2 * VERTEX;
-    attributes[9].offset = 2 * VERTEX + 12;
+    let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,
+        3=>Float32x2,4=>Sint32x2,5=>Unorm8x4,6=>Uint8x4];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Weather streaks"),
         layout: Some(layout),
@@ -319,7 +328,7 @@ fn streak_pipeline(
             entry_point: Some("vs_weather_streaks"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: 4 * VERTEX,
+                array_stride: std::mem::size_of::<Repeat>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &attributes,
             })],

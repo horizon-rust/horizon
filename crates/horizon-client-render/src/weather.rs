@@ -37,10 +37,15 @@ pub struct ColumnVertex {
 /// `WeatherCover` holds this many.
 pub const MAX_STREAKS: usize = 256;
 
+/// Two boxes become one when that adds fewer empty texels than this: about what the
+/// vertices of a box cost a GPU, in texels it shades.
+const BOX_TEXELS: u32 = 32;
+
 /// The texels of a `width` by `height` rain or snow texture that can ever pass
-/// `fs_weather`'s alpha test, boxed: disjoint `[x0, y0, x1, y1]` rectangles, one
-/// a streak or flake. Vanilla's textures are over 97 % transparent, so drawing
-/// only these parts of a column shades a fraction of its fragments. `None` when
+/// `fs_weather`'s alpha test, boxed: disjoint `[x0, y0, x1, y1]` rectangles around
+/// the streaks or flakes, close ones together ([`BOX_TEXELS`]). Vanilla's textures
+/// are over 97 % transparent, so drawing only these parts of a column shades a
+/// fraction of its fragments. `None` when
 /// the texture isn't sparse enough for that to pay off, or isn't a power of two
 /// on each side (the streak shader's texel lookup assumes so).
 pub fn streaks(width: u32, height: u32, alpha: impl Fn(u32, u32) -> u8) -> Option<Vec<[u32; 4]>> {
@@ -84,11 +89,7 @@ pub fn streaks(width: u32, height: u32, alpha: impl Fn(u32, u32) -> u8) -> Optio
     // Boxes that overlap would blend their shared texels twice: join them.
     let mut i = 0;
     while i < rects.len() {
-        let [x0, y0, x1, y1] = rects[i];
-        match (i + 1..rects.len()).find(|&j| {
-            let r = rects[j];
-            r[0] < x1 && x0 < r[2] && r[1] < y1 && y0 < r[3]
-        }) {
+        match (i + 1..rects.len()).find(|&j| overlap(&rects[i], &rects[j])) {
             Some(j) => {
                 rects[i] = union(rects[i], rects.swap_remove(j));
                 // The grown box may now reach an earlier one.
@@ -97,8 +98,32 @@ pub fn streaks(width: u32, height: u32, alpha: impl Fn(u32, u32) -> u8) -> Optio
             None => i += 1,
         }
     }
-    let area: u32 = rects.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
-    (rects.len() <= MAX_STREAKS && area <= width * height / 4).then_some(rects)
+    if rects.len() > MAX_STREAKS || rects.iter().map(area).sum::<u32>() > width * height / 4 {
+        return None;
+    }
+    while let Some((i, j)) = cheapest_pair(&rects) {
+        rects[i] = union(rects[i], rects.swap_remove(j));
+    }
+    Some(rects)
+}
+
+/// The two boxes whose union adds the fewest empty texels, fewer than [`BOX_TEXELS`], and
+/// touches no third box.
+fn cheapest_pair(rects: &[[u32; 4]]) -> Option<(usize, usize)> {
+    let mut best = None;
+    let mut least = BOX_TEXELS;
+    for (i, a) in rects.iter().enumerate() {
+        for (j, b) in rects.iter().enumerate().skip(i + 1) {
+            let joined = union(*a, *b);
+            let empty = area(&joined) - area(a) - area(b);
+            if empty < least
+                && !(rects.iter().enumerate()).any(|(k, r)| k != i && k != j && overlap(&joined, r))
+            {
+                (best, least) = (Some((i, j)), empty);
+            }
+        }
+    }
+    best
 }
 
 /// The rain's and the snow's sprite in the atlas.
@@ -132,6 +157,14 @@ fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
         a[2].max(b[2]),
         a[3].max(b[3]),
     ]
+}
+
+fn overlap(a: &[u32; 4], b: &[u32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+fn area(r: &[u32; 4]) -> u32 {
+    (r[2] - r[0]) * (r[3] - r[1])
 }
 
 /// The random seed of a column (`extractRenderState`).
@@ -316,6 +349,79 @@ pub fn vertices(
         light,
         snow: u32::from(snow),
     })
+}
+
+/// The UV phase of `v` at `time`: `weather_phase` of entity.wgsl, on the CPU.
+pub fn phase(v: &Vertex, time: Time) -> [f32; 2] {
+    let [ticks, fall_ticks, partial, _] = time.values;
+    let a = v.animation;
+    if v.snow == 0 {
+        let t = ticks + a[1] + partial;
+        return [0.0, (-t / 32.0 * a[0]) % 32.0];
+    }
+    let t = ticks + partial;
+    let du = t * 0.01 * a[2];
+    let dv = t * a[3] * 0.001;
+    let base = |lo: u32, hi: u32| f64::from_bits(u64::from(lo) | u64::from(hi) << 32);
+    let u = (base(v.bases[0], v.bases[1]) + f64::from(du)) as f32;
+    let v_base = (base(v.bases[2], v.bases[3]) + f64::from(dv)) as f32;
+    [u, -(fall_ticks + partial) / 512.0 + v_base]
+}
+
+/// One repeat of the texture on a column: an instance of `vs_weather_streaks`, which draws the
+/// texture's streaks in it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Repeat {
+    /// The whole column's corners and their texture coordinates.
+    pub top_left: [f32; 3],
+    pub bottom_right: [f32; 3],
+    pub top_left_uv: [f32; 2],
+    pub bottom_right_uv: [f32; 2],
+    /// Which repeat, in whole textures.
+    pub repeat: [i32; 2],
+    pub color: u32,
+    pub light: u32,
+}
+
+/// Adds the repeats in view of a column (as [`vertices`] makes it). `heights` gives the lowest and
+/// highest part of a camera-relative box that may be in view, `None` when all of it is outside.
+pub fn visible_repeats(
+    column: &[Vertex; 4],
+    time: Time,
+    heights: impl Fn([f32; 3], [f32; 3]) -> Option<[f32; 2]>,
+    out: &mut Vec<Repeat>,
+) {
+    let [first, _, last, _] = column;
+    let [[x0, top, z0], [x1, bottom, z1]] = [first.pos, last.pos];
+    // The camera's own column has no width (NaN).
+    if x0.is_nan() || top <= bottom {
+        return;
+    }
+    // Room for rounding and a jittered projection.
+    const ROOM: f32 = 0.25;
+    let low = [x0.min(x1) - ROOM, bottom - ROOM, z0.min(z1) - ROOM];
+    let high = [x0.max(x1) + ROOM, top + ROOM, z0.max(z1) + ROOM];
+    let Some([lowest, highest]) = heights(low, high) else {
+        return;
+    };
+    let [u, v] = phase(first, time);
+    let (u0, u1) = (first.uv[0] + u, last.uv[0] + u);
+    let (v0, v1) = (first.uv[1] + v, last.uv[1] + v);
+    let v_at = |y: f32| v0 + (v1 - v0) * ((top - y) / (top - bottom)).clamp(0.0, 1.0);
+    for (v, _) in pieces(v_at(highest + ROOM), v_at(lowest - ROOM)) {
+        for (u, _) in pieces(u0, u1) {
+            out.push(Repeat {
+                top_left: first.pos,
+                bottom_right: last.pos,
+                top_left_uv: [u0, v0],
+                bottom_right_uv: [u1, v1],
+                repeat: [u.floor() as i32, v.floor() as i32],
+                color: first.color,
+                light: first.light,
+            });
+        }
+    }
 }
 
 /// `createRainColumnInstance`.
@@ -514,9 +620,9 @@ mod tests {
 
     #[test]
     fn streaks_cover_each_visible_texel_once() {
-        // A diagonal with a texel inside its box, a lone one, and one too faint.
-        let visible = [(1, 1), (2, 2), (3, 3), (3, 1), (6, 7)];
-        let rects = streaks(8, 8, |x, y| match (x, y) {
+        // A diagonal with a texel inside its box, one close to it, a lone one, and one too faint.
+        let visible = [(1, 1), (2, 2), (3, 3), (3, 1), (6, 3), (20, 30)];
+        let rects = streaks(32, 32, |x, y| match (x, y) {
             (4, 4) => 25,
             at if visible.contains(&at) => 26,
             _ => 0,
@@ -528,14 +634,57 @@ mod tests {
             .collect();
         let count = |at| covered.iter().filter(|&&c| c == at).count();
         assert!(visible.iter().all(|&at| count(at) == 1));
-        // The diagonal's 3 by 3 box and the lone texel, nothing else.
-        assert_eq!(covered.len(), 10);
+        // One box 6 by 3 around the close ones, and the lone texel, nothing else.
+        assert_eq!((rects.len(), covered.len()), (2, 19));
         assert_eq!(
             streaks(8, 8, |_, _| 255),
             None,
             "dense textures keep the plain quad"
         );
         assert_eq!(streaks(6, 8, |_, _| 0), None);
+    }
+
+    /// The whole quad's pieces (`tile`, vanilla's offsets) are the reference.
+    #[test]
+    fn a_column_draws_the_repeats_in_view() {
+        let (camera, time) = ([0.5, 70.3, 0.5], Time::new(12_345, 0.25));
+        for (x, z, snow) in [(3, -4, false), (-7, 2, false), (5, 5, true), (-2, 9, true)] {
+            let parameters = Parameters::new(x, z);
+            let moved = parameters.column(snow, 12_345, x, 60, 80, z, 0xf000f0, 0.25);
+            let still = Column {
+                u_offset: 0.0,
+                v_offset: 0.0,
+                ..moved
+            };
+            let quad = column_quad(&moved, camera, 1.0, 10, 1.0);
+            let column = vertices(&still, parameters, snow, camera, 10, 1.0, [0.0; 4]);
+            let repeats = |low: f32, high: f32| {
+                let mut out = Vec::new();
+                visible_repeats(&column, time, |_, _| Some([low, high]), &mut out);
+                out
+            };
+            let all = repeats(-1000.0, 1000.0);
+            let mut pieces = Vec::new();
+            tile(&quad, |pos, _| pieces.push((pos[3][1], pos[0][1])));
+            assert_eq!(all.len(), pieces.len());
+            for repeat in &all {
+                assert_eq!(repeat.top_left, quad[0].pos);
+                assert_eq!(repeat.bottom_right, quad[2].pos);
+                assert_eq!(repeat.top_left_uv, quad[0].uv);
+                assert_eq!(repeat.bottom_right_uv, quad[2].uv);
+            }
+            // Blocks 1 to 2 above the eye: at least the pieces that reach into them, and none
+            // further off than the room for rounding.
+            let some = repeats(1.0, 2.0);
+            for (repeat, (low, high)) in all.iter().zip(pieces) {
+                let drawn = some.contains(repeat);
+                assert!(drawn || high <= 1.0 || low >= 2.0);
+                assert!(!drawn || (high >= 0.7 && low <= 2.3));
+            }
+            let mut none = Vec::new();
+            visible_repeats(&column, time, |_, _| None, &mut none);
+            assert!(none.is_empty());
+        }
     }
 
     #[test]

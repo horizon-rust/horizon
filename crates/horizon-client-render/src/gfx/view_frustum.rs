@@ -150,6 +150,29 @@ impl Frustum {
         }
         !self.depth.eval_point(center).cmplt(limit).any()
     }
+    /// The lowest and highest y at which the camera-relative box `min..max` may be inside: every
+    /// part of the box below or above them is outside. `None` when all of it is.
+    pub fn heights(&self, min: Vec3, max: Vec3) -> Option<[f32; 2]> {
+        let mut heights = [min.y, max.y];
+        if self.warp.is_some() {
+            return self.intersects(min, max).then_some(heights);
+        }
+        let [low, high] = &mut heights;
+        for p in self.planes {
+            let x = if p.x >= 0.0 { max.x } else { min.x };
+            let z = if p.z >= 0.0 { max.z } else { min.z };
+            // Inside where `p.y * y + rest` is at least 0.
+            let rest = (p.x * x + p.z * z) + p.w;
+            if p.y > 0.0 {
+                *low = low.max(-rest / p.y);
+            } else if p.y < 0.0 {
+                *high = high.min(-rest / p.y);
+            } else if rest < 0.0 {
+                return None;
+            }
+        }
+        (low <= high).then_some(heights)
+    }
     /// Depth clip planes alone: X/Y projection jitter cannot change this test.
     /// Retaining side-of-screen geometry makes this safe before TAA selects a phase.
     #[inline]
@@ -279,6 +302,37 @@ mod tests {
             assert!(!view.contains_point(p), "{p} should be outside");
         }
         assert!(view.contains_point(Vec3::NAN), "an unknown point is kept");
+    }
+
+    /// `intersects` on thin slices of the box is the reference.
+    #[test]
+    fn heights_hold_every_slice_of_a_box_in_view() {
+        for (yaw, pitch) in [(0.0f32, 0.0f32), (0.4, 0.9), (2.0, -0.6), (-1.0, 1.57)] {
+            let turn = Mat4::from_rotation_x(pitch) * Mat4::from_rotation_y(yaw);
+            let projection = glam::Mat4::perspective_rh(1.2, 1.6, 0.05, 100.0);
+            let view = Frustum::new(super::super::frustum(projection * turn));
+            for (x, z) in [
+                (0.0, -6.0),
+                (5.0, 2.0),
+                (-3.0, 7.0),
+                (-9.0, -1.0),
+                (0.5, 0.5),
+            ] {
+                let slice = |y: f32| (Vec3::new(x, y, z), Vec3::new(x + 1.0, y + 0.01, z + 1.0));
+                let (min, max) = (slice(-10.0).0, slice(9.99).1);
+                let heights = view.heights(min, max);
+                for i in 0..2000 {
+                    let (low, high) = slice(i as f32 * 0.01 - 10.0);
+                    let inside = view.intersects(low, high);
+                    let held = heights.is_some_and(|[a, b]| high.y >= a && low.y <= b);
+                    assert!(held || !inside, "{x} {z} at {}", low.y);
+                    // And no further, up to a slice.
+                    let well_held =
+                        heights.is_some_and(|[a, b]| low.y >= a + 0.02 && high.y <= b - 0.02);
+                    assert!(inside || !well_held, "{x} {z} at {}", low.y);
+                }
+            }
+        }
     }
 
     /// Camera 3 blocks back: its apex is at z = 3, so the sides open by 3 * tan, the near
