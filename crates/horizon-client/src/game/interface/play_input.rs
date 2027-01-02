@@ -477,10 +477,11 @@ impl Game<'_> {
             &mut self.keys,
             &mut self.toggles,
         );
-        if was_sneak && !self.toggles.is_down(SNEAK) {
-            if let Some(toggle_source) = self.native_input.sneak_toggle_source.take() {
-                self.sync_virtual_mod_key(KeyCode::ShiftLeft, false, false, toggle_source);
-            }
+        if was_sneak
+            && !self.toggles.is_down(SNEAK)
+            && let Some(toggle_source) = self.native_input.sneak_toggle_source.take()
+        {
+            self.sync_virtual_mod_key(KeyCode::ShiftLeft, false, false, toggle_source);
         }
         if !keep_going {
             return Ok(false);
