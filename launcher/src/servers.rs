@@ -1133,7 +1133,7 @@ pub fn create(spec: &NewServer, tag: Option<&str>, log: &dyn Fn(String)) -> Resu
     }
     if program().is_none() || !game_files_ready() {
         let tag = tag.ok_or_else(|| {
-            Problem::plain("Install a Horizon version first (Versions page), then prepare it.")
+            Problem::plain("Install a Horizon version first (Instance settings → Installation), then prepare it.")
         })?;
         log(format!("Setting up the server programs from Horizon {tag}"));
         set_up(tag)?;

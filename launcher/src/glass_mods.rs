@@ -60,7 +60,8 @@ impl Launcher {
             .gap(px(10.))
             .children(self.mods_busy_plate());
         let kind = self.mods.kind;
-        if kind != PackKind::Mod {
+        // Resource packs and shaders have theirs under the sidebar's Manage.
+        if matches!(kind, PackKind::Modpack | PackKind::DataPack) {
             let packs = kind == PackKind::Modpack;
             let label = if packs { "Your modpacks" } else { "Installed" };
             let this = cx.entity().downgrade();

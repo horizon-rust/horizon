@@ -154,7 +154,7 @@ fn validate_host_source(versions: &Path, tag: &str) -> Result<(PathBuf, String),
     let version = versions.join(tag);
     if !version.join(PROGRAM).is_file() {
         return Err(Problem::plain(trf(
-            "Horizon {tag} has no server program. Install a newer version on the Versions page.",
+            "Horizon {tag} has no server program. Install a newer version in Instance settings → Installation.",
             &[("tag", tag)],
         )));
     }

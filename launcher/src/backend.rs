@@ -443,7 +443,7 @@ pub fn game_architecture_launch_error(tag: &str) -> Option<String> {
         .unwrap_or_else(|| crate::i18n::tr("Unknown").to_string());
     let selected = label(target);
     Some(crate::i18n::trf(
-        "This version has a {installed} game build, but Settings selects {selected}. Install the selected build from Versions before launching.",
+        "This version has a {installed} game build, but {selected} is selected. Install the selected build in Instance settings → Installation before launching.",
         &[("installed", &installed), ("selected", &selected)],
     ))
 }
@@ -6692,9 +6692,9 @@ mod tests {
         assert_eq!(
             remedies,
             "\n  • Play 26.3 once in the official Minecraft launcher, or in Prism Launcher, \
-             MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then prepare again.\
-             \n  • Or choose the folder where your launcher keeps Minecraft 26.3 (Minecraft \
-             folder › Choose… in the launcher, --minecraft on the command line).\
+             MultiMC, the Modrinth App, ATLauncher, GDLauncher or Dawn Client, then press Play again.\
+             \n  • Or point Horizon at the folder where your launcher keeps Minecraft 26.3, from \
+             a terminal: horizon-launcher settings minecraft-dir <folder>\
              \n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to download \
              26.3 from Mojang."
         );
