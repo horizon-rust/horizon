@@ -164,7 +164,7 @@ pub(super) struct MenuCursor {
     stick_scroll: bool,
     /// The wheel event being handled is a focus step past a list's edge: it
     /// scrolls what the pointer is over, and changes no value.
-    step_scroll: bool,
+    pub(super) step_scroll: bool,
     stick_scrolled: Option<StickScrolled>,
     /// The held D-pad direction and when it last stepped.
     repeat: Option<(Button, Instant, bool)>,

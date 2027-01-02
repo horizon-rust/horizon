@@ -337,7 +337,7 @@ impl FluidInteractionWorld for EntityFluidWorld<'_> {
                     0.0023333333333333335
                 }
             }
-            _ => 0.0,
+            fluid => fluid.mod_flow_scale(),
         })
     }
 }
@@ -520,6 +520,7 @@ mod tests {
             stuck: Vec3::ZERO,
             was_touching_water: false,
             size_answer: None,
+            last_move: None,
         };
         let mut still = item.clone();
         assert!(still.tick(

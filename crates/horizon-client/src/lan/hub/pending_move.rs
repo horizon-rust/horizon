@@ -405,4 +405,16 @@ impl Hub {
         self.commit_move(i, p.report, Hearing::Heard, &mut events);
         self.pending_kicks.extend(events);
     }
+
+    /// The jump of a move just ruled on, for the game to apply now: left queued it ran at the next poll, a tick late.
+    pub fn take_ruled_jump(&mut self, conn: u32) -> Option<([f64; 3], f32)> {
+        let at = self
+            .pending_kicks
+            .iter()
+            .position(|e| matches!(e, HostEvent::Jump { conn: c, .. } if *c == conn))?;
+        match self.pending_kicks.remove(at) {
+            HostEvent::Jump { from, yaw, .. } => Some((from, yaw)),
+            _ => None,
+        }
+    }
 }

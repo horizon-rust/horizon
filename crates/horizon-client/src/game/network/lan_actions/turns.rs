@@ -520,6 +520,7 @@ impl Game<'_> {
         motion.invulnerable = abilities.invulnerable || g.handover.is_some();
         // `ServerPlayer.isInvulnerableTo`'s connection term, as of now.
         motion.client_loaded = g.client_loaded() && !g.restart_protected();
+        motion.changing_dimension = g.changing_dimension;
         // The mods' collision exclusions are the guest's (arismoko/horizon#3717).
         motion
             .collision_exclusions
@@ -688,6 +689,8 @@ impl Game<'_> {
         let player_save_projection = (
             self.level.player_impulse.take(),
             self.level.player_fall_particles.take(),
+            self.level.abilities,
+            self.level.fly_speed,
         );
         let g = &host.hub.guests[i];
         std::mem::swap(&mut self.stats, &mut play.stats);
@@ -1212,6 +1215,8 @@ impl Game<'_> {
             std::mem::swap(&mut self.level.last_death, &mut g.last_death);
             self.level.player_impulse = player_save_projection.0;
             self.level.player_fall_particles = player_save_projection.1;
+            self.level.abilities = player_save_projection.2;
+            self.level.fly_speed = player_save_projection.3;
             std::mem::swap(&mut self.stats, &mut play.stats);
             std::mem::swap(&mut self.hook, &mut play.hook);
             self.adv.loaded = adv_loaded;
@@ -1616,6 +1621,10 @@ thread_local! {
 #[cfg(test)]
 #[path = "tests/crash_teardown_tests.rs"]
 mod crash_teardown_tests;
+
+#[cfg(test)]
+#[path = "tests/never_loaded_tests.rs"]
+mod never_loaded_tests;
 
 #[cfg(test)]
 #[path = "tests/players_meeting_tests.rs"]

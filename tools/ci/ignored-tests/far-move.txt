@@ -1,0 +1,2 @@
+horizon-client game::far_move_tests::a_far_move_asks_about_every_powder_snow_of_its_box_once lib daily resources
+horizon-client-lib mod_content::tests::shapes_tests::a_far_move_meets_a_declared_shape_five_blocks_high lib daily resources

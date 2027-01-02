@@ -1,0 +1,10 @@
+# Prepared-resource tests of what reaches a player whose client never says it has loaded.
+# Rows: PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::lan_actions::turns::never_loaded_tests::a_hook_can_catch_a_player_who_never_says_they_loaded lib daily resources
+horizon-client game::lan_actions::turns::never_loaded_tests::a_spear_hurts_a_player_who_never_says_they_loaded lib daily resources
+horizon-client game::lan_actions::turns::never_loaded_tests::a_splash_potion_hurts_a_player_who_never_says_they_loaded lib daily resources
+horizon-client game::lan_actions::turns::never_loaded_tests::a_sweep_hurts_a_player_who_never_says_they_loaded lib daily resources
+horizon-client game::lan_actions::turns::never_loaded_tests::a_wind_burst_pushes_a_player_who_never_says_they_loaded lib daily resources
+horizon-client game::lan_actions::turns::never_loaded_tests::a_wind_charge_hurts_a_player_who_never_says_they_loaded lib daily resources
+horizon-client game::lan_actions::turns::never_loaded_tests::an_arrow_hurts_a_player_who_never_says_they_loaded lib daily resources
+horizon-client game::lan_actions::turns::never_loaded_tests::level_change_protects_until_the_matching_confirmation_except_for_pearls lib daily resources

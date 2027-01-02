@@ -4806,8 +4806,15 @@ fn memory_connection_first_view_sends_every_ready_column() {
     assert!(batch.far.is_empty());
     assert!(hub.guests[0].batch_quota >= 80.0);
 
+    // Loading took longer than the server waits for the client to say so.
+    hub.guests.update(0, |g| g.load_timeout = 1);
+    drop(pending_move_tests::drain(&mut hub));
+    assert!(hub.guests[0].loaded && hub.guests[0].loaded_unsaid);
+    let waited_out = hub.next_batch(0, &world, None).unwrap();
+    assert_eq!(waited_out.near.len(), 80, "still on the loading screen");
+
     hub.guests.update(0, |g| {
-        g.loaded = true;
+        (g.loaded, g.loaded_unsaid) = (true, false);
     });
     let loaded = hub
         .next_batch(0, &world, None)

@@ -203,13 +203,15 @@ impl Game<'_> {
         if let Some(id) = self.vehicle_by_uuid(uuid) {
             return SavedVehicle::Restored(id);
         }
-        let Some(mut tag) = raw
-            .and_then(|raw| raw.get("RootVehicle"))
-            .and_then(|vehicle| vehicle.get("Entity"))
-            .cloned()
-        else {
+        let Some(saved) = raw.and_then(|raw| raw.get("RootVehicle")) else {
             return SavedVehicle::Retry;
         };
+        let Some(mut tag) = saved.get("Entity").cloned() else {
+            return SavedVehicle::Retry;
+        };
+        if saved.get(entity_nbt::GEAR_DROPS_SAVED).is_none() {
+            entity_nbt::mark_gear_without_drop_chances(&mut tag);
+        }
         let Some(root_uuid) = entity_nbt::uuid(&tag) else {
             return SavedVehicle::Retry;
         };
@@ -332,6 +334,25 @@ impl Game<'_> {
         self.preserve_hurt_by_uuid_on_departure(id);
         self.persist.raw.remove(&id);
         self.last_hurt_by_player.remove(&id);
+    }
+    /// Names the compound kept for a crystal or dragon that loaded without a UUID by the
+    /// one it got, so the entity is still known once it has left the place it loaded at.
+    pub(super) fn name_loaded_record(&mut self, kind: &str, at: Vec3, id: u32) {
+        if let Some((_, Tag::Compound(raw))) = self.persist.anon.get_mut(&anon_key(kind, at)) {
+            let uuid = self.persist.uuids.get_or_insert_with(id, random_uuid);
+            raw.insert("UUID".into(), Tag::IntArray(uuid.to_vec()));
+        }
+    }
+    /// Drops the compound entity `id` of `kind` was loaded with, once a `/data` write
+    /// replaced all of it. The entity may have left the place that names the compound,
+    /// and come back there later.
+    pub(in crate::game) fn forget_loaded_record(&mut self, kind: &str, id: u32) {
+        let Some(own) = self.persist.uuids.get(&id).copied() else {
+            return;
+        };
+        self.persist
+            .anon
+            .retain(|key, (_, raw)| key.0 != kind || entity_nbt::uuid(raw) != Some(own));
     }
     /// The compound a crystal or the dragon was loaded with, found again by type
     /// and position.

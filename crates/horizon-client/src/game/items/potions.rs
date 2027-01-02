@@ -39,7 +39,7 @@ use horizon_core::{
 };
 use mod_api::{EffectApplicable, EffectTickChange, EntityRef, LivingRef, PlayerFood};
 
-use self::cloud_tick::{admit, used};
+use self::cloud_tick::{admit, live_nbt, used};
 
 /// Per-cloud settings; natural lingering clouds keep their creation defaults.
 pub(super) struct CloudSettings {
@@ -395,6 +395,9 @@ include!("potions/hud.rs");
 include!("potions/thrown.rs");
 include!("potions/use_item.rs");
 
+#[cfg(test)]
+#[path = "potions/arrow_kill_effect_tests.rs"]
+mod arrow_kill_effect_tests;
 #[cfg(test)]
 #[path = "potions/depleted_absorption_tests.rs"]
 mod depleted_absorption_tests;

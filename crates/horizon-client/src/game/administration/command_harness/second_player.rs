@@ -53,7 +53,7 @@ impl Game<'_> {
     }
 
     /// The connection of the script's player `name`.
-    fn harness_conn(&mut self, name: &str) -> Result<u32> {
+    pub(super) fn harness_conn(&mut self, name: &str) -> Result<u32> {
         let guest = self.harness_hub()?.guests.iter().find(|g| g.name == name);
         Ok(guest.ok_or("second player: no such player")?.conn)
     }
@@ -151,7 +151,7 @@ impl Game<'_> {
         Ok(())
     }
 
-    fn players_accept_teleports(&mut self, deadline: Instant) -> Result<()> {
+    pub(super) fn players_accept_teleports(&mut self, deadline: Instant) -> Result<()> {
         self.second_accept_teleport()?;
         self.harness_accept_teleport(deadline)?;
         while self

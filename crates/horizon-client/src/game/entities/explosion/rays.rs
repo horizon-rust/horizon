@@ -269,6 +269,8 @@ impl RayGrid {
 /// More than a ray reaches past its ends (`traverse_blocks` stretches it by 1e-7 of its length, at most 48 a
 /// side), so the floors of the ends moved out by this bound the cells it visits.
 const RAY_SLACK: f64 = 1.0e-3;
+/// How many boxes' answers are kept for one blast centre (`AirMemo::seen`): more than lie round one blast.
+const SEEN_BOXES: usize = 4096;
 /// The first and last cell of an axis that rays with ends from `a` to `b` can visit.
 fn ray_cells(a: f64, b: f64) -> (i32, i32) {
     (
@@ -295,7 +297,7 @@ fn collider_memo_clear(
     let held = memo.table.any(a, b, |x, z| {
         collider_column(
             world,
-            |state| collision.may_collide(state),
+            |state| collision.may_stop_objects(state),
             at,
             height,
             x,
@@ -373,7 +375,7 @@ fn collider_memo_marked(
     memo.table.marked(cell, || {
         collider_column(
             world,
-            |state| collision.may_collide(state),
+            |state| collision.may_stop_objects(state),
             lo,
             height,
             cell[0],
@@ -396,15 +398,33 @@ impl Game<'_> {
     ) -> f32 {
         let mut memo = self.collider_memo(center);
         let mut memo = memo.as_deref_mut();
+        // TNT that lies in one place, as a cannon's charge does, asks for one box many times.
+        let seen = [min, max].map(|corner| corner.map(f64::to_bits));
+        if let Some(&percent) = memo.as_deref().and_then(|m| m.seen.get(&seen)) {
+            return percent;
+        }
         if self.rays_clear(center, min, max, memo.as_deref_mut()) {
             return 1.0;
         }
-        self.seen_percent_rays(center, min, max, memo, true)
+        let mut plain = true;
+        let percent =
+            self.seen_percent_rays(center, min, max, memo.as_deref_mut(), true, &mut plain);
+        if plain
+            && let Some(memo) = memo
+            && memo.holds(center, min, max)
+        {
+            // Bodies on the move leave boxes behind that are never asked about again.
+            if memo.seen.len() >= SEEN_BOXES {
+                memo.seen.clear();
+            }
+            memo.seen.insert(seen, percent);
+        }
+        percent
     }
     /// Whether every ray of `seen_percent` is certain to miss: the box is finite and not flat-negative, the centre
     /// is outside it (no ray of length zero), the rays are short, and no block the rays can reach ([`ray_cells`]
     /// of the box and the centre; x and z start up to half a ray step beyond the box) can collide
-    /// (`BlockCollisionRegistry::may_collide`: false only for a shape that is empty in every context). The block
+    /// (`BlockCollisionRegistry::may_stop_objects`: false only for a shape that is empty for every ray). The block
     /// read is the one the rays make (`ColliderRays::block_state`).
     fn rays_clear(
         &self,
@@ -444,7 +464,7 @@ impl Game<'_> {
         for y in lo[1]..=hi[1] {
             for z in lo[2]..=hi[2] {
                 for x in lo[0]..=hi[0] {
-                    if self.collision.may_collide(self.world.block(x, y, z)) {
+                    if self.collision.may_stop_objects(self.world.block(x, y, z)) {
                         return false;
                     }
                 }
@@ -453,7 +473,7 @@ impl Game<'_> {
         true
     }
     /// The blast's collider table for `center`: which blocks within `AIR_MEMO_REACH` of the centre may collide
-    /// (`BlockCollisionRegistry::may_collide`), a word per column, each read when first asked about
+    /// (`BlockCollisionRegistry::may_stop_objects`), a word per column, each read when first asked about
     /// ([`collider_memo_clear`]). None for the first two boxes asked about a centre (a blast that meets one or two
     /// entities does not pay for the table). Its columns are forgotten when the box moves or a section it covers
     /// was written since (`World::section_stamps`, compared in place): a hurt entity may change blocks.
@@ -469,6 +489,7 @@ impl Game<'_> {
         if memo.center != center {
             memo.center = center;
             memo.asked = 0;
+            memo.seen.clear();
         }
         memo.asked = memo.asked.saturating_add(1);
         if memo.asked < 3 {
@@ -491,6 +512,7 @@ impl Game<'_> {
                 true
             });
             memo.stamps = stamps;
+            memo.seen.clear();
             memo.lo = lo;
             memo.table.reset([side as usize; 3]);
         }
@@ -507,6 +529,9 @@ impl Game<'_> {
     /// contextual rule clipped against its cached shape where it lies (`clip_world` copies the shape for every
     /// cell). Any other block, and every error, goes the way `clip_world` takes it. Without it every ray goes
     /// through `clip_world`, the reference the tests compare against.
+    ///
+    /// `plain` is cleared when a ray met a block whose shape is not its state's alone (a context, a block
+    /// entity), so that the answer may change while the blocks do not.
     fn seen_percent_rays(
         &self,
         center: [f64; 3],
@@ -514,6 +539,7 @@ impl Game<'_> {
         max: [f64; 3],
         mut memo: Option<&mut super::combat::AirMemo>,
         fast: bool,
+        plain: &mut bool,
     ) -> f32 {
         let xs = 1.0 / ((max[0] - min[0]) * 2.0 + 1.0);
         let ys = 1.0 / ((max[1] - min[1]) * 2.0 + 1.0);
@@ -522,6 +548,29 @@ impl Game<'_> {
         let z_offset = (1.0 - (1.0 / zs).floor() * zs) / 2.0;
         if xs < 0.0 || ys < 0.0 || zs < 0.0 {
             return 0.0;
+        }
+        // Where the first and the last ray of each axis starts. When no block in any cell between these starts and
+        // the centre can stop a ray, all of them miss: TNT in a cannon's water, whose walls no ray reaches.
+        if let Some(memo) = memo.as_deref_mut()
+            && (0..3).all(|k| {
+                center[k].is_finite()
+                    && min[k].is_finite()
+                    && (0.0..16.0).contains(&(max[k] - min[k]))
+            })
+        {
+            let cells: [(i32, i32); 3] = std::array::from_fn(|k| {
+                let (step, offset) = [(xs, x_offset), (ys, 0.0), (zs, z_offset)][k];
+                let mut last = 0.0;
+                while last + step <= 1.0 {
+                    last += step;
+                }
+                let start = |at: f64| min[k] + (max[k] - min[k]) * at + offset;
+                ray_cells(start(0.0).min(center[k]), start(last).max(center[k]))
+            });
+            let (lo, hi) = (cells.map(|c| c.0), cells.map(|c| c.1));
+            if collider_memo_clear(memo, &self.world, self.collision, lo, hi) == Some(true) {
+                return 1.0;
+            }
         }
         // ClipContext(..., entity): the entity standing at the box's bottom.
         let mut rays = ColliderRays {
@@ -565,7 +614,7 @@ impl Game<'_> {
                     }
                 };
                 let state = chunk.map_or(world.air, |chunk| chunk.block(p.x & 15, p.y, p.z & 15));
-                if !binding.may_collide(state) {
+                if !binding.may_stop_objects(state) {
                     return None;
                 }
                 let hit = if !binding.has_context_rule(state)
@@ -574,6 +623,7 @@ impl Game<'_> {
                     shape.clip(from, to, p).is_some()
                 } else {
                     // A contextual or dynamic shape, or bad data: `clip_world`'s own lookup, an error stopping the ray.
+                    *plain = false;
                     rays.block_shape(state, p, RayBlockMode::Collider)
                         .map_or(true, |shape| shape.clip(from, to, p).is_some())
                 };

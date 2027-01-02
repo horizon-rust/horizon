@@ -29,6 +29,8 @@ pub struct TickPlayer {
 #[derive(Debug)]
 pub struct PlayerSelection {
     players: Vec<TickPlayer>,
+    /// Each player's place in `players`, by entity id.
+    places: crate::fast_hash::FxHashMap<u32, usize>,
     initial: Cell<Option<usize>>,
     selected: Cell<Option<usize>>,
     switched: Cell<bool>,
@@ -44,19 +46,20 @@ impl PlayerSelection {
     /// Build a selection from the real players in this level. Duplicate entity
     /// IDs, or an initial ID that is not among the players, are invalid.
     pub fn new(players: Vec<TickPlayer>, initial: Option<u32>) -> Option<Self> {
-        if players
-            .iter()
-            .enumerate()
-            .any(|(i, p)| players[..i].iter().any(|q| q.entity_id == p.entity_id))
-        {
-            return None;
+        let mut places = crate::fast_hash::FxHashMap::default();
+        places.reserve(players.len());
+        for (index, p) in players.iter().enumerate() {
+            if places.insert(p.entity_id, index).is_some() {
+                return None;
+            }
         }
         let selected = match initial {
-            Some(id) => Some(players.iter().position(|p| p.entity_id == id)?),
+            Some(id) => Some(*places.get(&id)?),
             None => None,
         };
         Some(Self {
             players,
+            places,
             initial: Cell::new(selected),
             selected: Cell::new(selected),
             switched: Cell::new(false),
@@ -68,7 +71,7 @@ impl PlayerSelection {
     /// Start the next mob's tick with `initial` selected: false (and nothing
     /// selected) when that player is not among the views.
     pub fn reset(&self, initial: u32, pinned: bool) -> bool {
-        let index = self.players.iter().position(|p| p.entity_id == initial);
+        let index = self.places.get(&initial).copied();
         self.initial.set(index);
         self.selected.set(index);
         self.switched.set(false);
@@ -104,7 +107,7 @@ impl PlayerSelection {
     /// Select `id` for a test without switching: the token restores the
     /// previous selection ([`Self::end_trial`]). None for an unknown id.
     pub fn trial(&self, id: u32) -> Option<Option<usize>> {
-        let index = self.players.iter().position(|p| p.entity_id == id)?;
+        let index = *self.places.get(&id)?;
         Some(self.selected.replace(Some(index)))
     }
 
@@ -125,7 +128,7 @@ impl PlayerSelection {
 
     /// Find a real player in this tick's level by entity ID.
     pub fn get(&self, id: u32) -> Option<&TickPlayer> {
-        self.players.iter().find(|player| player.entity_id == id)
+        self.places.get(&id).map(|&index| &self.players[index])
     }
 
     /// Find a real player in this tick's level by UUID, selected or not.
@@ -144,7 +147,7 @@ impl PlayerSelection {
     /// leaves the previous selection unchanged; callers build the input list
     /// from real players in the current level only.
     pub fn select(&self, id: u32) -> bool {
-        let Some(index) = self.players.iter().position(|p| p.entity_id == id) else {
+        let Some(&index) = self.places.get(&id) else {
             return false;
         };
         if self.selected.replace(Some(index)) != Some(index) {

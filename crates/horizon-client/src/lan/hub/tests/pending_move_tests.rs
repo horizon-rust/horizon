@@ -207,7 +207,7 @@ fn recheck_displaced_report_refusal_restores_horizontal_collision_flag() {
 
 #[test]
 fn loading_blocks_movement_and_attacks_until_the_load_timeout_expires() {
-    for (timeout, accepted) in [(2, false), (0, true)] {
+    for (timeout, accepted) in [(3, false), (0, true)] {
         let mut hub = standing(false, vec![S::Attack(play::Attack { id: 7 }), walking(1.0)]);
         hub.guests.update(0, |g| {
             g.loaded = false;
@@ -227,6 +227,28 @@ fn loading_blocks_movement_and_attacks_until_the_load_timeout_expires() {
         );
         assert!(!hub.guests[0].loaded);
     }
+}
+
+/// `ServerGamePacketListenerImpl.tickClientLoadTimeout`: 60 ticks after a join a client that never said it loaded is
+/// a loaded player to everything that asks (`hasClientLoaded`), until then it isn't. One that says so
+/// is at once.
+#[test]
+fn a_client_that_never_says_it_loaded_has_after_60_ticks() {
+    let mut hub = standing(false, vec![]);
+    hub.guests
+        .update(0, |g| (g.loaded, g.load_timeout) = (false, 60));
+    for tick in 1..=61 {
+        drain(&mut hub);
+        let g = &hub.guests[0];
+        assert_eq!((g.loaded, g.client_loaded()), (tick >= 60, tick >= 60));
+        assert_eq!(g.loaded_unsaid, tick >= 60, "tick {tick}");
+    }
+    hub.guests.update(0, |g| {
+        let said = S::PlayerLoaded(horizon_protocol::packets::Empty);
+        g.inbox.push_back(InboxItem::uncredited(said));
+    });
+    drain(&mut hub);
+    assert!(hub.guests[0].loaded && !hub.guests[0].loaded_unsaid);
 }
 
 #[test]

@@ -217,15 +217,27 @@ fn installed_mods_reports_names_before_the_last_package_is_read() {
     let rows = read_reporting(home, false, |name| {
         if names.is_empty() {
             // This package arrives as soon as the first mod is shown.
-            std::fs::write(dir.join("mod69.hmod"), b"present").unwrap();
+            use std::io::Write;
+            let file = std::fs::File::create(dir.join("mod69.hmod")).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("horizon-mod.toml", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"id = 'mod69'\nname = 'mod69'\nversion = '1'\napi = '0.2'\ncapabilities = ['registries']\n").unwrap();
+            zip.finish().unwrap();
         }
         names.push(name.to_owned());
     })
     .unwrap();
     assert_eq!(names.len(), 70);
+    assert!(names
+        .iter()
+        .enumerate()
+        .all(|(i, name)| *name == format!("mod{i:02}")));
     assert_eq!(rows.len(), 70);
+    let last = rows.iter().find(|r| r.name == "mod69").unwrap();
+    // A late existence check alone could hide a stale package read.
+    assert_eq!(last.kind.as_ref().map(|(_, id)| id.as_str()), Some("mod69"));
     assert!(
-        !rows.iter().find(|r| r.name == "mod69").unwrap().missing,
+        !last.missing,
         "the first mod was only reported after all 70 packages had been read"
     );
 }

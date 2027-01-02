@@ -140,24 +140,16 @@ impl Game<'_> {
         self.trigger_summoned(id, 50.0);
         self.update_pattern_blocks(&cells)
     }
-    /// `WitherSkull.onHitEntity` / `onHit`: 8 `wither_skull` damage from a
+    /// `WitherSkull.onHitEntity`: 8 `wither_skull` damage from a
     /// skull with an owner (healing a wither owner 5 when it kills), else 5
     /// `magic`, withering on a living target that took it (10 seconds on
-    /// Normal, 40 on Hard, none on Easy), then a power 1 blast.
+    /// Normal, 40 on Hard, none on Easy).
     pub(super) fn wither_skull_hit(
         &mut self,
         p: &Projectile,
         who: Option<Who>,
-        at: [f64; 3],
     ) -> horizon_client::Result<()> {
-        // Projectile.getOwner: none once the owner is gone.
-        let live_owner = match p.owner {
-            Some(Who::Mob(id)) if self.mobs.iter().any(|m| m.id == id && !m.removed) => {
-                Some(Who::Mob(id))
-            }
-            Some(Who::Mob(_)) => None,
-            other => other,
-        };
+        let live_owner = self.live_owner(p);
         let owner = match live_owner {
             Some(Who::Mob(id)) => Some(id),
             _ => None,
@@ -183,7 +175,7 @@ impl Game<'_> {
                 }
                 let hit = self.hurt_player_from(
                     amount,
-                    skull.from,
+                    skull.from.map(|_| p.hit_source_position()),
                     super::creatures::damage_type(kind, false),
                     Some(owner),
                     false,
@@ -237,6 +229,10 @@ impl Game<'_> {
                     None => false,
                 };
                 self.settle_creaking_hurt(id);
+                if killed {
+                    self.settle_direct_kill(id)?;
+                }
+                let broken = self.direct_hit_breaks(p, id, amount, kind);
                 if survived_hit && live_owner.is_some() {
                     self.mob_post_attack(
                         id,
@@ -254,13 +250,25 @@ impl Game<'_> {
                 {
                     m.add_effect("minecraft:wither", wither_ticks, 1);
                 }
-                if killed {
+                if killed || broken {
                     self.heal_skull_owner(p, live_owner);
                 }
             }
             None => {}
         }
-        self.combat.explosion_owner = owner;
+        Ok(())
+    }
+    /// The power 1 blast that ends `WitherSkull.onHit`.
+    pub(super) fn wither_skull_explodes(
+        &mut self,
+        p: &Projectile,
+        at: [f64; 3],
+    ) -> horizon_client::Result<()> {
+        let live_owner = self.live_owner(p);
+        self.combat.explosion_owner = match live_owner {
+            Some(Who::Mob(id)) => Some(id),
+            _ => None,
+        };
         self.combat.explosion_in_water = p.touching_water;
         // The blast's source names a player owner, for the dragon's kill credit.
         self.set_blast_by_player(live_owner == Some(Who::Player));

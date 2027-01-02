@@ -1,0 +1,2 @@
+# Hoppers and droppers ask the disc for jukebox_playable, and a hopper taking one out needs an empty slot.
+horizon-client game::machines::can_take_tests::a_jukebox_trades_what_the_stacks_component_makes_playable lib daily resources

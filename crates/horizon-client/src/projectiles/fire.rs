@@ -59,8 +59,9 @@ impl Projectile {
         let can_burn = !client_side && !matches!(self.kind, ProjectileKind::WitherSkull { .. });
         let was_burning = can_burn && previous_fire_ticks > 0;
         if can_burn && self.fire_ticks > 0 {
-            let fall = (self.block_contact_fall_distances).map_or(self.fall_distance, |f| f.before);
-            self.put_out.1 = w.put_out_by(from, self.position, self.bounds(), fall);
+            let (fall, reset_at) = (self.block_contact_fall_distances)
+                .map_or((self.fall_distance, None), |f| (f.before, f.reset_at));
+            self.put_out.1 = w.put_out_by(from, self.position, self.bounds(), fall, reset_at);
         }
         if !self.put_out.1.is_empty() || w.in_water(self.bounds()) {
             self.clear_fire();
@@ -170,6 +171,18 @@ impl Projectile {
     pub fn take_fire_destroyed(&mut self) -> bool {
         std::mem::take(&mut self.fire_destroyed)
     }
+    /// Whether the block at `pos`, which this tick's move hit, put the fire out. A hit on the world
+    /// border is not one on its block.
+    pub fn put_out_by_hit(&self, pos: [i32; 3]) -> bool {
+        !self.hit_border && self.put_out.1.iter().any(|p| [p.x, p.y, p.z] == pos)
+    }
+    /// `Projectile.hitTargetOrDeflectSelf` of a tick whose fire melted the block it hit: no `onHit`,
+    /// and the projectile flies on from there. Returns whether it stays in the level.
+    pub fn fly_on_from_melted(&mut self, w: &impl ProjectileWorld) -> bool {
+        self.touching_water = w.in_water(self.bounds());
+        self.velocity = w.pushed_by_currents(self.bounds(), self.velocity);
+        self.position.y >= w.below_world_y()
+    }
     /// Drain what put the fire out this tick: the extinguish sound's pitch, and the powder
     /// snow and cauldrons that did it.
     pub fn take_put_out(&mut self) -> (Option<f32>, Vec<BlockPos>) {
@@ -179,6 +192,11 @@ impl Projectile {
     /// also plays `Entity.lavaHurt`'s generic burn sound.
     pub fn take_lava_destroyed(&mut self) -> bool {
         std::mem::take(&mut self.lava_destroyed)
+    }
+    /// Whether `AbstractHurtingProjectile.killIfTooHigh` removed this projectile
+    /// before normal collision impact hooks could observe it.
+    pub fn was_height_removed(&self) -> bool {
+        self.height_removed
     }
     /// `Entity.checkInsideBlocks`: the blocks under the box, deflated by 1e-7
     /// so a box sitting exactly on a block boundary is not inside it.

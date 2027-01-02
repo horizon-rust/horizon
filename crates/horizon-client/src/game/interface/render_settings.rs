@@ -87,7 +87,7 @@ impl Game<'_> {
             }
             return;
         }
-        // OpenGL's terrain is made without emissive overlays until there are some.
+        // Terrain is made without emissive overlays until there are some.
         if self
             .renderer
             .as_mut()

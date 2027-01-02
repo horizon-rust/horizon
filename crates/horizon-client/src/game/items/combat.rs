@@ -74,7 +74,7 @@ impl CombatTracker {
         self.last_hurt_by_player = Some((credit, now));
     }
 }
-/// The blocks that may collide (`BlockCollisionRegistry::may_collide`) in a box around a blast centre, as a bit
+/// The blocks that may collide (`BlockCollisionRegistry::may_stop_objects`) in a box around a blast centre, as a bit
 /// per block. Used from the third entity box asked about the same centre; a column is read when first asked about,
 /// and trusted while the box stays where it is and the stamps of the sections it covers are unchanged.
 #[derive(Default)]
@@ -85,6 +85,21 @@ pub(super) struct AirMemo {
     /// `World::section_stamps` of the table's box when its columns were forgotten.
     pub(super) stamps: Vec<Option<(u64, u32)>>,
     pub(super) table: horizon_core::geometry::ColumnMask,
+    /// `getSeenPercent` of the boxes already asked about this centre, by the bits of their corners: kept while
+    /// the centre and the blocks of the table's box are the same.
+    pub(super) seen: horizon_core::fast_hash::FxHashMap<[[u64; 3]; 2], f32>,
+}
+
+impl AirMemo {
+    /// Whether every ray from the box `min..max` to `center` stays inside the table's box: its blocks are all the
+    /// rays can meet. A ray starts up to half a block beyond the box.
+    pub(super) fn holds(&self, center: [f64; 3], min: [f64; 3], max: [f64; 3]) -> bool {
+        let side = self.table.dims();
+        (0..3).all(|k| {
+            let (lo, hi) = (min[k].min(center[k]) - 1.0, max[k].max(center[k]) + 1.0);
+            lo >= f64::from(self.lo[k]) && hi < f64::from(self.lo[k]) + side[k] as f64
+        })
+    }
 }
 
 #[derive(Default)]

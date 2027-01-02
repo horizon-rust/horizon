@@ -467,9 +467,11 @@ impl EntityMemory {
 impl EntityMemory {
     pub(super) fn crystal_tag(&mut self, crystal: &super::dragon::Crystal) -> Tag {
         let uuid = self.uuids.get_or_insert_with(crystal.id, random_uuid);
+        // The place alone may name another crystal's record.
         let raw = self
             .anon
-            .get(&anon_key("minecraft:end_crystal", crystal.position));
+            .get(&anon_key("minecraft:end_crystal", crystal.position))
+            .filter(|(_, raw)| entity_nbt::uuid(raw).is_none_or(|u| u == uuid));
         let mut tag = with_raw(
             crystal.to_nbt(uuid, raw.map(|(_, tag)| tag)),
             self.raw.get(&crystal.id),
@@ -959,6 +961,7 @@ fn root_vehicle_tag(attach: [i32; 4], entity: Tag) -> Tag {
     Tag::compound([
         ("Attach", Tag::IntArray(attach.to_vec())),
         ("Entity", entity),
+        (entity_nbt::GEAR_DROPS_SAVED, Tag::Byte(1)),
     ])
 }
 /// `Entity.getPassengersAndSelf` of `root`, from each rider's mount.

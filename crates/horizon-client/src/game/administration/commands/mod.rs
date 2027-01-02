@@ -11,6 +11,7 @@ pub(super) mod compute;
 mod data;
 mod difficulty;
 mod display_names;
+pub(in crate::game) use data::without_id;
 pub(super) use data::{place_summoned, strip_finalize_tree};
 mod effects;
 pub(super) mod execute;
@@ -377,7 +378,11 @@ impl Game<'_> {
             && (source.block.is_some() || source.cart.is_some())
         {
             let entity_name = broadcast
-                .then(|| source.entity.map(|entity| self.target_name(entity)))
+                .then(|| {
+                    source
+                        .entity
+                        .map(|entity| self.where_held(entity, |g| g.target_name(entity)))
+                })
                 .flatten();
             let origin = execute::Source {
                 dimension: source.origin_dimension,
@@ -498,7 +503,7 @@ impl Game<'_> {
     /// What a guest's `/save-all` reports once their turn ends, read while the
     /// source that ran it is current: `CommandSourceStack.sendSuccess` and
     /// `broadcastToAdmins` decide from these the moment the command runs.
-    pub(super) fn deferred_save_all(&self) -> DeferredSaveAll {
+    pub(super) fn deferred_save_all(&mut self) -> DeferredSaveAll {
         let (to_operators, to_console) = self.admin_broadcast_rules(self.lan_acting.is_some());
         DeferredSaveAll {
             who: self.admin_who(),
@@ -594,6 +599,14 @@ impl Game<'_> {
                 Some(g) => self.player_text(&g.name, g.uuid),
                 None => Text::empty(),
             },
+            Target::Mob(id) => self.mob_command_name(id),
+            Target::Dragon(id) => self.dragon_command_name(id),
+            _ => self.other_display_name(t),
+        }
+    }
+    /// `Entity.getName` of an entity that is no player, mob or dragon.
+    pub(super) fn other_bare_name(&self, t: Target) -> Text {
+        match t {
             // ItemEntity.getName: its CustomName, else the stack's
             // `getItemName`: a part's `item_name`, else the name its contents
             // give it (a potion), else `minecraft:item_name`. The stack's own
@@ -624,7 +637,6 @@ impl Game<'_> {
                 }
                 self.target_type_name(t)
             }
-            Target::Mob(id) => self.mob_command_name(id),
             // `Entity.getName`: the name the stand has now. A name tag changes
             // it after the stand's compound was loaded. Until then the loaded
             // component answers: the live text has its `§` codes resolved, and
@@ -646,13 +658,12 @@ impl Game<'_> {
                     (None, _) => Text::translate("entity.minecraft.armor_stand", &[]),
                 }
             }
-            Target::Dragon(id) => self.dragon_command_name(id),
             Target::General(id) => self
                 .general_row(id)
                 .and_then(|row| row.custom_name.clone())
                 .unwrap_or_else(|| Text::translate(&entity_name_key(&self.target_type(t)), &[])),
             other => {
-                // Entity.getDisplayName: the CustomName component, else the type.
+                // The CustomName component, else the type.
                 // An ominous item spawner keeps its compound in its own `raw`.
                 let custom = super::native_entities::target_id(other)
                     .and_then(|id| {

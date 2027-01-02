@@ -92,8 +92,11 @@ pub struct BlockCollisionRegistry {
     dynamic: HashMap<BlockStateId, DynamicSupport>,
     contextual: HashMap<BlockStateId, ContextualRule>,
     /// Per state: 1 a shape reaching out of its cell, 2 a moving piston, 4 always empty, 8 a
-    /// context rule, 16 shapes from its block entity.
+    /// context rule, 16 shapes from its block entity, 32 a full cube, 64 a liquid that holds up living
+    /// bodies only.
     scan_flags: Vec<u8>,
+    /// No shape of any state reaches more than a block out of its cell ([`Self::shapes_stay_near`]).
+    shapes_stay_near: bool,
     /// Piston and piston-head states for moving-piston collision; None in
     /// registries without pistons.
     pistons: Option<PistonBlockBindings>,
@@ -108,14 +111,21 @@ impl BlockCollisionRegistry {
         let mut dynamic = HashMap::new();
         let mut contextual = HashMap::new();
         let mut scan_flags = Vec::with_capacity(cached.registry().len());
+        let mut shapes_stay_near = true;
         for index in 0..cached.registry().len() {
             let id = BlockStateId(index as u32);
             let state = cached.registry().state(id).unwrap();
-            let mut large = cached.cached_shape(id)?.is_none_or(|shape| {
+            let reaches = |shape: &VoxelShape, by: f64| {
                 Axis::ALL
                     .into_iter()
-                    .any(|axis| shape.min(axis) < 0.0 || shape.max(axis) > 1.0)
-            });
+                    .any(|axis| shape.min(axis) < -by || shape.max(axis) > 1.0 + by)
+            };
+            let mut large = cached
+                .cached_shape(id)?
+                .is_none_or(|shape| reaches(shape, 0.0));
+            shapes_stay_near &= !cached
+                .cached_shape(id)?
+                .is_some_and(|shape| reaches(shape, 1.0));
             if let Some(rule) = ScaffoldingCollision::from_state(state)? {
                 contextual.insert(id, ContextualRule::Scaffolding(rule));
             } else if cached.is_scaffolding_collision(id) {
@@ -135,14 +145,14 @@ impl BlockCollisionRegistry {
             for shape in cached.collision_variants(id) {
                 declared_collision = true;
                 declared_nonempty |= !shape.is_empty();
-                large |= Axis::ALL
-                    .into_iter()
-                    .any(|axis| shape.min(axis) < 0.0 || shape.max(axis) > 1.0);
+                large |= reaches(shape, 0.0);
+                shapes_stay_near &= !reaches(shape, 1.0);
             }
             // Shapes its block entity publishes: possibly anywhere, so never empty, a context
             // rule, and reaching out of the cell.
             let published = cached.has_block_entity_shapes(id);
             large |= published;
+            shapes_stay_near &= !published;
             // No contextual rule and an empty cached shape: empty everywhere.
             let empty = !published
                 && !declared_nonempty
@@ -160,7 +170,12 @@ impl BlockCollisionRegistry {
                     | (u8::from(contextual.contains_key(&id) || declared_collision || published)
                         << 3)
                     | (u8::from(published) << 4)
-                    | (u8::from(full_cube) << 5),
+                    | (u8::from(full_cube) << 5)
+                    | (u8::from(
+                        matches!(contextual.get(&id), Some(ContextualRule::Liquid(_)))
+                            && !declared_collision
+                            && !published,
+                    ) << 6),
             );
             if cached.cached_shape(id)?.is_none()
                 && let Some(rule) = DynamicSupport::of(cached.registry(), id)?
@@ -174,11 +189,18 @@ impl BlockCollisionRegistry {
             dynamic,
             contextual,
             scan_flags,
+            shapes_stay_near,
             pistons,
         })
     }
     pub fn registry(&self) -> &BlockRegistry {
         self.cached.registry()
+    }
+    /// Whether no block's shape reaches more than one block out of its cell, whatever its state: true of
+    /// vanilla's, and false as soon as a mod declares a larger one or takes one from a block entity.
+    /// A moving piston carries such a shape one block further.
+    pub fn shapes_stay_near(&self) -> bool {
+        self.shapes_stay_near
     }
     /// Whether `state`'s block takes its shapes from its block entity
     /// (`shapes_from_block_entity`, `DynamicCollisionWorld::block_entity_collision_shape`). Those
@@ -231,6 +253,13 @@ impl BlockCollisionRegistry {
         self.scan_flags
             .get(state.0 as usize)
             .is_none_or(|flags| flags & 4 == 0)
+    }
+    /// [`Self::may_collide`] for a context that is no living body and does not collide with every
+    /// fluid (a blast's rays): a liquid's shape is empty there too.
+    pub fn may_stop_objects(&self, state: BlockStateId) -> bool {
+        self.scan_flags
+            .get(state.0 as usize)
+            .is_none_or(|flags| flags & (4 | 64) == 0)
     }
     /// Whether `state` has a contextual collision rule (scaffolding, a liquid, powder snow):
     /// its shape with an entity's context may differ from the cached one. States outside the

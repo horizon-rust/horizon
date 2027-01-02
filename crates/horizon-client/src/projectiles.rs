@@ -22,7 +22,7 @@ mod world;
 pub use shulker_bullet::STEPS;
 pub use world::{
     ProjectileWorld, border_bounce, border_stop, clip_including_border, honey_slide,
-    stuck_speed_of, swept_cells,
+    projectile_bubble_push, stuck_speed_of, swept_cells,
 };
 
 /// A new projectile entity's own random: vanilla seeds every entity's random
@@ -386,10 +386,15 @@ pub struct Projectile {
     /// What put the fire out this tick: the extinguish sound's pitch and the
     /// powder snow and cauldrons that did it, for the caller to act on.
     put_out: (Option<f32>, Vec<BlockPos>),
+    /// This tick's move stopped on the world border (`BlockHitResult.isWorldBorderHit`).
+    hit_border: bool,
     /// The destroying hurt was lava's (`Entity.lavaHurt` after `LAVA_IGNITE`),
     /// so the caller also plays its generic burn sound. Reset with
     /// [`Self::fire_destroyed`]'s tick.
     lava_destroyed: bool,
+    /// `AbstractHurtingProjectile.killIfTooHigh` removed this projectile before
+    /// normal impact hooks could observe a synthetic block hit.
+    height_removed: bool,
     /// The shooter's bow enchantments (Power, Punch, Flame, Piercing).
     pub bonus: crate::mobs::gear::ArrowBonus,
     /// Arrows' `AbstractArrow` state (ticked by `arrows::tick`).
@@ -713,7 +718,9 @@ impl Projectile {
             shoot_event: None,
             fire_destroyed: false,
             put_out: (None, Vec::new()),
+            hit_border: false,
             lava_destroyed: false,
+            height_removed: false,
             bonus: Default::default(),
             acceleration,
             needs_sync: false,
@@ -1126,6 +1133,17 @@ impl Projectile {
             ProjectileKind::Thrown(t) => Some(t.item),
             _ => None,
         }
+    }
+    /// `Entity.position` while it hurts what it hit, which `DamageSource.getSourcePosition`
+    /// answers: where it hit. `LlamaSpit.tick` hits before it moves, `ShulkerBullet.tick`
+    /// after its whole step.
+    pub fn hit_source_position(&self) -> [f64; 3] {
+        let at = match self.kind {
+            ProjectileKind::LlamaSpit => self.previous,
+            ProjectileKind::ShulkerBullet { .. } => self.previous.add_vector(self.velocity),
+            _ => self.position,
+        };
+        [at.x, at.y, at.z]
     }
     /// Whether the carried stack is not the kind's default item (or carries
     /// components, or is not one of it): a server syncs it as

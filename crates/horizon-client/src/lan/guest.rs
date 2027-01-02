@@ -431,6 +431,9 @@ pub struct Guest {
     /// Pending ClientboundPlayerPositionPacket id; movement is ignored until
     /// the client accepts it (ServerGamePacketListenerImpl.awaitingPositionFromClient).
     pub awaiting_teleport: Option<(i32, [f64; 3])>,
+    /// ServerPlayer.isChangingDimension stays set across landing and teleport resends
+    /// until the connection confirms its current destination.
+    pub changing_dimension: bool,
     /// The first tick-end `Ping` sent strictly *after* the currently awaited
     /// `Clientbound::PlayerPosition` packet. Over FIFO TCP, clients process `Ping` in
     /// order after `PlayerPosition`; until `record.seen() >= Some(barrier)`, the teleport
@@ -442,6 +445,9 @@ pub struct Guest {
     pub use_on_waits: VecDeque<bool>,
     /// The answer for the `UseItemOn` being handled now, taken from `use_on_waits` (None for a use no packet made).
     pub use_on_waiting: Option<bool>,
+    /// The server tick a mod's block took this player's click in, until the client's tick ends:
+    /// what the client still sends of that click, which it thought passed, does nothing.
+    pub click_taken: Option<u64>,
     /// The teleport awaited keeps the player's motion (`Hub::teleport_keeping_motion`).
     pub awaiting_keeps_motion: bool,
     /// Through a portal, until `LanHub::land` gives the client its position:
@@ -545,8 +551,11 @@ pub struct Guest {
     pub moved: bool,
     /// Its client's player list (`Hub::sync_tab_list`).
     pub(super) tab: super::hub::TabState,
-    /// The client finished loading terrain (ServerboundPlayerLoadedPacket).
+    /// The client finished loading terrain since it joined (ServerboundPlayerLoadedPacket), or the
+    /// server stopped waiting for that (`load_timeout`).
     pub loaded: bool,
+    /// `loaded` only because the server stopped waiting: the client hasn't said so.
+    pub loaded_unsaid: bool,
     /// Since it joined or respawned, the client hasn't said it loaded the level
     /// (ServerboundPlayerLoadedPacket): it may still be on its loading screen, where it doesn't
     /// move, even once the server stops waiting for it (`load_timeout`).

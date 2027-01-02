@@ -55,6 +55,15 @@ pub fn stuck_speed_of(name: &str) -> Option<Vec3> {
         _ => None,
     }
 }
+/// `Projectile.onAboveBubbleColumn` / `onInsideBubbleColumn`: what a bubble column adds to the
+/// vertical motion, unclamped unlike `Entity`'s.
+pub fn projectile_bubble_push(drag: bool, surface: bool) -> f64 {
+    match (drag, surface) {
+        (true, _) => -0.03,
+        (false, true) => 0.1,
+        (false, false) => 0.06,
+    }
+}
 pub trait ProjectileWorld {
     fn clip(&self, from: Vec3, to: Vec3) -> Option<(Vec3, [i32; 3], [i32; 3])>;
     /// [`Self::clip`], and whether its hit is the world border's
@@ -66,15 +75,15 @@ pub trait ProjectileWorld {
     ) -> (Option<(Vec3, [i32; 3], [i32; 3])>, bool) {
         (self.clip(from, to), false)
     }
-    /// [`Self::clip`] for a projectile that has fallen `fall_distance`, which
+    /// [`Self::clip_with_border_flag`] for a projectile that has fallen `fall_distance`, which
     /// powder snow stops after a fall over 2.5.
     fn clip_falling(
         &self,
         from: Vec3,
         to: Vec3,
         _fall_distance: f64,
-    ) -> Option<(Vec3, [i32; 3], [i32; 3])> {
-        self.clip(from, to)
+    ) -> (Option<(Vec3, [i32; 3], [i32; 3])>, bool) {
+        self.clip_with_border_flag(from, to)
     }
     /// `Entity.isInWater` as `updateFluidInteraction` sets it: some water
     /// block's surface reaches the bottom of the box (deflated by 0.001).
@@ -100,6 +109,12 @@ pub trait ProjectileWorld {
     /// unless the world says otherwise.
     fn below_world_y(&self) -> f64 {
         -128.0
+    }
+    /// `AbstractHurtingProjectile.killIfTooHigh`: the block Y is above the
+    /// level's maximum plus 30. The default keeps standalone projectile worlds
+    /// usable without a level height.
+    fn above_world_top(&self, _y: f64) -> bool {
+        false
     }
     /// `Level.isEmptyBlock`.
     fn empty(&self, _p: [i32; 3]) -> bool {
@@ -145,6 +160,7 @@ pub trait ProjectileWorld {
         _to: Vec3,
         _bounds: Aabb,
         _fall_distance: f64,
+        _reset_at: Option<BlockPos>,
     ) -> Vec<BlockPos> {
         Vec::new()
     }

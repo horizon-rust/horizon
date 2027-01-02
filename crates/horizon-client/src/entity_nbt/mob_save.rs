@@ -481,7 +481,7 @@ pub fn read_mob_home(m: &mut Mob, tag: &Tag) {
 }
 /// `BlockPos.CODEC` through NbtOps.getIntStream: numeric collection entries
 /// use Java Number's int conversion (floating entries truncate, unlike getIntOr above).
-pub(super) fn home_block_pos(tag: Option<&Tag>) -> Option<[i32; 3]> {
+pub fn home_block_pos(tag: Option<&Tag>) -> Option<[i32; 3]> {
     match tag? {
         Tag::IntArray(v) => v.as_slice().try_into().ok(),
         Tag::ByteArray(v) if v.len() == 3 => Some([
@@ -512,6 +512,7 @@ pub(super) fn mob_from_nbt_at(
     load: mob_load::Load<'_>,
 ) -> Option<Mob> {
     let kind = types.get(&self::kind(tag)?)?.clone();
+    let tag = &*with_attribute_ids(tag);
     let [yaw, pitch] = loaded_rotation(tag);
     let mut m = if matches!(load, mob_load::Load::Remote) {
         Mob::remote_with_random(id, kind, position, yaw, random)
@@ -545,6 +546,7 @@ pub(super) fn mob_from_nbt_at(
     mob_fields::read_living_flags(&mut m, tag);
     mob_species::read(&mut m, tag, registry, &load);
     mob_species::read_raiders_and_riders(&mut m, tag);
+    saved_gear_drops::restore_gear_drops(&mut m, tag);
     if m.species() == crate::mobs::Species::Mannequin {
         mannequin::clear_mob_flags(&mut m);
     }

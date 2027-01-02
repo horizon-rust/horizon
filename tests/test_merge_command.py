@@ -521,7 +521,7 @@ Path(calls).write_text('{"calls":[]}')
 
         self.api.check_design.side_effect = mc.Api("example/repo").check_design
         self.api.main_oid.return_value = self.base
-        changed = [{"filename": str(self.INSIDE), "status": "modified", "patch": "+custom_button();", "additions": 1}]
+        changed = [{"filename": self.INSIDE.as_posix(), "status": "modified", "patch": "+custom_button();", "additions": 1}]
         with mock.patch.multiple("design_gate.Github", get=lambda _, path: get(path), pages=lambda *_: changed,
                                  comments=lambda *_: []), redirect_stdout(io.StringIO()):
             self.check_group(first)

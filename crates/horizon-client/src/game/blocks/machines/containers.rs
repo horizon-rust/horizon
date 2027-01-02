@@ -503,11 +503,8 @@ impl Containers<'_> {
                 Some(BlockEntity::Crafter(c)) => slot < 9 && !c.disabled[slot],
                 _ => false,
             },
-            // JukeboxBlockEntity.canPlaceItem: a playable disc.
-            Kind::Jukebox => self
-                .items
-                .get(&stack.item)
-                .is_some_and(|i| i.jukebox_song.is_some()),
+            // JukeboxBlockEntity.canPlaceItem: the stack's own `jukebox_playable`.
+            Kind::Jukebox => crate::game::jukebox::jukebox_playable(stack, self.items).is_some(),
             // ListBackedContainer.canPlaceItem: `acceptsItemType` (the books).
             Kind::Bookshelf => self
                 .items
@@ -616,6 +613,10 @@ impl Containers<'_> {
                         && other.count + stack.count <= self.max_stack(other)
                 }
             });
+        }
+        if view.kind == Kind::Jukebox {
+            // `JukeboxBlockEntity.canTakeItem`: the target must have an empty slot.
+            return (0..target.len()).any(|i| self.get(target, i).is_none());
         }
         self.can_take(view, slot, stack, face)
     }

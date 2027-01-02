@@ -801,6 +801,8 @@ fn run_launcher() {
                 })
             });
             cx.set_menus(menus());
+            #[cfg(target_os = "macos")]
+            set_settings_menu_icon();
             // The setup exe (and `horizon-launcher.exe uninstall`) opens its own window instead.
             #[cfg(windows)]
             if let Some(mode) = setup_window {
@@ -1001,6 +1003,8 @@ mod tests {
             None,
             "own claim and a dead claim are no other survivor"
         );
+        // A parallel fork may still hold its pre-exec copy of the descriptor, and so the lock.
+        claim.unlock().unwrap();
         drop(claim);
         assert!(
             !pending_claim_is_live(&lock, std::process::id()),

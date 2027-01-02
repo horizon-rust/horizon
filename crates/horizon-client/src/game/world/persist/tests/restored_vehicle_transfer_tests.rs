@@ -153,3 +153,43 @@ fn runtime_transfers_do_not_alias_a_saved_player_vehicle_with_the_same_uuid() {
         }
     });
 }
+
+/// A mount in a player's file: an earlier build's always drops its saddle, as it did there. This
+/// build's file says the chance, so a command's saddle keeps the default through it.
+#[test]
+#[ignore = "daily"]
+fn a_saved_mounts_saddle_keeps_its_drop_chance_through_the_players_file() {
+    use horizon_client::mobs::drops::drop_chance;
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        let feet = horizon_core::geometry::Vec3::new(1.0, 70.0, 1.0);
+        game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, feet).unwrap());
+        for (earlier, expected) in [(false, 0.085), (true, 2.0)] {
+            let n = 730 + i32::from(earlier);
+            let tag = format!(
+                r#"{{id:"minecraft:pig",UUID:[I;{n},2,3,4],Pos:[1d,70d,1d],
+                equipment:{{saddle:{{id:"minecraft:saddle",count:1}}}}}}"#
+            );
+            let tag = horizon_core::nbt::parse_snbt(&tag).unwrap().0;
+            let pig = game.load_mob(tag, None).unwrap();
+            let (mut ride, root, attach) = game.parent_vehicle_tag(Some(pig), &[]).unwrap();
+            // `/data get` shows the ride without the marker, which vanilla's does not have.
+            game.riding = Some(pig);
+            let shown = game.player_nbt().unwrap();
+            let shown = shown.get("RootVehicle").unwrap();
+            assert!(shown.get("Entity").is_some());
+            assert_eq!(shown.get(entity_nbt::GEAR_DROPS_SAVED), None);
+            game.riding = None;
+            game.remove_vehicle_tree(root);
+            assert_eq!(game.vehicle_by_uuid(attach), None);
+            if earlier && let Tag::Compound(map) = &mut ride {
+                map.remove(&entity_nbt::GEAR_DROPS_SAVED.into()).unwrap();
+            }
+            let file = Tag::compound([("RootVehicle", ride)]);
+            let SavedVehicle::Restored(id) = game.restore_saved_vehicle(attach, Some(&file)) else {
+                panic!("the mount did not come back");
+            };
+            let pig = game.mobs.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(drop_chance(pig, "saddle"), expected);
+        }
+    });
+}
