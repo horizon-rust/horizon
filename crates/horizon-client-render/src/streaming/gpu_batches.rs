@@ -506,8 +506,9 @@ mod tests {
                 shared.compared(Some("wrong before shutdown".into()));
                 drop(batches);
             }
-            // Another kit can still finish or drop its own pending attempt.
-            proof.forget();
+            // Another kit can still finish its work, or its own proof.
+            proof.begin().unwrap();
+            proof.end(true);
             assert!(reopen().start().is_err());
             proof.prove();
             assert!(reopen().start().is_err());
