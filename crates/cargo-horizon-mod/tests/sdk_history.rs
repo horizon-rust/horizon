@@ -439,3 +439,77 @@ fn build_and_check_distinguish_an_unreadable_scan_from_an_exact_build() {
         );
     }
 }
+
+#[test]
+fn deprecated_but_fitting_source_warns_before_normal_update_and_still_repins() {
+    const TARGET: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let temp = tempfile::tempdir().unwrap();
+    let mirror = temp.path().join("mirror");
+    let home = temp.path().join("home");
+    let key = SigningKey::generate().unwrap().0;
+    release(&mirror, &key, A, None, &[]);
+    release(&mirror, &key, TARGET, Some(A), &[]);
+    let run = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-horizon-mod"))
+            .current_dir(dir)
+            .args(args)
+            .env("HORIZON_SDK_BASE", &mirror)
+            .env("HORIZON_HOME", &home)
+            .env(SDK_KEY_VAR, key.public_base64())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out
+    };
+    let cache = home.join("cargo-horizon-mod/lifecycle");
+    fs::create_dir_all(&cache).unwrap();
+    let group = serde_json::json!({"name":"Fixture callback","owner":"Fixture","design":1,"level":"preview",
+        "deprecated_since":"2027-01-01","replacement":"Use example_event_v2","items":["hook:example_event"]});
+    let catalog = serde_json::json!({"schema":1,"groups":[group]});
+    fs::write(
+        cache.join(format!("{TARGET}.catalog")),
+        format!("{TARGET}\n{catalog}"),
+    )
+    .unwrap();
+    for template in ["native", "wasm"] {
+        run(
+            temp.path(),
+            &["new", template, "--template", template, "--horizon", A],
+        );
+        let root = temp.path().join(template);
+        let src = root.join("src/lib.rs");
+        fs::write(&src, "fn example_event() {}\n").unwrap();
+        let out = run(&root, &["update", "--horizon", TARGET]);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("none of the"),
+            "{out:?}"
+        );
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(err.matches("Fixture callback").count(), 1, "{err}");
+        assert!(
+            err.contains("src/lib.rs:1") && err.contains("Use example_event_v2"),
+            "{err}"
+        );
+        assert!(
+            fs::read_to_string(root.join(if template == "native" {
+                MANIFEST
+            } else {
+                "Cargo.toml"
+            }))
+            .unwrap()
+            .contains(TARGET)
+        );
+        // The unchanged manifest/code can move back with missing advisory evidence.
+        let back = run(&root, &["update", "--fetch-deprecations", "--horizon", A]);
+        assert!(String::from_utf8_lossy(&back.stderr).contains("SDK deprecation status unknown"));
+        assert_eq!(fs::read_to_string(src).unwrap(), "fn example_event() {}\n");
+        // A real deprecation also does not veto an otherwise valid compatibility-only repin.
+        let guarded = run(&root, &["update", "--compatible-only", "--horizon", TARGET]);
+        assert_eq!(
+            String::from_utf8_lossy(&guarded.stderr)
+                .matches("Fixture callback")
+                .count(),
+            1
+        );
+    }
+}

@@ -602,6 +602,7 @@ pub(crate) fn update_report(
     root: &Path,
     to: Option<&str>,
     strict: bool,
+    fetch_deprecations: bool,
 ) -> Result<Option<horizon_mod_package::sdk::Index>, String> {
     let parsed = Manifest::read_file(&root.join(MANIFEST))?;
     if strict {
@@ -621,8 +622,11 @@ pub(crate) fn update_report(
         }
     }
     let name = parsed.name.clone();
-    let skipped_line =
-        || println!("{name} has no scan to compare. Its declarations are checked as it moves.");
+    let skipped_line = || {
+        println!(
+            "{name} has no scan to compare. SDK deprecation status unknown. Its declarations are checked as it moves."
+        )
+    };
     // Known from the manifest: such a mod has no table to compare, so nothing is fetched for it.
     if parsed.exact_build_reason().is_some() {
         skipped_line();
@@ -634,7 +638,7 @@ pub(crate) fn update_report(
         Err(gone) if gone.missing => {
             println!(
                 "{name}: what the move breaks isn't known, because the SDK of the build it is \
-                 made for can't be fetched any more ({}).",
+                 made for can't be fetched any more ({}). SDK deprecation status unknown.",
                 gone.why
             );
             return Ok(None);
@@ -681,6 +685,12 @@ pub(crate) fn update_report(
         &game,
     );
     print!("{text}");
+    crate::lifecycle::show(
+        &new.build,
+        &uses,
+        parsed.wasm.is_some() || parsed.native.is_none(),
+        new.fetched_from_dist || fetch_deprecations,
+    );
     if strict && !compatible {
         return Err("This update changes APIs the mod uses. SDK pins unchanged.".into());
     }
@@ -772,7 +782,11 @@ fn report(
 /// `check [--uses]` in a mod folder: `cargo check` for the host and for wasm32, the package
 /// rules, then what the mod uses of its pinned build (with `--uses`, each item and the line that
 /// brought it in).
-pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String> {
+pub(crate) fn check_mod(
+    entry: ChildEntry,
+    show_uses: bool,
+    fetch_deprecations: bool,
+) -> Result<(), String> {
     let root = Path::new(".");
     let (package, mut files, unbuilt) = read_project(root)?;
     // Printed now, before the reference errors, the SDK fetch and `cargo check`
@@ -823,6 +837,12 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
             );
             if show_uses {
                 print!("{}", uses_table::list(&uses));
+                crate::lifecycle::show(
+                    &sdk.build,
+                    &uses,
+                    package.manifest.wasm.is_some() || unbuilt,
+                    fetch_deprecations && !sdk.fetched_from_dist,
+                );
             }
             if package.manifest.native.is_some() && crate::sdk_fetch::game_tree(root)?.is_none() {
                 Ok(Some(uses.table(sdk.build).to_json()))
@@ -830,7 +850,12 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
                 Ok(None)
             }
         }
-        Scanned::Exact(_) => Ok(None),
+        Scanned::Exact(_) => {
+            if show_uses {
+                eprintln!("SDK deprecation status unknown: no source usage scan.");
+            }
+            Ok(None)
+        }
         Scanned::Unread(why) => Err(format!(
             "cannot produce uses.json: {why}. Fix the source scan issue, then run `cargo horizon-mod check` and rebuild."
         )),

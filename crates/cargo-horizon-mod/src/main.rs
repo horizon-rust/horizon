@@ -5,7 +5,7 @@
 //!   `--template native|wasm [--horizon <build>]`, a code mod pinned to the current Nightly's
 //!   SDK unless `--horizon` names another build (`nightly-<date>` or a sha), with that SDK fetched
 //!   into `.horizon/sdk/` (`sdk_fetch.rs`).
-//! - `update [--compatible-only] [--horizon <build>]`: compare and move this mod's SDK pins.
+//! - `update [--compatible-only] [--fetch-deprecations] [--horizon <build>]`: compare and move this mod's SDK pins.
 //! - `internals sync [--repo <path>]`: sync declarations for native or wasm mods.
 //! - `internals add <path>… [--kind <kind>]`: declare internals from the prebuilt catalog.
 //! - `build`: the `.hmod` in `target/horizon-mod/`, with the mod's `assets/`
@@ -13,7 +13,7 @@
 //! - `wasm-std <out.wasm>`: the standard library member the game ships for wasm mods.
 //! - `run [--game <horizon-client>] [-- <game args>]`: build, then play with
 //!   the mod.
-//! - `check [--uses]` in a mod folder: `cargo check` for the host and wasm32, the package
+//! - `check [--uses [--fetch-deprecations]]` in a mod folder: `cargo check` for the host and wasm32, the package
 //!   rules, and what the mod uses of its pinned build (`sdk_cmds.rs`).
 //! - `check <file> [--json]`: what the registry checks of a submission
 //!   (`.hmod`, `.hpack`, resource pack `.zip`, `.hshader`).
@@ -33,6 +33,7 @@ mod game_pins;
 mod internals;
 mod jar;
 mod layouts;
+mod lifecycle;
 mod recipe_compat;
 mod registry;
 mod sdk_cmds;
@@ -56,11 +57,11 @@ usage: cargo horizon-mod <command>
   new <path> [--name \"Name\"] [--template content|native|wasm [--horizon <build>]]
   build [--wasm [--with <path>]...]
   run [--game <horizon-client>] [-- <game args>]
-  check [--uses]
+  check [--uses [--fetch-deprecations]]
   check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json]
   hooks <text> [--all]
   fits [<file.hmod>] [--build <name>]...
-  update [--compatible-only] [--horizon <build>]
+  update [--compatible-only] [--fetch-deprecations] [--horizon <build>]
   sdk diff <build> <build>
   internals add <path>... [--kind <kind>]
   internals sync [--repo <path>]
@@ -198,9 +199,10 @@ const BUILD_SPEC: cli::Spec = cli::Spec {
 
 const UPDATE_SPEC: cli::Spec = cli::Spec {
     command: "update",
-    usage: "cargo horizon-mod update [--compatible-only] [--horizon <build>]",
+    usage: "cargo horizon-mod update [--compatible-only] [--fetch-deprecations] [--horizon <build>]",
     flags: &[
         cli::Flag::bool("--compatible-only"),
+        cli::Flag::bool("--fetch-deprecations"),
         cli::Flag::value("--horizon"),
     ],
     positionals: cli::Positionals::NONE,
@@ -209,9 +211,10 @@ const UPDATE_SPEC: cli::Spec = cli::Spec {
 
 const CHECK_SPEC: cli::Spec = cli::Spec {
     command: "check",
-    usage: "cargo horizon-mod check [--uses] | check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json]",
+    usage: "cargo horizon-mod check [--uses [--fetch-deprecations]] | check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json]",
     flags: &[
         cli::Flag::bool("--uses"),
+        cli::Flag::bool("--fetch-deprecations"),
         cli::Flag::value("--kind"),
         cli::Flag::value("--key"),
         cli::Flag::value("--signature"),
@@ -248,7 +251,13 @@ fn update_command(entry: mod_surface::child::ChildEntry, args: &[String]) -> Res
     let root = Path::new(".");
     let strict = parsed.has("--compatible-only");
     // Use the very inventory that was compared, even if Nightly moves meanwhile.
-    let index = match sdk_cmds::update_report(entry, root, horizon, strict)? {
+    let index = match sdk_cmds::update_report(
+        entry,
+        root,
+        horizon,
+        strict,
+        parsed.has("--fetch-deprecations"),
+    )? {
         Some(index) => index,
         None if strict => return Err("Cannot verify API compatibility. SDK pins unchanged.".into()),
         None => {
@@ -980,6 +989,9 @@ fn check_command(
     stderr: &mut dyn io::Write,
 ) -> Result<(), String> {
     let parsed = CHECK_SPEC.parse(args)?;
+    if parsed.has("--fetch-deprecations") && !parsed.has("--uses") {
+        return Err("`--fetch-deprecations` requires `--uses` in a mod project".into());
+    }
     if let Some(&file) = parsed.positionals().first() {
         if parsed.has("--uses") {
             return Err(format!(
@@ -1003,7 +1015,11 @@ fn check_command(
             ));
         }
     }
-    sdk_cmds::check_mod(entry, parsed.has("--uses"))
+    sdk_cmds::check_mod(
+        entry,
+        parsed.has("--uses"),
+        parsed.has("--fetch-deprecations"),
+    )
 }
 
 /// `check <file>`: the registry's checks of a submission, printed; fails
@@ -1015,6 +1031,9 @@ fn check(
     stderr: &mut dyn io::Write,
 ) -> Result<(), String> {
     let parsed = CHECK_SPEC.parse(args)?;
+    if parsed.has("--fetch-deprecations") && !parsed.has("--uses") {
+        return Err("`--fetch-deprecations` requires `--uses` in a mod project".into());
+    }
     let Some(&file) = parsed.positionals().first() else {
         return Err("cargo horizon-mod check <file>".into());
     };
