@@ -179,3 +179,27 @@ fn a_snowball_is_spent_on_a_ghast_fireball_in_its_way() {
         );
     });
 }
+
+/// `AbstractWindCharge.canHitEntity`: a wind charge is no target for another,
+/// so two of them pass through each other, while a ghast's fireball is still
+/// one to a charge and a charge to a fireball.
+#[test]
+fn a_wind_charge_passes_through_another_wind_charge() {
+    let at = Vec3::new(0.0, 100.0, 0.0);
+    let fired = |kind| Projectile::fireball(kind, at, None, [1.0, 0.0, 0.0]);
+    let vanilla = members(&[
+        "minecraft:fireball",
+        "minecraft:wind_charge",
+        "minecraft:breeze_wind_charge",
+    ]);
+    let mut list = vec![
+        fired(ProjectileKind::WindCharge),
+        fired(ProjectileKind::WindCharge),
+        fired(ProjectileKind::BreezeWindCharge),
+        fired(ProjectileKind::LargeFireball { power: 1 }),
+    ];
+    assert_eq!(struck(&list, &vanilla), vec![3], "a charge passes charges");
+    // A fireball is no charge: every charge is a target to it.
+    list.swap(0, 3);
+    assert_eq!(struck(&list, &vanilla), vec![1, 2, 3]);
+}
