@@ -50,7 +50,8 @@ MOD_API_GEN = [
 READERS = {
     "cargo-horizon-mod": [
         "Cargo.lock", "crates/horizon-mod-api", "crates/horizon-mod-package/src/sdk/fixture.tar.xz",
-        "crates/horizon-mod-package/tests/index", "docs/modding/src/how-to/native-mods.md", "tools/ci/rust-version",
+        "crates/horizon-mod-package/tests/index", "docs/modding/src/how-to/native-mods.md",
+        "tools/ci/api-lifecycle.json", "tools/ci/rust-version",
     ],
     "horizon-agent-session-game": ["packaging/executable_link.rs"],
     # The recorder settings' test reads the documented `[anticheat.recorder]` section.
