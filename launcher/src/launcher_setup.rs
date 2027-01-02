@@ -645,7 +645,7 @@ impl Launcher {
             || self.pending_build_import.is_some()
             || self.instances.dialog.is_some()
             || (self.page == Page::Servers
-                && (self.servers.create.is_some() || self.servers.confirm_delete))
+                && (self.servers.create.is_some() || self.servers.confirming_delete()))
             || self.native_log.open
             || (self.page == Page::Play
                 && self
@@ -968,11 +968,20 @@ mod tests {
                 assert!(this.page == Page::Servers);
                 this.servers.create = None;
 
-                // Confirm-delete on Servers: shortcut must not cover it.
+                // Confirm-delete on Servers: blocks only while visible on the open server's
+                // Settings tab, and switching tabs clears it.
+                this.servers.open = Some(std::path::PathBuf::from("server"));
+                this.servers.set_tab(servers_page::Tab::Settings);
                 this.servers.confirm_delete = true;
                 this.open_settings_shortcut(window, cx);
                 assert!(this.page == Page::Servers);
+                this.servers.set_tab(servers_page::Tab::Players);
+                assert!(!this.servers.confirm_delete);
+                this.servers.confirm_delete = true;
+                this.open_settings_shortcut(window, cx);
+                assert!(this.page == Page::Settings);
                 this.servers.confirm_delete = false;
+                this.servers.open = None;
 
                 // Native build log panel: shortcut must not cover it.
                 this.page = Page::Play;
