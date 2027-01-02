@@ -269,6 +269,7 @@ impl SaveDir {
             finished_columns: Default::default(),
             sequence: AtomicU64::new(0),
             writer: Mutex::new(None),
+            batching: None,
             outstanding: Default::default(),
             tables: OnceLock::new(),
             inactive_mod_tickets: Mutex::new(None),

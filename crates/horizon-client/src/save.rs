@@ -16,12 +16,15 @@
 use crate::entity_nbt::EntityData;
 use crate::mod_chunk_tickets::{ModTicket, ModTickets, TicketOwner};
 mod backpressure;
+mod batched;
 use backpressure::compress_records;
+pub use batched::{BatchDeflater, BatchSwitch};
 pub mod biome_regions;
 pub mod block_entity_encode;
 mod block_entity_order;
 mod conversion;
 mod damaged_entities;
+mod gpu_deflate;
 pub mod together;
 pub use conversion::{decode_rest_strict, decode_saved_full_strict};
 pub mod far_changes;
@@ -544,6 +547,8 @@ pub struct SaveDir {
     finished_columns: Mutex<HashMap<(i32, i32), [u64; 16]>>,
     sequence: AtomicU64,
     writer: Mutex<Option<Writer>>,
+    /// Set for a world whose chunk records are deflated in batches ([`batched`]).
+    batching: Option<batched::Batching>,
     outstanding: Arc<Outstanding>,
     /// Set by `Persistent` before the first load.
     pub tables: OnceLock<Arc<SaveTables>>,

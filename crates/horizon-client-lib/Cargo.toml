@@ -35,6 +35,7 @@ horizon-command = { path = "../horizon-command" }
 horizon-items = { path = "../horizon-items" }
 horizon-core = { path = "../horizon-core" }
 horizon-gpu-compute = { path = "../horizon-gpu-compute" }
+horizon-gpu-deflate = { path = "../horizon-gpu-deflate" }
 horizon-gpu-terrain = { path = "../horizon-gpu-terrain" }
 # Counting a section's packed ids for the chunk encoder.
 horizon-simd = { path = "../horizon-simd" }

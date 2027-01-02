@@ -9,6 +9,7 @@ use super::{CommandError, Context, Dim, Game, R};
 use horizon_client::{
     lan::data::component_nbt,
     pregen::{Pregen, Shape},
+    save::BatchSwitch,
     text::{self, Text},
 };
 use horizon_hooks::pregen::{Action, Host, Message, Outcome, StallReport, Task};
@@ -20,6 +21,23 @@ pub(in crate::game) struct PregenState {
     dim: Dim,
     plan: Pregen,
     task: Box<dyn Task>,
+    /// Its world's saves in batches while it runs, if they can be.
+    batches: Option<BatchSwitch>,
+}
+impl PregenState {
+    /// What the rest of the game does for a task while it runs.
+    fn support(&self, running: bool, on_gpu: bool) {
+        horizon_threads::delay_page_release(running && on_gpu);
+        if let Some(batches) = &self.batches {
+            batches.set(running);
+        }
+    }
+}
+impl Drop for PregenState {
+    /// Done, cancelled or left with its world.
+    fn drop(&mut self) {
+        self.support(false, false);
+    }
 }
 
 fn failure(message: &str) -> CommandError {
@@ -215,7 +233,12 @@ impl Game<'_> {
                 runner.start(action, &mut host)
             };
             let (task, total) = started.map_err(|message| failure(&message))?;
-            self.cmds.pregen = Some(PregenState { dim, plan, task });
+            self.cmds.pregen = Some(PregenState {
+                dim,
+                plan,
+                task,
+                batches: self.save.batch_switch(),
+            });
             Ok(total)
         }
     }
@@ -235,6 +258,7 @@ impl Game<'_> {
             };
             state.task.tick(&mut host)
         };
+        state.support(!state.task.paused(), self.streaming.on_gpu());
         if !done {
             self.cmds.pregen = Some(state);
         }

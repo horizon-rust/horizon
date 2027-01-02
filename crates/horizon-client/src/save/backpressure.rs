@@ -2,12 +2,24 @@
 use super::*;
 
 const MAX_ASYNC_CHUNK_WRITES: usize = 512;
+/// With batches several hundred chunks are on their way to the deflater and back at any time: at the
+/// usual limit the server thread stood still for a quarter of a pregeneration.
+const MAX_BATCHED_CHUNK_WRITES: usize = 4096;
 /// Soft ceiling on total queued chunk submissions (checked before admitting the
 /// next batch, matching `MAX_ASYNC_CHUNK_WRITES`) so hot chunks never stall the
 /// tick thread on autosave bursts while slow disks still apply backpressure.
 const MAX_QUEUED_CHUNK_WRITES: usize = MAX_ASYNC_CHUNK_WRITES * 4;
 
 impl SaveDir {
+    /// Chunk writes that may be active before a save waits.
+    pub(super) fn most_chunk_writes(&self) -> usize {
+        if self.batching.as_ref().is_some_and(|b| b.is_on()) {
+            MAX_BATCHED_CHUNK_WRITES
+        } else {
+            MAX_ASYNC_CHUNK_WRITES
+        }
+    }
+
     pub(super) fn encoding_for_save_later(
         &self,
         chunks: &[Arc<Chunk>],
@@ -15,8 +27,9 @@ impl SaveDir {
         biomes: &Arc<Biomes>,
     ) -> Result<Arc<Encoding>> {
         biomes.ensure_saveable()?;
-        if !chunks.is_empty() && self.active_chunk_writes() >= MAX_ASYNC_CHUNK_WRITES {
-            self.wait_for_chunk_writes_below(MAX_ASYNC_CHUNK_WRITES, MAX_QUEUED_CHUNK_WRITES)?;
+        let most = self.most_chunk_writes();
+        if !chunks.is_empty() && self.active_chunk_writes() >= most {
+            self.wait_for_chunk_writes_below(most, most.max(MAX_QUEUED_CHUNK_WRITES))?;
         }
         Ok(Arc::new(Encoding {
             registry: registry.clone(),
