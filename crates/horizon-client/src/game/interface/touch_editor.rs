@@ -120,6 +120,7 @@ fn buttons(size: (f32, f32), dock_top: bool) -> Vec<(f32, f32, f32)> {
         .collect()
 }
 
+#[cfg(test)]
 fn rect_contains((x, y, w, h): (f32, f32, f32, f32), p: (f32, f32)) -> bool {
     p.0 >= x && p.0 < x + w && p.1 >= y && p.1 < y + h
 }
