@@ -818,19 +818,33 @@ impl Launcher {
         let t = self.theme;
         let blue = |a: f32| Hsla::from(gpui::rgb(0x5cc9f2)).opacity(a);
         let hide = (self.settings.partner_seen_secs >= partner::SEEN_BEFORE_HIDE).then(|| {
-            button("partner-servers-hide", "Hide", Kind::Ghost, &t)
-                .text_color(white(0.7))
-                .absolute()
-                .top(px(10.))
-                .right(px(10.))
+            // The banner is dark in both looks: its text can't follow the theme's ink.
+            let face = div()
+                .id("partner-servers-hide")
+                .flex()
+                .items_center()
                 .h(px(28.))
                 .px(px(10.))
-                .text_size(px(13.))
+                .rounded(px(radius::CONTROL))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.1)))
+                .child(
+                    ui::text(13., FontWeight::NORMAL, ink::FULL)
+                        .text_color(gpui::white().opacity(0.7))
+                        .child(tr("Hide")),
+                )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.settings.partner_hidden = true;
                     this.save_settings();
                     cx.notify();
-                }))
+                }));
+            let hide = crate::a11y::control(
+                SharedString::from("partner-servers-hide"),
+                crate::keyboard(face, &t),
+                gpui::Role::Button,
+                SharedString::from(tr("Hide")),
+            );
+            div().absolute().top(px(10.)).right(px(10.)).child(hide)
         });
         let action = |id: &'static str| {
             div()
@@ -860,7 +874,7 @@ impl Launcher {
             .child(ui::icon("copy-01", 16., blue(1.)))
             .child(
                 ui::text(14., FontWeight::MEDIUM, ink::FULL)
-                    .text_color(white(1.))
+                    .text_color(gpui::white())
                     .child(partner::CODE),
             )
             .on_click(|_: &ClickEvent, _, cx| {
@@ -881,7 +895,7 @@ impl Launcher {
                     .items_center()
                     .gap(px(10.))
                     .child(partner::wordmark(18.))
-                    .child(ui::card_heading(tr("Partner")).text_color(white(0.7))),
+                    .child(ui::card_heading(tr("Partner")).text_color(gpui::white().opacity(0.7))),
             )
             .child(
                 div()
@@ -891,7 +905,7 @@ impl Launcher {
                     .gap_x(px(6.))
                     .child(
                         ui::text(22., FontWeight::MEDIUM, ink::FULL)
-                            .text_color(white(1.))
+                            .text_color(gpui::white())
                             .child(tr("Your Minecraft Server,")),
                     )
                     .child(
@@ -902,7 +916,7 @@ impl Launcher {
             )
             .child(
                 ui::card_note(tr("Get your server now in under ~60 seconds!"))
-                    .text_color(white(0.7)),
+                    .text_color(gpui::white().opacity(0.7)),
             )
             .child(
                 div()
