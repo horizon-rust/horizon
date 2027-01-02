@@ -28,50 +28,48 @@ fn build(world: &mut crate::world::World, registry: &BlockRegistry) {
         }
     }
 }
-/// The brute's goals ticked as the AI ticks them (`ai_step` takes the
-/// selector out, ticks it and puts it back). Answers whether the walk home
-/// started and where its path ends.
-fn tick_goals(m: &mut Mob, cx: &mut Cx) -> (bool, Option<[i32; 3]>) {
-    let mut goals = std::mem::take(&mut m.ai.goals);
-    goals.tick(m, cx);
-    let running = goals.is_running("BruteStrollHome");
-    m.ai.goals = goals;
-    (running, m.ai.nav.path.as_ref().map(|p| p.target))
+/// Where a new brute's first ten walks may end, over forty brutes standing still.
+fn walks(w: &MobWorld, home: Option<[i32; 3]>) -> Vec<[i32; 3]> {
+    let mut ends = Vec::new();
+    for seed in 0..40 {
+        let mut test_level = crate::health::TestLevel::new(seed);
+        let mut events = Vec::new();
+        let mut m = brute(Vec3::new(0.5, 0.0, 0.5), home);
+        m.id = seed as u32;
+        register_brute(&mut m);
+        let mut cx = Cx {
+            w,
+            level: &mut test_level.level(),
+            events: &mut events,
+        };
+        let mut goals = std::mem::take(&mut m.ai.goals);
+        for _ in 0..10 {
+            goals.tick(&mut m, &mut cx);
+            ends.extend(m.ai.nav.path.as_ref().map(|p| p.target));
+            m.age += 2;
+        }
+        m.ai.goals = goals;
+    }
+    ends
 }
-/// `StrollToPoi(HOME, 0.6F, 2, 100)` of the brute's idle movement
-/// behaviours, through the goal `register_brute` gives it: a brute more
-/// than ten blocks from the spot it spawned at walks back to it, and one
-/// that is near home, past a hundred blocks, or without the memory does
-/// not.
+/// `StrollToPoi(HOME, 0.6F, 2, 100)` of `createIdleMovementBehaviors`: a brute
+/// walks back to the spot it spawned at from up to a hundred blocks away.
 #[test]
 #[ignore = "daily"]
 fn a_brute_that_wanders_off_walks_back_home() {
     assert!(
         with_built_test_world(&[], build, |w, _| {
-            let mut test_level = crate::health::TestLevel::new(3);
-            let mut events = Vec::new();
-            for (label, home, walks) in [
-                ("far enough to walk back", Some([24, 0, 0]), true),
-                ("near home", Some([5, 0, 0]), false),
-                ("past the memory's reach", Some([120, 0, 0]), false),
-                ("no home", None, false),
+            let mut w = w.clone();
+            w.game_time = 1000;
+            for (label, home, goes) in [
+                ("24 blocks away", [24, 0, 0], true),
+                ("5 blocks away", [5, 0, 0], true),
+                ("past the memory's reach", [120, 0, 0], false),
             ] {
-                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), home);
-                register_brute(&mut m);
-                let mut cx = Cx {
-                    w,
-                    level: &mut test_level.level(),
-                    events: &mut events,
-                };
-                let (running, target) = tick_goals(&mut m, &mut cx);
-                if walks {
-                    assert!(running, "{label}: the brute sets off home");
-                    assert_eq!(target, home, "{label}: and the walk ends at home");
-                } else {
-                    assert!(!running, "{label}: no walk home");
-                    assert_eq!(target, None, "{label}: and no path");
-                }
+                assert_eq!(walks(&w, Some(home)).contains(&home), goes, "{label}");
             }
+            let homeless = walks(&w, None);
+            assert!(!homeless.is_empty(), "a brute with no home strolls");
         }),
         "vanilla data is missing"
     );
@@ -83,22 +81,24 @@ fn a_brute_that_wanders_off_walks_back_home() {
 fn a_brute_tries_the_way_home_once_every_80_ticks() {
     assert!(
         with_built_test_world(&[], build, |w, _| {
+            let mut w = w.clone();
             let mut test_level = crate::health::TestLevel::new(3);
             let mut events = Vec::new();
-            let mut cx = Cx {
-                w,
-                level: &mut test_level.level(),
-                events: &mut events,
-            };
-            let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some([24, 0, 0]));
-            let mut goal = BruteStrollHome { next_ok: 0 };
-            assert!(goal.can_use(&mut m, &mut cx), "the first try finds a path");
-            m.ai.pending_path = None;
-            assert!(
-                !goal.can_use(&mut m, &mut cx),
-                "no second search in the same 80 ticks"
-            );
-            assert_eq!(goal.next_ok, w.game_time + 80);
+            let home = [24, 0, 0];
+            let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some(home));
+            let mut goal = IdleMovement::new(3, [(IdleBehaviour::StrollToHome(0.6), 1)]);
+            for (time, goes) in [(1000, true), (1080, false), (1081, true)] {
+                w.game_time = time;
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                goal.start(&mut m, &mut cx);
+                let to = m.ai.nav.path.as_ref().map(|p| p.target);
+                assert_eq!(to, goes.then_some(home), "at {time}");
+                goal.stop(&mut m, &mut cx);
+            }
         }),
         "vanilla data is missing"
     );

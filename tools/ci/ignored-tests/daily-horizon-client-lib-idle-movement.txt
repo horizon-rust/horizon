@@ -1,0 +1,2 @@
+horizon-client-lib mobs::goals::idle_movement::tests::a_pause_begun_during_the_walk_outlasts_it lib daily resources
+horizon-client-lib mobs::goals::idle_movement::tests::idle_brain_mobs_set_off_at_once lib daily resources

@@ -28,7 +28,7 @@ Witch.registerGoals	port	crates/horizon-client/src/mobs/witch.rs::register	gap: 
 Witch.handleEntityEvent	port	crates/horizon-client/src/game/network/remote_mob_particles.rs::Game::witch_magic_particles	event 15: `nextInt(35) + 10` purple puffs half a block over the head, the count drawn again every pass as the Java loop condition does; `game/network/remote/mod.rs:3949` hands it every witch entity event (the rest of the handler is LivingEntity's)
 Witch.getDamageAfterMagicAbsorb	port	crates/horizon-client/src/mobs/hurt.rs::Mob::damage_with	85% less from #witch_resistant_to, nothing from its own hit
 Zoglin.initCoreActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_zoglin	gap: minor: look-at-target and move-to-target sinks are not separate; the goal set stands in for them
-Zoglin.initIdleActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_zoglin	gap: minor: idle is a stroll only; no look-target sometimes and no do-nothing pauses
+Zoglin.initIdleActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_zoglin	an `IdleMovement` (stroll, walk to the look target, do nothing); gap: minor: looks only at players
 Zoglin.initFightActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_zoglin	MeleeAttack.create(40) for adults and create(15) for babies (`MeleeAttack::intervals(40, 15)`); the brain's own order has no tick parity here (the probe has no zoglin brain)
 Zoglin.findNearestValidAttackTarget	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_zoglin	target filter: not a creeper or a zoglin
 Zoglin.finalizeSpawn	port	crates/horizon-client/src/mobs/finalize/species.rs::Ctx::finalize	Zoglin arm: 20 percent start as babies
@@ -142,7 +142,7 @@ HoglinAi.initCoreActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs:
 HoglinAi.initIdleActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_hoglin	gap: player: hoglins do not walk away from adult piglins within 8 blocks; the rest of the idle is there
 HoglinAi.initFightActivity	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_hoglin	MeleeAttack.create(40) for adults and create(15) for babies (`MeleeAttack::intervals(40, 15)`); the brain's own order has no tick parity here (the probe has no hoglin brain)
 HoglinAi.initRetreatActivity	port	crates/horizon-client/src/mobs/piglin/goals.rs::register_hoglin
-HoglinAi.createIdleMovementBehaviors	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_hoglin	gap: minor: no look-target walk or do-nothing pauses; a plain stroll only
+HoglinAi.createIdleMovementBehaviors	inline	crates/horizon-client/src/mobs/piglin/goals.rs::register_hoglin	an `IdleMovement` (stroll, walk to the look target, do nothing)
 HoglinAi.updateActivity	port	crates/horizon-client/src/mobs/piglin/sensors.rs::update_activity	takes the first valid activity and voices the one it changed to (`hoglin_sound`: angry in a fight, retreat when avoiding or converting, else ambient); the same fn covers PiglinAi and PiglinBruteAi
 HoglinAi.onHitTarget	inline	crates/horizon-client/src/mobs/piglin/conversion.rs::hoglin_hurt_target	the piglin-retreat branch or the attack-target broadcast to the visible adult hoglins
 HoglinAi.retreatFromNearestTarget	port	crates/horizon-client/src/mobs/piglin/behavior.rs::retreat_from_nearest	the nearest of the new target, the avoid target and the attack target retreats `who` (`BehaviorUtils.getNearestTarget`: strictly closer wins), then a hoglin sets an avoid target and a piglin also stops hunting

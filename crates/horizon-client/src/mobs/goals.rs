@@ -308,6 +308,8 @@ mod animal_panic;
 mod brain_look;
 mod combat;
 mod environment;
+#[path = "goals/idle_movement.rs"]
+mod idle_movement;
 mod random_pos;
 #[path = "goals/stroll.rs"]
 mod stroll;
@@ -321,6 +323,7 @@ pub use combat::{LeapAtTarget, MeleeAttack, MeleeTiming};
 pub use environment::{
     BreathAir, EatBlock, FleeSun, MoveToBlock, RestrictSun, TryFindWater, hide_pos,
 };
+pub use idle_movement::{IdleBehaviour, IdleMovement};
 pub use stroll::Stroll;
 pub use targeting::{
     HurtByTarget, NearestTarget, Prey, TargetState, refuses_attack_type, target_continue,

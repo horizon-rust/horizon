@@ -282,14 +282,15 @@ impl Sink {
             f64::from(target.pos[1]),
             f64::from(target.pos[2]) + 0.5,
         ];
-        let mut moving = m.nav_move_to(cx.w, at, target.speed);
-        if !moving {
+        // `tryComputePath`: to the block itself, with no reach.
+        let mut path = m.create_path_to(cx.w, target.pos, 0);
+        if path.is_none() {
             // A partial step toward it (`DefaultRandomPos.getPosTowards`).
-            moving = m
+            path = m
                 .default_random_pos_towards(cx.w, 10, 7, at, std::f64::consts::FRAC_PI_2)
-                .is_some_and(|p| m.nav_move_to(cx.w, p, target.speed));
+                .and_then(|p| m.create_path_to(cx.w, p.map(|c| c.floor() as i32), 0));
         }
-        if moving {
+        if m.nav_move_to_path(cx.w, path, target.speed) {
             self.until = Some(now + duration(m, self.min, self.max));
         } else {
             *walk = None;
