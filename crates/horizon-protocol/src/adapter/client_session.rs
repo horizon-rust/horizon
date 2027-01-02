@@ -163,7 +163,7 @@ struct Teleport {
     to: Place,
     relatives: i32,
     /// A 1.21.2/1.21.3 client's echo of it was dropped ([`ClientSession::echo_before_accept`]).
-    echoed: bool,
+    echoed: Option<(f32, f32)>,
 }
 
 impl Teleport {
@@ -185,14 +185,21 @@ impl Teleport {
                 v
             }
         };
+        // A dropped echo was the last word on the client's look.
+        let (yaw, pitch) = self.echoed.unwrap_or_else(|| {
+            (
+                angle(rel::Y_ROT, from.yaw, self.to.yaw),
+                angle(rel::X_ROT, from.pitch, self.to.pitch).clamp(-90.0, 90.0),
+            )
+        });
         Place {
             position: [
                 pick(rel::X, from.position[0], self.to.position[0]),
                 pick(rel::Y, from.position[1], self.to.position[1]),
                 pick(rel::Z, from.position[2], self.to.position[2]),
             ],
-            yaw: angle(rel::Y_ROT, from.yaw, self.to.yaw),
-            pitch: angle(rel::X_ROT, from.pitch, self.to.pitch).clamp(-90.0, 90.0),
+            yaw,
+            pitch,
         }
     }
 }
@@ -1190,7 +1197,7 @@ impl ClientSession {
             id,
             to,
             relatives,
-            echoed: false,
+            echoed: None,
         });
         Ok(())
     }
@@ -1203,8 +1210,8 @@ impl ClientSession {
         let place = *self.place.lock().unwrap_or_else(|e| e.into_inner());
         let mut teleports = self.teleports.lock().unwrap_or_else(|e| e.into_inner());
         match teleports.front_mut() {
-            Some(t) if !t.echoed && is_echo(payload, t.applied(place), t.relatives) => {
-                t.echoed = true;
+            Some(t) if t.echoed.is_none() && is_echo(payload, t.applied(place), t.relatives) => {
+                t.echoed = echo_look(payload);
                 true
             }
             _ => false,
@@ -1266,6 +1273,12 @@ fn is_echo(payload: &[u8], at: Place, relatives: i32) -> bool {
         && close(z, at.position[2])
         && (relatives & play::relative::Y_ROT != 0 || (yaw - at.yaw).abs() < 1e-3)
         && (relatives & play::relative::X_ROT != 0 || (pitch - at.pitch).abs() < 1e-3)
+}
+
+/// The yaw and pitch of a `move_player_pos_rot` payload, after its three coordinates.
+fn echo_look(payload: &[u8]) -> Option<(f32, f32)> {
+    let mut r = Reader::new(payload.get(24..)?);
+    Some((r.f32().ok()?, r.f32().ok()?))
 }
 
 /// What becomes of a clientbound payload on its way to an older client.
