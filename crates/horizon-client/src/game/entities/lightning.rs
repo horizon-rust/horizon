@@ -436,6 +436,9 @@ impl Game<'_> {
             if !self.lightning_may_strike(id, bolt) {
                 continue;
             }
+            let Some(index) = self.crystals.iter().position(|c| c.id == id) else {
+                continue;
+            };
             let _ = self.hit_special(
                 crate::game::dragon::CRYSTAL_IDS + index as u32,
                 5.0,
