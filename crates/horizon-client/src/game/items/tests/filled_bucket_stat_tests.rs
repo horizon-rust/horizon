@@ -160,6 +160,64 @@ fn a_water_potion_used_on_a_cauldron_counts_as_used() {
     assert_eq!(game.stats.get("used", "minecraft:potion"), 1);
 }
 
+/// `WATER.put(POTION, ...)` reads the item after the bottle is used up: the
+/// last one counts as air, one of several or a creative player's as a potion.
+#[test]
+#[ignore = "daily"]
+fn a_water_potion_topping_up_a_cauldron_counts_what_the_hand_keeps() {
+    for (count, creative, potion, air) in [(1, false, 0, 1), (2, false, 1, 0), (1, true, 1, 0)] {
+        let mut resources = None;
+        let mut game = cauldron_game(
+            &mut resources,
+            "minecraft:water_cauldron",
+            Some(1),
+            ItemStack::new("minecraft:potion", count).with_potion("minecraft:water"),
+        );
+        game.creative = creative;
+        let hit = game.forced_hit.unwrap();
+        assert!(game.use_hand(Some(&hit)).unwrap(), "the cauldron takes it");
+        assert_eq!(game.stats.get("custom", "minecraft:use_cauldron"), 1);
+        assert_eq!(
+            (
+                game.stats.get("used", "minecraft:potion"),
+                game.stats.get("used", "minecraft:air")
+            ),
+            (potion, air),
+            "{count} held, creative {creative}"
+        );
+    }
+}
+
+/// `ItemStack.useOn` counts a placed cushion and a started brush. A cushion
+/// with no room is a FAIL, and adventure mode passes: neither counts.
+#[test]
+#[ignore = "daily"]
+fn a_cushion_or_brush_used_on_a_block_counts_as_used() {
+    for item in ["minecraft:white_cushion", "minecraft:brush"] {
+        let mut resources = None;
+        let mut game = cauldron_game(
+            &mut resources,
+            "minecraft:stone",
+            None,
+            ItemStack::new(item, 1),
+        );
+        let hit = game.forced_hit.unwrap();
+        game.set_mode_id(2);
+        game.use_hand(Some(&hit)).unwrap();
+        assert_eq!(game.stats.get("used", item), 0, "{item} in adventure mode");
+        assert!(game.using.is_none(), "{item} in adventure mode");
+        game.set_mode_id(0);
+        assert!(game.use_hand(Some(&hit)).unwrap(), "{item}");
+        assert_eq!(game.stats.get("used", item), 1, "{item}");
+        if item == "minecraft:white_cushion" {
+            *game.held_mut() = Some(ItemStack::new(item, 1));
+            game.use_hand(Some(&hit)).unwrap();
+            assert_eq!(game.cushions.len(), 1, "the place is taken");
+            assert_eq!(game.stats.get("used", item), 1, "a refused cushion");
+        }
+    }
+}
+
 /// `shulkerBoxInteraction`: washing one earns `clean_shulker_box` alone.
 #[test]
 #[ignore = "daily"]

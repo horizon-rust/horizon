@@ -2,6 +2,7 @@
 //! powder snow cauldron. `tools/test_cauldron_parity.py` compares every item
 //! with vanilla's `useItemOn`.
 use crate::items::{ItemStack, Items};
+use std::sync::Arc;
 
 /// `ItemTags.CAULDRON_CAN_REMOVE_DYE` membership.
 pub fn removes_dye(items: &Items, item: &str) -> bool {
@@ -44,9 +45,9 @@ pub struct Interaction {
     pub sound: Option<&'static str>,
     /// The custom statistic the player earns (`use_cauldron`, ...).
     pub stat: Option<&'static str>,
-    /// `player.awardStat(Stats.ITEM_USED.get(itemInHand.getItem()))` after
-    /// `stat`: the bottle and bucket interactions count the item as used.
-    pub item_used: bool,
+    /// The item that the bottle and bucket interactions count as used after
+    /// `stat` (`Stats.ITEM_USED`).
+    pub item_used: Option<Arc<str>>,
     /// `lowerFillLevel` posts BLOCK_CHANGE with the new state.
     pub lower_fill_level: bool,
     /// The `Level.gameEvent` the interaction ends with, after its sound:
@@ -71,7 +72,7 @@ fn pass() -> Interaction {
         block: None,
         sound: None,
         stat: None,
-        item_used: false,
+        item_used: None,
         lower_fill_level: false,
         fluid_event: None,
     }
@@ -154,7 +155,7 @@ fn changed(block: BlockState, sound: Option<&'static str>, stat: &'static str) -
         block: Some(block),
         sound,
         stat: Some(stat),
-        item_used: false,
+        item_used: None,
         lower_fill_level: false,
         fluid_event: None,
     }
@@ -177,9 +178,9 @@ impl Interaction {
         self
     }
 
-    /// The same answer, also counting the held item as used.
-    fn using_item(mut self) -> Self {
-        self.item_used = true;
+    /// The same answer, also counting `item` as used.
+    fn using_item(mut self, item: &Arc<str>) -> Self {
+        self.item_used = Some(item.clone());
         self
     }
 }
@@ -276,13 +277,13 @@ pub fn interact_selected<H>(
             Some(sound),
             "use_cauldron",
         )
-        .using_item()
+        .using_item(&held.item)
         .with_event("minecraft:fluid_pickup")
     };
     let empty_bucket = |player: &mut dyn Player, block: BlockState, sound| {
         create_filled_result(player, ItemStack::new("minecraft:bucket", 1), true);
         changed(block, Some(sound), "fill_cauldron")
-            .using_item()
+            .using_item(&held.item)
             .with_event("minecraft:fluid_place")
     };
     let Some(interactions::Entry::Vanilla(action)) = entry else {
@@ -326,7 +327,7 @@ pub fn interact_selected<H>(
                 Some("minecraft:item.bottle.empty"),
                 "use_cauldron",
             )
-            .using_item()
+            .using_item(&held.item)
             .with_event("minecraft:fluid_place")
         }
         Action::FillWater => fill_bucket(
@@ -342,7 +343,7 @@ pub fn interact_selected<H>(
                 true,
             );
             changed_lowered(cauldron, Some("minecraft:item.bottle.fill"), "use_cauldron")
-                .using_item()
+                .using_item(&held.item)
                 .with_event("minecraft:fluid_pickup")
         }
         Action::TopUpPotion => {
@@ -350,12 +351,19 @@ pub fn interact_selected<H>(
                 return pass();
             }
             create_filled_result(player, ItemStack::new("minecraft:glass_bottle", 1), true);
+            // Vanilla reads the item to count after using it up here, unlike in the
+            // other interactions: a last bottle counts as air.
+            let used = if held.count == 1 && !player.creative() {
+                "minecraft:air".into()
+            } else {
+                held.item.clone()
+            };
             let mut next = cauldron.clone();
             // BlockState.cycle on a 1..=3 property
             next.properties
                 .insert("level".into(), (level % 3 + 1).to_string());
             changed(next, Some("minecraft:item.bottle.empty"), "use_cauldron")
-                .using_item()
+                .using_item(&used)
                 .with_event("minecraft:fluid_place")
         }
         Action::CleanBanner => {

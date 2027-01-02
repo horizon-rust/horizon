@@ -362,7 +362,9 @@ impl Game<'_> {
         if !self.creative {
             self.consume_held_for_transfer();
         }
-        // `CushionItem.useOn` returns SUCCESS: the hand swings.
+        // `CushionItem.useOn` returns SUCCESS: `ItemStack.useOn` counts the
+        // item as used, and the hand swings.
+        self.award_stat("used", &stack.item, 1);
         self.swing_arm();
         true
     }
