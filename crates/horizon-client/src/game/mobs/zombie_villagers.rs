@@ -201,7 +201,15 @@ impl Game<'_> {
         // when another region of it holds them.
         let starter = zombie_villager::cure(&old).and_then(|c| c.starter);
         let here = starter.and_then(|uuid| self.player_here(uuid));
-        let curer = starter.filter(|&uuid| here.is_some() || self.player_in_other_region(uuid));
+        let far = |uuid| {
+            (self.lan.as_ref())
+                .and_then(|h| {
+                    h.hub
+                        .roster_other_place(None, Some(playerdata::ints_uuid(uuid)))
+                })
+                .is_some_and(|(_, _, place)| place.dimension == self.dim.id())
+        };
+        let curer = starter.filter(|&uuid| here.is_some() || far(uuid));
         // `Villager.onReputationEventFrom(ZOMBIE_VILLAGER_CURED)`.
         let Some(v) = self.mobs.iter_mut().find(|m| m.id == vid) else {
             return;
@@ -259,19 +267,6 @@ impl Game<'_> {
             }
             _ => None,
         }
-    }
-
-    /// Whether the player with `uuid` is in this level in another region's game (`[regions]`): where they
-    /// stood at the end of that game's last tick.
-    fn player_in_other_region(&self, uuid: [i32; 4]) -> bool {
-        let uuid = playerdata::ints_uuid(uuid);
-        let here = self.dim.id();
-        self.lan.as_ref().is_some_and(|host| {
-            (host.hub.roster_others_list().iter())
-                .find(|e| e.uuid == uuid)
-                .and_then(|e| e.place.as_ref())
-                .is_some_and(|place| place.dimension == here)
-        })
     }
 
     /// `CuredZombieVillagerTrigger`.
