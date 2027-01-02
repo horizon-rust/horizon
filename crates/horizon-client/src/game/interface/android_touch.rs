@@ -302,18 +302,6 @@ impl Game<'_> {
         Some(screen_direction(forward, up, point, aspect, f64::from(fov)))
     }
 
-    /// Whether holding a finger on the world uses the held item (food, a bow, a shield) rather
-    /// than mining. Food that can't be eaten now doesn't.
-    fn touch_hold_uses(&self) -> bool {
-        let Some(stack) = self.inventory.get(self.selected).and_then(Option::as_ref) else {
-            return false;
-        };
-        let hungry = self.items().get(&stack.item).is_none_or(|info| {
-            info.food.is_none() || self.can_eat(Some(stack), info.can_always_eat)
-        });
-        hungry && self.use_duration(stack) > 0
-    }
-
     /// Whether a touch button, built-in or custom, holds `action` now.
     pub(super) fn touch_holds_action(&self, action: &str) -> bool {
         self.touch_play.actions.contains_key(action)
@@ -480,20 +468,35 @@ impl Game<'_> {
         self.touch_cancel_jump();
     }
 
+    /// Whether holding a finger on the world uses the held item (food, a
+    /// bow, a shield) rather than mining. Food that cannot be eaten now
+    /// does not, so the hold still mines.
+    fn touch_hold_uses(&self) -> bool {
+        let Some(stack) = self.inventory.get(self.selected).and_then(Option::as_ref) else {
+            return false;
+        };
+        let can_eat = self.items().get(&stack.item).is_none_or(|info| {
+            horizon_client::item_sync::food(stack, info.food).is_none()
+                || self.can_eat(
+                    Some(stack),
+                    horizon_client::item_sync::can_always_eat(stack, info.can_always_eat),
+                )
+        });
+        can_eat && self.use_duration(stack) > 0
+    }
+
     /// The live facts the controls draw and hit-test by.
     fn touch_sync_flags(&mut self) {
-        let hold_uses_item = self.touch_hold_uses();
         let break_progress = self.mining.as_ref().map_or(0.0, |m| m.progress);
-        let held = self
-            .inventory
-            .get(self.selected)
-            .and_then(Option::as_ref)
-            .map(|stack| &*stack.item);
+        let stack = self.inventory.get(self.selected).and_then(Option::as_ref);
+        let held = stack.map(|s| &*s.item);
         let shield = held == Some("minecraft:shield")
             || self
                 .offhand
                 .as_ref()
                 .is_some_and(|stack| &*stack.item == "minecraft:shield");
+        // Read before borrowing the controls: the predicate borrows all of self.
+        let hold_uses_item = self.touch_hold_uses();
         let controls = &mut self.touch_play.controls;
         controls.shield_available = shield;
         controls.projectile_crosshair = held.is_some_and(projectile_crosshair);
@@ -503,9 +506,8 @@ impl Game<'_> {
             .player
             .as_ref()
             .is_some_and(|p| p.pose == horizon_client::pose::Pose::Swimming);
-        // No cheap source wired yet; the buttons still fire as jump and
-        // sneak, only their labels stay plain. Named gap.
-        controls.vertical_movement = false;
+        // Flight drives the Up/Down labels and the D-pad sneak centre.
+        controls.vertical_movement = self.player.as_ref().is_some_and(|p| p.flying);
         controls.auxiliary_only = false;
         controls.inventory_mode = false;
         controls.hold_uses_item = hold_uses_item;

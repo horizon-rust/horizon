@@ -437,6 +437,9 @@ impl Game<'_> {
         if self.replay_takes_click() {
             return Ok(());
         }
+        if pressed && self.screen == Screen::Inventory && self.repeat_recipe_trade_mouse(button) {
+            return Ok(());
+        }
         if matches!(self.screen, Screen::Inventory | Screen::Creative)
             && let Some(key) = self
                 .settings
@@ -570,7 +573,7 @@ impl Game<'_> {
             {
                 self.touch_editor_press(button == MouseButton::Right)
             }
-            Screen::TouchEditor if button == MouseButton::Left => self.touch_editor_release(),
+            Screen::TouchEditor if button == MouseButton::Left => self.touch_editor_release(false),
             Screen::ConfirmLink if pressed && button == MouseButton::Left => {
                 self.confirm_link_click()
             }
