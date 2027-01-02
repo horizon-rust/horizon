@@ -290,8 +290,17 @@ impl Tile {
         let index = (x * self.size[1] + z) as usize;
         ((0..self.size[0]).contains(&x)
             && (0..self.size[1]).contains(&z)
-            && self.info[index * 2 + 1] == 0)
-            .then_some(index)
+            && self.info.get(index * 2 + 1) == Some(&0))
+        .then_some(index)
+    }
+    /// Whether its lists have room for every chunk of its size; `packed` is checked as it is read.
+    fn is_whole(&self) -> bool {
+        let [x, z] = self.size.map(|chunks| chunks.max(0) as usize);
+        let chunks = x * z;
+        self.info.len() >= chunks * 2
+            && self.sections.len() >= chunks * SECTIONS * 4
+            && self.heights.len() >= chunks * 256
+            && self.biomes.len() >= (x * 4 + 2) * (z * 4 + 2) * QUARTS / 4
     }
     fn section(
         &self,
@@ -542,6 +551,9 @@ where
         let index = tile
             .index(pos)
             .ok_or_else(|| stage("gpu")("not in the tile"))?;
+        if !tile.is_whole() {
+            return Err(stage("gpu")("not a whole tile"));
+        }
         let data = &self.data;
         let Level { min_y, height, .. } = tile.level;
         let count = height as usize / 16;
@@ -621,6 +633,7 @@ where
 }
 impl OverworldGenerator {
     /// What this level's terrain is made of, or why only the CPU can make it.
+    #[doc(hidden)]
     pub fn gpu_parts(&self) -> Result<Parts<'_>, String> {
         self.pipeline.gpu_parts()
     }
@@ -628,10 +641,12 @@ impl OverworldGenerator {
 impl GeneratorWorker {
     /// The structures that shape the chunk at `pos`, for a tile's inputs. None if only the CPU can
     /// make its terrain.
+    #[doc(hidden)]
     pub fn gpu_prepare(&mut self, pos: ChunkPos) -> Option<Prepared> {
         self.pipeline.gpu_prepare(&mut self.state, pos)
     }
     /// [`Self::generate_proto`] from what the GPU made of it.
+    #[doc(hidden)]
     pub fn gpu_proto(
         &mut self,
         tile: &Tile,
@@ -644,6 +659,7 @@ impl GeneratorWorker {
 }
 impl ProtoChunk {
     /// What of this new chunk's terrain, biomes or structures is not the same in `other`.
+    #[doc(hidden)]
     pub fn first_difference(&self, other: &Self) -> Option<String> {
         let pos = self.position();
         if other.position() != pos {
@@ -714,6 +730,37 @@ impl ProtoChunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tile_with_a_short_list_is_not_whole() {
+        let tile = || Tile {
+            corner: ChunkPos::new(0, 0),
+            size: [1, 2],
+            level: Level::VANILLA[0].1,
+            palette: Arc::new([]),
+            info: vec![0; 4],
+            sections: vec![0; 192],
+            heights: vec![0; 512],
+            // 6 by 10 quart columns of 96 bytes.
+            biomes: vec![0; 1440],
+            packed: Vec::new(),
+        };
+        assert!(tile().is_whole());
+        let lists: [fn(&mut Tile) -> &mut Vec<u32>; 4] = [
+            |tile| &mut tile.info,
+            |tile| &mut tile.sections,
+            |tile| &mut tile.heights,
+            |tile| &mut tile.biomes,
+        ];
+        for (i, list) in lists.into_iter().enumerate() {
+            let mut short = tile();
+            list(&mut short).pop();
+            assert!(!short.is_whole(), "{i}");
+        }
+        let mut empty = tile();
+        empty.info.clear();
+        assert_eq!(empty.index(ChunkPos::new(0, 0)), None);
+    }
 
     #[test]
     fn counts_must_match_the_referenced_slots() {

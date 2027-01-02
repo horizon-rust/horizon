@@ -158,11 +158,13 @@ impl Beardifier {
     }
     /// The pieces, the junctions and the box they reach, to add them up elsewhere with [`Self::kernel`].
     /// None if a mod's own kernel is among them.
+    #[doc(hidden)]
     pub fn parts(&self) -> Option<(&[RigidPiece], &[JigsawJunction], Option<StructureBounds>)> {
         let vanilla = self.kernel_pieces.is_empty() && self.kernel_junctions.is_empty();
         vanilla.then_some((&self.pieces, &self.junctions, self.affected))
     }
     /// The 24x24x24 weights around a piece (Z, X, Y).
+    #[doc(hidden)]
     pub fn kernel() -> &'static [f32] {
         kernel()
     }
