@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.ci import ignored_inventory, ignored_tests
 
@@ -129,6 +130,33 @@ class IgnoredInventory(unittest.TestCase):
                     self.assertEqual(serial.stdout, good.stdout)
                     self.assertEqual((parallel.returncode, parallel.stdout, parallel.stderr),
                                      (serial.returncode, serial.stdout, serial.stderr))
+
+    @unittest.skipUnless(shutil.which("cargo") or os.environ.get("HORIZON_GAME_DISCOVERY"),
+                         "needs cargo, or HORIZON_GAME_DISCOVERY set to a built horizon-game-discovery")
+    def test_parallel_workers_can_scan_deep_inline_modules(self):
+        # A 2 MiB Rust worker stack overflows on this source in a debug build on Linux, even
+        # though the main-thread scan succeeds. Pin the smaller setting and exercise the real
+        # worker; the standalone tool must not depend on the ambient worker stack size.
+        depth = 400
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\n[workspace]\nmembers = []\n', encoding="utf-8")
+            (root / "launcher").mkdir()
+            (root / "launcher/Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text(
+                "mod n { " * depth + '#[test] #[ignore = "daily"] fn leaf() {}' + " }" * depth,
+                encoding="utf-8")
+            (root / "tests").mkdir()
+            (root / "tests/plain.rs").write_text("#[test] fn other() {}", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"RUST_MIN_STACK": str(2 * 1024 * 1024)}):
+                functions = ignored_inventory.tests(root, jobs=2)
+            self.assertEqual(functions, (
+                ignored_inventory.Test("fixture", "lib", str(Path("src/lib.rs")), 1,
+                                       "n::" * depth + "leaf", "daily", True),
+                ignored_inventory.Test("fixture", "test:plain", str(Path("tests/plain.rs")), 1, "other", None, False),
+            ))
 
     def test_duplicate_daily_rows_are_reported_not_collapsed(self):
         # Two policy files list the same test identity; problems() used to build `daily` as a dict and

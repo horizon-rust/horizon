@@ -259,6 +259,13 @@ fn scan_parallel(
     output: &mut impl Write,
 ) -> Result<(), String> {
     const BATCH_SIZE: usize = 128;
+    // syn and the module walker recurse through nested source. Give workers at least the typical
+    // main-thread stack instead of Rust's smaller default, while honoring a larger requested stack.
+    let stack_size = std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|size| size.parse::<usize>().ok())
+        .unwrap_or(0)
+        .max(8 * 1024 * 1024);
     loop {
         let batch: Vec<_> = lines.by_ref().take(BATCH_SIZE).collect();
         if batch.is_empty() {
@@ -266,38 +273,44 @@ fn scan_parallel(
         }
         let next = AtomicUsize::new(0);
         let stop = AtomicUsize::new(batch.len());
-        let mut finished = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..jobs.min(batch.len()))
+        let mut finished = std::thread::scope(|scope| -> Result<_, String> {
+            let workers = (0..jobs.min(batch.len()))
                 .map(|_| {
-                    scope.spawn(|| {
-                        let mut found = Vec::new();
-                        loop {
-                            let index = next.fetch_add(1, Ordering::Relaxed);
-                            if index >= stop.load(Ordering::Relaxed) {
-                                break;
+                    std::thread::Builder::new()
+                        .stack_size(stack_size)
+                        .spawn_scoped(scope, || {
+                            let mut found = Vec::new();
+                            loop {
+                                let index = next.fetch_add(1, Ordering::Relaxed);
+                                if index >= stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let line = &batch[index];
+                                let mut bytes = Vec::new();
+                                let result = line
+                                    .as_ref()
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|line| scan_target(root, exports, line, &mut bytes));
+                                // Nothing after the first failed target will be emitted. Avoid starting more
+                                // of the batch once a failure is known; already-running earlier targets finish.
+                                if result.is_err() {
+                                    stop.fetch_min(index, Ordering::Relaxed);
+                                }
+                                found.push((index, bytes, result));
                             }
-                            let line = &batch[index];
-                            let mut bytes = Vec::new();
-                            let result = line
-                                .as_ref()
-                                .map_err(|e| e.to_string())
-                                .and_then(|line| scan_target(root, exports, line, &mut bytes));
-                            // Nothing after the first failed target will be emitted. Avoid starting more
-                            // of the batch once a failure is known; already-running earlier targets finish.
-                            if result.is_err() {
-                                stop.fetch_min(index, Ordering::Relaxed);
-                            }
-                            found.push((index, bytes, result));
-                        }
-                        found
-                    })
+                            found
+                        })
+                        .map_err(|error| {
+                            stop.store(0, Ordering::Relaxed);
+                            format!("could not start inventory worker: {error}")
+                        })
                 })
-                .collect();
-            workers
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(workers
                 .into_iter()
                 .flat_map(|thread| thread.join().expect("inventory worker panicked"))
-                .collect::<Vec<_>>()
-        });
+                .collect::<Vec<_>>())
+        })?;
         // Emit exactly the serial order, including successful output before the first failing target.
         finished.sort_by_key(|(index, _, _)| *index);
         for (_, bytes, result) in finished {
