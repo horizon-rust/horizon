@@ -287,6 +287,11 @@ fn a_blast_reaches_only_nearby_guests_after_their_individual_pushes() {
         push: [0.5, 0.0, 0.0],
     });
     send_hub_wind_burst(&hub, [-59.0, 64.0, 5.0], 1.0, 7, &pushed);
+    let broken = ExplosionPush {
+        push: [0.0, f64::NAN, 0.0],
+        ..pushed[1]
+    };
+    send_hub_wind_burst(&hub, [-59.0, 64.0, 5.0], 1.0, 7, &[broken]);
     // Exactly 64 blocks away: the pushes, but no blast.
     for _ in &pushed {
         assert!(matches!(next_packet(&near), C::AddEntityMotion(_)));

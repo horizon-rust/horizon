@@ -502,7 +502,8 @@ pub struct ExplosionPush {
 }
 
 /// Sends each pushed player their pushes wherever they are (`ServerExplosion.hurtEntities`), then
-/// the blast to the players within 64 blocks (`ServerLevel.explode`).
+/// the blast to the players within 64 blocks (`ServerLevel.explode`). A push a mod made infinite
+/// or not a number is left out.
 pub fn send_hub_explosion(
     hub: &Hub,
     center: [f64; 3],
@@ -512,7 +513,10 @@ pub fn send_hub_explosion(
     block_particles: &[ExplosionParticle],
     pushed: &[ExplosionPush],
 ) {
-    for push in pushed {
+    for push in pushed
+        .iter()
+        .filter(|p| p.push.iter().all(|v| v.is_finite()))
+    {
         if let Some(g) = hub.guests.iter().find(|g| g.conn == push.conn) {
             g.send(&C::AddEntityMotion(play::AddEntityMotion {
                 id: push.vehicle.map_or(g.entity_id, |id| id as i32),

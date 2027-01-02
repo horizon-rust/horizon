@@ -16,8 +16,9 @@ players made of vanilla's protocol code, joins them both and runs one script on 
   Alice's motion packets and her sprint flag as the server sets it are compared exactly;
 - Bob, in creative, hits an end crystal (his own push, and Alice's, in survival nine blocks away: she is hurt and
   pushed by a blast Bob set off, or only hurt in Blast Protection armour);
-- TNT goes off beside a boat and a saddled horse Bob drives: his client is sent the vehicle's push and his own
-  (ServerExplosion.hurtEntities, `getControllingPassengerOrSelf`);
+- TNT goes off beside a boat and a saddled horse Bob drives: his client is sent the vehicle's push
+  (ServerExplosion.hurtEntities, `getControllingPassengerOrSelf`) and none of his own, as a passenger isn't pushed
+  (`Entity.isPushedByExplosions`);
 - a zombie hits Bob, twice: the knockback reaches Bob's client once his server-side copy has
   travelled a tick (the mob's hit, then ServerPlayer's travel, then ServerEntity.sendChanges). It is night, so
   that no zombie burns (a burning mob is in its hurt cooldown);
@@ -239,8 +240,8 @@ def blast_case(blast, row, bystander=None):
 
 
 def driven_case(vehicle, nbt, row):
-    """TNT about to go off two blocks east of a vehicle Bob drives, in creative: the pushes his client is sent, the
-    vehicle's and his own. Invulnerable, as the blast would break a boat this near."""
+    """TNT about to go off two blocks east of a vehicle Bob drives, in creative: every push his client is sent.
+    Invulnerable, as the blast would break a boat this near; the horse has no AI, so it stands still until he rides it."""
     at, z = (V[0], V[1], V[2] + row), V[2] + row
     ridden = f'@e[type=minecraft:{vehicle},limit=1]'
     return ['cmd Alice kill @e[type=!player]', 'cmd Bob gamemode creative',
@@ -281,7 +282,7 @@ CASES = {
     'crystal-bystander-bare': blast_case('crystal', 64, bystander='bare'),
     'tnt-creative': blast_case('tnt', 32),
     'tnt-drives-boat': driven_case('oak_boat', '', 80),
-    'tnt-drives-horse': driven_case('horse', ',Tame:1b,equipment:{saddle:{id:"minecraft:saddle"}}', 96),
+    'tnt-drives-horse': driven_case('horse', ',NoAI:1b,Tame:1b,equipment:{saddle:{id:"minecraft:saddle"}}', 96),
     'pvp-takeoff': pvp_takeoff_case(),
 }
 SETUP = ['cmd Alice gamerule spawn_mobs false', 'cmd Alice gamerule spawn_monsters false',
