@@ -140,7 +140,7 @@ def main():
     if args.rebuild:
         count, wrong = rebuild()
         if wrong:
-            sys.exit("These .spv files are not what their sources give; run tools/gpu_shaders.py: "
+            sys.exit("The .spv files of these shaders are not what their sources give; delete them and run tools/gpu_shaders.py: "
                      + ", ".join(str(path.relative_to(ROOT)) for path in wrong))
         print(f"{count} shaders give their .spv files.")
         return
