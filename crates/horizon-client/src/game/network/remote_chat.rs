@@ -474,7 +474,9 @@ impl Game<'_> {
                 use horizon_client::clipboard::Clipboard;
                 self.clipboard.set(&format!("/{}", prompt.command));
             }
-            (false, _, Some(Behind::Book(book))) => self.open_book(*book),
+            (false, _, Some(Behind::Book(book))) => {
+                self.open_book(*book);
+            }
             (false, _, Some(Behind::Dialog(dialog))) => self.reopen_dialog(dialog),
             (false, _, None) => {}
         }

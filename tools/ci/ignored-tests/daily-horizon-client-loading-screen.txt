@@ -1,0 +1,3 @@
+# The level loading screen and what takes its place.
+# PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::remote::tick::tests::a_server_closing_or_opening_a_menu_takes_the_loading_screen_down lib daily resources

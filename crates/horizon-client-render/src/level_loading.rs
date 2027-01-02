@@ -114,6 +114,8 @@ pub struct LevelLoadTracker {
     screen_held: bool,
     /// A client mod keeps this load's screen from being drawn.
     hidden: bool,
+    /// Another screen, or none, took the place of this load's screen.
+    screen_closed: bool,
     /// `LevelLoadingScreen.reason`.
     pub reason: Reason,
 }
@@ -126,6 +128,7 @@ impl LevelLoadTracker {
             close_delay_ms,
             screen_held: false,
             hidden: false,
+            screen_closed: false,
             reason: Reason::Other,
         }
     }
@@ -138,6 +141,7 @@ impl LevelLoadTracker {
         self.transition_screen = None;
         self.transition_cause = None;
         self.hidden = false;
+        self.screen_closed = false;
     }
     /// The tracker's work is over and the screen has closed
     /// (`ClientPacketListener.tick` drops it once the level is ready).
@@ -175,9 +179,17 @@ impl LevelLoadTracker {
     pub fn screen_hidden(&self) -> bool {
         self.hidden
     }
-    /// A load is under way, so its screen is up.
+    /// A load is under way; the player waits for it whether or not its screen is still up.
     pub fn is_active(&self) -> bool {
         self.state.is_some()
+    }
+    /// The load's screen is up: a load is under way and nothing took the screen's place.
+    pub fn screen_up(&self) -> bool {
+        self.is_active() && !self.screen_closed
+    }
+    /// `Gui.setScreen` with something else: the screen goes, the load runs on.
+    pub fn close_screen(&mut self) {
+        self.screen_closed = true;
     }
     /// Whether a recorded load needs more packets before it can settle locally.
     pub fn needs_load_packets(&self, has_player_column: bool) -> bool {

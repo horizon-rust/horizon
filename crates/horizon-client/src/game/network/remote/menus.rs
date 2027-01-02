@@ -516,6 +516,17 @@ impl Game<'_> {
         self.remote_close_local();
         self.mod_screen_detached_menu = detached.or(prior);
         let before = self.screen;
+        if let Some(r) = self.remote.as_mut().filter(|r| r.level_load.screen_up()) {
+            // `setScreen(null)` takes the LevelLoadingScreen down and brings back the
+            // chat it opened over (`restoreChatScreen`). The load itself goes on.
+            r.level_load.close_screen();
+            if before == Screen::Playing && !self.screen_over_playing() {
+                if self.ui.chat_screen.is_none() {
+                    self.capture(true);
+                }
+                return;
+            }
+        }
         let overlay = self.screen_over_playing() || self.ui.chat_screen.is_some();
         if before == Screen::Playing && !overlay {
             // No screen is open: `setScreen(null)` has nothing to take down.
@@ -715,6 +726,14 @@ impl Game<'_> {
             m.session.level = p.level;
             m.session.xp = p.xp;
             m.session.villager = p.show_progress;
+        }
+    }
+    /// `Gui.setScreen`: a screen the server just `opened` takes the LevelLoadingScreen's place.
+    /// A pack prompt does not: the loading screen is back once it is answered
+    /// (`PackConfirmScreen.parentScreen`).
+    pub(super) fn replace_loading_screen(&mut self, opened: bool) {
+        if let Some(r) = self.remote.as_mut().filter(|_| opened) {
+            r.level_load.close_screen();
         }
     }
     /// ClientboundOpenScreenPacket for the menus Horizon draws.

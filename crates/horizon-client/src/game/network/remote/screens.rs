@@ -98,7 +98,7 @@ impl Game<'_> {
             && self
                 .remote
                 .as_ref()
-                .is_some_and(|r| self.player.is_none() || r.level_load.is_active())
+                .is_some_and(|r| self.player.is_none() || r.level_load.screen_up())
     }
     /// Connecting / loading screens; true when it covered the frame.
     pub(super) fn remote_overlay_body(&mut self, batch: &mut HudBatch) -> bool {
@@ -106,7 +106,7 @@ impl Game<'_> {
             return false;
         }
         let Some(r) = &self.remote else { return false };
-        let loading = r.level_load.is_active();
+        let loading = r.level_load.screen_up();
         if self.player.is_some() && !loading {
             return false;
         }
@@ -227,7 +227,7 @@ impl Game<'_> {
         }
         use horizon_client::level_loading::Reason;
         self.remote.as_ref().is_some_and(|r| {
-            if r.level_load.is_active() {
+            if r.level_load.screen_up() {
                 // The portal screens have no panorama, so no blur.
                 r.level_load.reason == Reason::Other
             } else {

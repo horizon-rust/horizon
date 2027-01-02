@@ -498,24 +498,23 @@ impl Game<'_> {
         true
     }
     /// `ClientPacketListener.handleOpenBook`: the written book in that hand.
-    pub(super) fn remote_open_book(&mut self, hand: i32) {
+    /// Whether a book opened.
+    pub(super) fn remote_open_book(&mut self, hand: i32) -> bool {
         let hand = if hand == 1 { Hand::Off } else { Hand::Main };
         let screen = self.with_hand(hand, |g| {
             let stack = g.held().filter(|s| &*s.item == "minecraft:written_book")?;
             g.book_screen(&stack.clone())
         });
-        if let Some(screen) = screen {
-            self.open_book(screen);
-        }
+        screen.is_some_and(|screen| self.open_book(screen))
     }
-    /// Opens `screen` (through `open_screen_overlay`: a mod may keep it shut).
-    pub(super) fn open_book(&mut self, screen: BookScreen) {
+    /// Opens `screen` (through `open_screen_overlay`: a mod may keep it shut). Whether it did.
+    pub(super) fn open_book(&mut self, screen: BookScreen) -> bool {
         self.open_screen_overlay(screen.id(), |game| {
             game.book = Some(screen);
             game.keys.clear();
             game.right = false;
             game.capture(false);
-        });
+        })
     }
     /// `BookEditScreen` to `BookSignScreen` and back, each a
     /// `Minecraft.setScreen` (through `open_screen_overlay`).

@@ -87,6 +87,7 @@ impl Game<'_> {
             return;
         };
         r.level_load.hold_screen(pack_building);
+        let screen_up = r.level_load.screen_up();
         if !r.level_load.poll_client_load(now, section_ready, check) {
             return;
         }
@@ -103,11 +104,13 @@ impl Game<'_> {
             r.status.clear();
             self.send(S::PlayerLoaded(Empty));
         }
-        // LevelLoadingScreen.onClose.
-        self.say_system_now(&horizon_client::text::Text::translate(
-            "narrator.ready_to_play",
-            &[],
-        ));
+        // LevelLoadingScreen.onClose, unless another screen took its place.
+        if screen_up {
+            self.say_system_now(&horizon_client::text::Text::translate(
+                "narrator.ready_to_play",
+                &[],
+            ));
+        }
         self.capture_loaded_world();
     }
 
@@ -778,6 +781,67 @@ mod tests {
             game.screen = Screen::Playing;
             assert!(!overlay(game), "resume must not restart the overlay");
             assert!(game.renderer.as_ref().unwrap().shader_pack_loading());
+        });
+    }
+
+    /// `handleContainerClose` is `setScreen(null)` and `handleOpenScreen` sets the menu's
+    /// screen: either takes the LevelLoadingScreen down while `LevelLoadTracker` waits on.
+    #[test]
+    #[ignore = "daily"]
+    fn a_server_closing_or_opening_a_menu_takes_the_loading_screen_down() {
+        use crate::game::Screen;
+        use horizon_client::level_loading::Reason;
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+
+        with_client_game(|game| {
+            let _server = logged_client(game);
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+            let load = |game: &mut crate::game::Game<'_>| {
+                game.screen = Screen::Playing;
+                let load = &mut game.remote.as_mut().unwrap().level_load;
+                load.start_client_load(0, Reason::Other);
+                load.loading_packets_received();
+                assert!(game.remote_screen_up());
+            };
+            load(game);
+            game.handle_packet(C::ContainerClose(play::ContainerClose { container: 0 }))
+                .unwrap();
+            assert!(!game.remote_screen_up() && !game.remote_loading());
+            assert!(game.remote.as_ref().unwrap().level_load.is_active());
+
+            // The next level has a loading screen of its own.
+            load(game);
+            let menu = game.remote.as_ref().unwrap().builtin.get("minecraft:menu");
+            let menu = menu.unwrap().id("minecraft:generic_9x3").unwrap();
+            game.handle_packet(C::OpenScreen(play::OpenScreen {
+                container: 3,
+                menu,
+                title: horizon_core::nbt::Tag::String("Kits".into()),
+            }))
+            .unwrap();
+            assert!(!game.remote_screen_up());
+            assert!(game.screen != Screen::Playing, "the menu is showing");
+
+            // A pack prompt comes back to the loading screen, whatever opens nothing meanwhile;
+            // a close takes both down.
+            load(game);
+            let server = Some("127.0.0.1:25565");
+            game.server_packs_connect_for(server, None, ("Player".into(), 1), false);
+            game.handle_pack_push(horizon_protocol::packets::configuration::ResourcePackPush {
+                id: 7_u128,
+                url: "https://example.com/pack.zip".into(),
+                hash: String::new(),
+                required: false,
+                prompt: None,
+            });
+            assert!(game.server_packs.prompt.is_some());
+            game.handle_packet(C::OpenBook(play::OpenBook { hand: 0 }))
+                .unwrap();
+            assert!(game.remote_screen_up());
+            game.handle_packet(C::ContainerClose(play::ContainerClose { container: 0 }))
+                .unwrap();
+            assert!(!game.remote_screen_up() && game.server_packs.prompt.is_none());
         });
     }
 
