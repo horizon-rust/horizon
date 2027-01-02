@@ -969,7 +969,7 @@ mod tests {
         world
             .block_entities
             .insert(key, BlockEntity::Vault(Box::default()));
-        states.prepare(&world, &[], &[key]);
+        states.prepare(&world, [&[], &[key], &[]]);
         // A fallback read would also return 4. Distinguish a hit from that
         // read, then check that the next edit invalidates the cached value.
         let (_, cached) = states.0.get_mut(&key).unwrap();
@@ -980,7 +980,7 @@ mod tests {
         assert_eq!(states.block(&world, key), BlockStateId(5));
         world.chunks.insert(column, packed(6));
         assert_eq!(states.block(&world, key), BlockStateId(6));
-        states.prepare(&world, &[], &[key]);
+        states.prepare(&world, [&[], &[key], &[]]);
         world.chunks.remove(&column);
         assert_eq!(states.block(&world, key), BlockStateId(0));
     }
