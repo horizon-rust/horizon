@@ -11,8 +11,6 @@ const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const COMPATIBLE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 
 fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, steps: &[&str]) {
-    let folder = root.join(format!("sdk-{build}"));
-    fs::create_dir_all(&folder).unwrap();
     let hooks = if build == C {
         vec![]
     } else {
@@ -47,9 +45,22 @@ fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, s
         vec![],
         vec![],
     );
+    release_surface(root, key, build, previous, steps, &surface);
+}
+
+fn release_surface(
+    root: &Path,
+    key: &SigningKey,
+    build: &str,
+    previous: Option<&str>,
+    steps: &[&str],
+    surface: &Surface,
+) {
+    let folder = root.join(format!("sdk-{build}"));
+    fs::create_dir_all(&folder).unwrap();
     fs::write(
         folder.join("surface.json"),
-        serde_json::to_vec(&surface).unwrap(),
+        serde_json::to_vec(surface).unwrap(),
     )
     .unwrap();
     fs::write(
@@ -513,4 +524,102 @@ fn deprecated_but_fitting_source_warns_before_normal_update_and_still_repins() {
             1
         );
     }
+}
+
+#[test]
+#[ignore = "daily"]
+fn ambiguous_wasm_source_does_not_warn_for_another_owners_call() {
+    use mod_surface::{Method, MethodContract, Role, Trait, TraitContract};
+    let temp = tempfile::tempdir().unwrap();
+    let mirror = temp.path().join("mirror");
+    let home = temp.path().join("home");
+    let key = SigningKey::generate().unwrap().0;
+    let owner = |name: &str| {
+        let owner = format!("trait:{name}");
+        Trait::new(
+            &owner,
+            "",
+            TraitContract {
+                role: Role::Call,
+                side: Side::Both,
+                generics: String::new(),
+                bounds: vec![],
+                required: vec![],
+                refs: vec![],
+            },
+            vec![Method::new(
+                format!("method:{name}::tell"),
+                "",
+                MethodContract {
+                    signature: "fn tell(&self, _: u32)".into(),
+                    required: false,
+                    wasm: true,
+                    refs: vec![owner.clone()],
+                },
+            )],
+            vec![],
+        )
+    };
+    let surface = Surface::new(
+        vec![],
+        vec![owner("PlayerRef"), owner("Particles")],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    release_surface(&mirror, &key, A, None, &[], &surface);
+    release_surface(&mirror, &key, B, Some(A), &[], &surface);
+    let run = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-horizon-mod"))
+            .current_dir(dir)
+            .args(args)
+            .env("HORIZON_SDK_BASE", &mirror)
+            .env("HORIZON_HOME", &home)
+            .env(SDK_KEY_VAR, key.public_base64())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out
+    };
+    let cache = home.join("cargo-horizon-mod/lifecycle");
+    fs::create_dir_all(&cache).unwrap();
+    let catalog = serde_json::json!({"schema":1,"groups":[
+        {"name":"Ambiguous callback","owner":"Fixture","design":1,"level":"preview",
+        "deprecated_since":"2027-01-01","replacement":"Use tell_v2","calls":["Particles::tell"]}]});
+    fs::write(
+        cache.join(format!("{B}.catalog")),
+        format!("{B}\n{catalog}"),
+    )
+    .unwrap();
+    run(
+        temp.path(),
+        &["new", "example", "--template", "wasm", "--horizon", A],
+    );
+    let root = temp.path().join("example");
+    let src = root.join("src/lib.rs");
+    fs::write(&src, "use horizon_mod_api::{PlayerRef, Particles};\nfn only_player(p: &dyn PlayerRef, _other: &dyn Particles) { p.tell(1); }\n").unwrap();
+    let out = run(&root, &["update", "--horizon", B]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("none of the"),
+        "{out:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("Ambiguous callback"),
+        "{out:?}"
+    );
+    run(&root, &["update", "--horizon", A]);
+    // On a genuinely unique use the Wasm-only advisory must still be emitted.
+    fs::write(
+        src,
+        "use horizon_mod_api::Particles;\nfn only_particle(p: &dyn Particles) { p.tell(1); }\n",
+    )
+    .unwrap();
+    let out = run(&root, &["update", "--horizon", B]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Ambiguous callback"),
+        "{out:?}"
+    );
 }

@@ -1,6 +1,6 @@
 //! Author-side advice from the policy at the exact, already verified SDK source commit.
 //! This review metadata is not a signed SDK asset. Nothing here decides fit, loading or pinning.
-use crate::uses_table::place;
+use crate::{sdk_fetch::PinnedSdk, uses_table::place};
 use horizon_mod_package::manifest::revision;
 use mod_surface::uses::{Origin, Used, Uses};
 use serde::Deserialize;
@@ -15,14 +15,14 @@ use std::{
 const MAX: u64 = 1 << 20; // tools/ci/api_lifecycle.py's limit
 const UNKNOWN: &str = "SDK deprecation status unknown";
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Catalog {
+pub(crate) struct Catalog {
     schema: u32,
     groups: Vec<Group>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
     name: String,
@@ -95,12 +95,15 @@ impl Catalog {
             return String::new();
         }
         let mut ids = BTreeMap::new();
-        let mut calls = BTreeMap::new();
+        // The scanner keeps all possible owners of a member named in source; its
+        // first location is not a resolved call site. Group candidates by leaf
+        // even across files or lines, then keep only names with one call key.
+        let mut by_name: BTreeMap<&str, Option<(String, &Used)>> = BTreeMap::new();
         for used in &uses.items {
             let id = used.entry.id.as_str();
             ids.insert(id, used);
-            // Only direct, unambiguous source-to-call names. A generated Wasm vtable
-            // can contain every import whether or not the mod calls it.
+            // Only direct source candidates. A generated Wasm vtable can contain
+            // every import whether or not the mod calls it.
             if wasm
                 && matches!(used.origin, Origin::Source { .. })
                 && let Some((kind, path)) = id.split_once(':')
@@ -110,16 +113,22 @@ impl Catalog {
                     "method" | "handle" | "assoc" if path.contains("::") => path.to_owned(),
                     _ => continue,
                 };
-                calls
-                    .entry(call)
-                    .and_modify(|p: &mut &Used| {
-                        if evidence_order(used) < evidence_order(p) {
-                            *p = used;
+                let name = mod_surface::leaf(id);
+                by_name
+                    .entry(name)
+                    .and_modify(|candidate| {
+                        if let Some((key, prior)) = candidate {
+                            if *key != call {
+                                *candidate = None;
+                            } else if evidence_order(used) < evidence_order(prior) {
+                                *prior = used;
+                            }
                         }
                     })
-                    .or_insert(used);
+                    .or_insert(Some((call, used)));
             }
         }
+        let calls: BTreeMap<_, _> = by_name.into_values().flatten().collect();
         let mut out = String::new();
         for group in &self.groups {
             let (Some(since), Some(replacement)) = (&group.deprecated_since, &group.replacement)
@@ -271,19 +280,35 @@ fn advisory(commit: &str, allow_fetch: bool) -> Option<Catalog> {
 }
 
 // Best-effort, only after a successful fresh official SDK preparation, never on a cache hit.
-pub(crate) fn prime(commit: &str) {
-    let _ = advisory(commit, true);
+pub(crate) fn prime(commit: &str) -> Option<Catalog> {
+    advisory(commit, true)
 }
 
-pub(crate) fn show(commit: &str, uses: &Uses, wasm: bool, allow_fetch: bool) {
+fn report_from(
+    primed: Option<&Catalog>,
+    uses: &Uses,
+    wasm: bool,
+    commit: &str,
+    load: impl FnOnce() -> Option<Catalog>,
+) -> String {
     if uses.items.is_empty() {
-        eprintln!("{UNKNOWN} for {commit}: no usage records.");
-        return;
+        return format!("{UNKNOWN} for {commit}: no usage records.\n");
     }
-    match advisory(commit, allow_fetch) {
-        Some(c) => eprint!("{}", c.report(uses, wasm, commit)),
-        None => eprintln!("{UNKNOWN} for {commit}: no usable catalog for this build."),
-    }
+    // A successful fresh read remains useful even if persisting the cache failed.
+    // Don't reread disk or retry the request when the current command has it.
+    primed
+        .map(|c| c.report(uses, wasm, commit))
+        .or_else(|| load().map(|c| c.report(uses, wasm, commit)))
+        .unwrap_or_else(|| format!("{UNKNOWN} for {commit}: no usable catalog for this build.\n"))
+}
+
+pub(crate) fn show(sdk: &PinnedSdk, uses: &Uses, wasm: bool, allow_fetch: bool) {
+    eprint!(
+        "{}",
+        report_from(sdk.deprecations.as_ref(), uses, wasm, &sdk.build, || {
+            advisory(&sdk.build, allow_fetch)
+        })
+    );
 }
 
 #[cfg(test)]

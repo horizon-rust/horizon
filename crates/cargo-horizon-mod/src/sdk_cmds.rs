@@ -686,7 +686,7 @@ pub(crate) fn update_report(
     );
     print!("{text}");
     crate::lifecycle::show(
-        &new.build,
+        &new,
         &uses,
         parsed.wasm.is_some() || parsed.native.is_none(),
         new.fetched_from_dist || fetch_deprecations,
@@ -838,7 +838,7 @@ pub(crate) fn check_mod(
             if show_uses {
                 print!("{}", uses_table::list(&uses));
                 crate::lifecycle::show(
-                    &sdk.build,
+                    &sdk,
                     &uses,
                     package.manifest.wasm.is_some() || unbuilt,
                     fetch_deprecations && !sdk.fetched_from_dist,

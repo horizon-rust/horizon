@@ -42,8 +42,11 @@ When `check --uses` can scan a code mod, it also checks the catalog at the pinne
 `update` checks the **target** commit before moving the pin, even if none of the used signatures
 changed. A warning identifies one matching item per deprecated group, its source location when
 known, the deprecation date and the replacement. It reports static usage, not proof a path ran.
-Only directly recognizable source calls are matched against Wasm-only annotations: generated imports,
-indirect wrappers and ambiguous generic calls are not proof of use. Guidance alone is not deprecation.
+Wasm-only annotations are matched to direct source names with a single candidate call key in the scan.
+If multiple owners of a same-named member survive the conservative scan anywhere in the source,
+none of those call-only matches is reported. Generated imports, indirect wrappers and ambiguous
+generic calls are not proof of use. The scan is not a Rust type checker; a missing warning does not
+establish that a mod makes no deprecated calls. Guidance alone is not deprecation.
 
 When a command first downloads the project's pinned SDK from the normal distribution, or when
 `update` downloads its target SDK, the CLI also tries the official repository’s

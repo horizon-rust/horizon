@@ -69,7 +69,7 @@ fn warning_uses_a_direct_source_location_once_per_group() {
 }
 
 #[test]
-fn only_exact_source_calls_can_match_a_wasm_only_annotation() {
+fn only_direct_source_calls_can_match_a_wasm_only_annotation() {
     let mut g = group();
     g["items"] = json!([]);
     let catalog = Catalog::read(&doc(&[g])).unwrap();
@@ -188,4 +188,79 @@ fn cache_does_not_follow_linked_entries_or_directories() {
         assert!(catalog(&cache, B, false, |_| panic!("offline")).is_none());
     }
     assert_eq!(outside.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn ambiguous_wasm_calls_do_not_warn_but_unambiguous_and_item_records_still_do() {
+    // The compatibility scanner retains these two candidates when source names
+    // both owner types but invokes only p.tell(...).
+    let source = Origin::Source {
+        file: "src/lib.rs".into(),
+        line: 2,
+    };
+    let mut ambiguous = group();
+    ambiguous["items"] = json!([]);
+    ambiguous["calls"] = json!(["Particles::tell"]);
+    let mut unique = group();
+    unique["name"] = json!("Unique call");
+    unique["items"] = json!([]);
+    unique["calls"] = json!(["PlayerRef::inventory"]);
+    let mut item = group();
+    item["name"] = json!("Direct item");
+    item["items"] = json!(["handle:PlayerRef::tell"]);
+    item["calls"] = json!([]);
+    let catalog = Catalog::read(&doc(&[ambiguous, unique, item])).unwrap();
+    let mut uses = Uses {
+        items: vec![
+            used("method:Particles::tell", source.clone()),
+            used("handle:PlayerRef::tell", source.clone()),
+            used("handle:PlayerRef::inventory", source.clone()),
+        ],
+    };
+    let report = catalog.report(&uses, true, B);
+    assert!(!report.contains("Particles::tell"), "{report}");
+    assert!(
+        report.contains("Unique call") && report.contains("Direct item"),
+        "{report}"
+    );
+    // The scan records only each candidate's first location; different first
+    // lines still do not prove which owner a later call belongs to.
+    uses.items[1].origin = Origin::Source {
+        file: "src/another.rs".into(),
+        line: 19,
+    };
+    let report = catalog.report(&uses, true, B);
+    assert!(!report.contains("Particles::tell"), "{report}");
+    // Once one owner is absent from the scan, the solely matching call can advise.
+    uses.items.remove(1);
+    let report = catalog.report(&uses, true, B);
+    assert!(report.contains("Particles::tell"), "{report}");
+    assert!(!report.contains("Direct item"), "{report}");
+}
+
+#[test]
+fn a_fresh_catalog_kept_for_this_command_survives_an_unwritable_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    // An ordinary file at the cache directory path makes storing impossible,
+    // even when the test user has privileges to bypass file mode bits.
+    let blocked = tmp.path().join("blocked");
+    fs::write(&blocked, "not a directory").unwrap();
+    let primed = catalog(&blocked, A, true, |_| Some(doc(&[group()]))).unwrap();
+    assert!(catalog(&blocked, A, false, |_| panic!("offline should not fetch")).is_none());
+    let uses = Uses {
+        items: vec![used(
+            "hook:neighbor_changed",
+            Origin::Source {
+                file: "src/lib.rs".into(),
+                line: 1,
+            },
+        )],
+    };
+    let report = report_from(Some(&primed), &uses, true, A, || {
+        panic!("must not fetch or read again")
+    });
+    assert!(
+        report.contains("Neighbor notifications") && report.contains("src/lib.rs:1"),
+        "{report}"
+    );
 }

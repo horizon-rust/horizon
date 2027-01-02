@@ -224,6 +224,8 @@ pub(crate) struct PinnedSdk {
     pub(crate) build: String,
     /// This call actually downloaded this SDK from the normal distribution (not a mirror).
     pub(crate) fetched_from_dist: bool,
+    /// Valid advisory read while downloading this pin, even when its cache was unwritable.
+    pub(crate) deprecations: Option<crate::lifecycle::Catalog>,
     /// The form people read: `nightly-2026-11-13 (afe471c)`, or the short sha.
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
@@ -240,10 +242,10 @@ pub(crate) struct PinnedSdk {
 /// The SDK the project at `project` pins, in its `.horizon/sdk/`, fetched first when the folder is
 /// missing or holds another build. `missing` when every host answered it has no such SDK.
 pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, Unread> {
-    let sdk = ensure_sdk_from(&Base::from_env(), project)?;
+    let mut sdk = ensure_sdk_from(&Base::from_env(), project)?;
     // Reuse this real download to prepare the advisory for later cache-only checks.
     if sdk.fetched_from_dist {
-        crate::lifecycle::prime(&sdk.build);
+        sdk.deprecations = crate::lifecycle::prime(&sdk.build);
     }
     Ok(sdk)
 }
@@ -1464,6 +1466,7 @@ fn pinned(index: Index, dir: &Path, surface_bytes: Vec<u8>) -> PinnedSdk {
         surface: dir.join(SURFACE),
         surface_bytes,
         fetched_from_dist: false,
+        deprecations: None,
         surface_parsed: std::sync::OnceLock::new(),
     }
 }
