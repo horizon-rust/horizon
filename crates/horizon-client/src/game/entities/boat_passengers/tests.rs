@@ -77,6 +77,28 @@ fn content_push_rules_apply_to_boats_and_carts() {
 }
 
 #[test]
+#[ignore = "daily"]
+fn a_boat_cannot_pick_up_a_mob_that_refuses_pushes() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        let at = Vec3::new(0.0, 64.0, 0.0);
+        let mut pig = Mob::new(72, kind, Vec3::new(0.5, 64.0, 0.0), 0.0);
+        pig.behaviour.unpushable = true;
+        game.mobs.push(pig);
+        game.boats.push(Boat::new(71, "oak".into(), at, 0.0));
+
+        game.boat_contacts(0);
+        assert_eq!(game.mobs[0].extra.mount, None);
+        assert_eq!(game.mobs[0].velocity, Vec3::ZERO);
+        assert!(game.boats[0].velocity.x < 0.0);
+
+        game.mobs[0].behaviour.unpushable = false;
+        game.boat_contacts(0);
+        assert_eq!(game.mobs[0].extra.mount, Some(71));
+    });
+}
+
+#[test]
 fn push_is_capped_and_scaled() {
     // One block apart on x: the full 0.05 along x.
     let v = push_impulse(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)).unwrap();

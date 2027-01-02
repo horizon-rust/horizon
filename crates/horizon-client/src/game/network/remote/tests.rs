@@ -41,6 +41,10 @@ fn content_do_push_also_controls_a_guests_local_push() {
         game.mobs
             .push(Mob::new(9, kind, Vec3::new(0.75, 64.0, 0.5), 0.0));
         assert!(game.remote_pushes(false).x < 0.0);
+        game.mobs[0].behaviour.shoves_nothing = true;
+        assert_eq!(game.remote_pushes(false), Vec3::ZERO);
+        game.mobs[0].behaviour.shoves_nothing = false;
+        assert!(game.remote_pushes(false).x < 0.0);
         Arc::make_mut(&mut game.mobs[0].kind).flags.skip_do_push = true;
         assert_eq!(game.remote_pushes(false), Vec3::ZERO);
     });
