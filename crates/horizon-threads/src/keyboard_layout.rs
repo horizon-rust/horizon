@@ -53,6 +53,10 @@ const LAYOUT_KEYS: &[(&str, u32, u16)] = &[
 /// Query the active OS keyboard layout and return `(key_name, unshifted_text)`
 /// pairs for every letter/symbol key that resolves to a character.
 ///
+/// Call on the main UI / event-loop thread: macOS Carbon's
+/// `TISCopyCurrentKeyboardLayoutInputSource` requires the main thread, and
+/// Windows' `GetKeyboardLayout(0)` reads the calling thread's active layout.
+///
 /// Returns `None` if the platform cannot be queried (e.g., headless Linux
 /// without an X11 display or `XKB_DEFAULT_LAYOUT`, or mobile targets), in
 /// which case callers should keep any labels already learned from key events.
@@ -112,14 +116,14 @@ mod macos {
     use std::ffi::c_void;
 
     const K_UC_KEY_ACTION_DISPLAY: u16 = 3;
-    const K_UC_KEY_TRANSLATE_NO_DEAD_KEYS_BIT: u32 = 1 << 0;
+    const K_UC_KEY_TRANSLATE_NO_DEAD_KEYS_MASK: u32 = 1 << 0;
 
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
         static kTISPropertyUnicodeKeyLayoutData: *const c_void;
         fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut c_void;
         fn TISGetInputSourceProperty(source: *mut c_void, key: *const c_void) -> *const c_void;
-        fn LMGetKbdType() -> u32;
+        fn LMGetKbdType() -> u8;
         fn UCKeyTranslate(
             key_layout_ptr: *const u8,
             virtual_key_code: u16,
@@ -158,7 +162,7 @@ mod macos {
                 CFRelease(source);
                 return None;
             }
-            let kbd_type = LMGetKbdType();
+            let kbd_type = u32::from(LMGetKbdType());
             let mut out = Vec::with_capacity(LAYOUT_KEYS.len());
             for &(name, _, mac_vk) in LAYOUT_KEYS {
                 let mut dead_key_state = 0u32;
@@ -170,7 +174,7 @@ mod macos {
                     K_UC_KEY_ACTION_DISPLAY,
                     0,
                     kbd_type,
-                    K_UC_KEY_TRANSLATE_NO_DEAD_KEYS_BIT,
+                    K_UC_KEY_TRANSLATE_NO_DEAD_KEYS_MASK,
                     &mut dead_key_state,
                     buf.len(),
                     &mut actual_len,
