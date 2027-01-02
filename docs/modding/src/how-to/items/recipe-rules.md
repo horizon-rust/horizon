@@ -43,7 +43,11 @@ reading the list at once.
 - All parts joined are what `recipes_of_type` answers, in the same order.
 - When `revision` differs from the first part's, the recipes were loaded again. Drop
   what you have and begin at 0.
-- With many large tags, smaller parts keep a Wasm mod's call short. Measure with your pack.
+- Keep a part well under one tick (50 ms). A tick that takes longer makes the game run
+  several ticks in one frame to catch up, each reading another part, and it freezes for
+  as long as that lasts. In a test pack of 19,287 recipes with 350-item tags, a Wasm mod
+  reading 256 each tick froze for several seconds after joining; reading 64, its frames
+  stayed at 20 ms or less.
 
 Begin after the recipes are published, and again after each reload:
 
