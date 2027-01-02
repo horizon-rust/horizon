@@ -884,7 +884,7 @@ use json_shapes::{
     resolve_state_values, set_nbt_properties, set_state_properties, shape_edges, shape_key,
     vanilla_contexts,
 };
-use load_conditions::{TagLayers, TagMerge, merge_tag, tag_list};
+use load_conditions::{TagLayers, TagMerge, merge_tag, tag_file_error, tag_list};
 #[cfg(test)]
 use overlay::link_file;
 use overlay::{
@@ -894,10 +894,10 @@ use overlay::{
 use root_lifetime::prune_roots;
 use worldgen::{
     Addition, BIOME_TAGS, BIOMES, CARVERS, COMMAND_REGISTRIES, DENSITIES, JSON_TABLES, MODIFIERS,
-    NBT_TABLES, NOISES, PLACED_FEATURES, SavedModifiers, TAG_BUNDLES, TERRAIN_KINDS, TableMask,
-    Terrain, apply_additions, decodable_densities, ignored_worldgen, items_touch_behaviours,
-    mod_layer_entry, modifier_entities, modifier_tags, place_in_biomes, readable_terrain,
-    terrain_owner, worldgen_entry,
+    NBT_TABLES, NOISES, PLACED_FEATURE_TAGS, PLACED_FEATURES, SavedModifiers, TAG_BUNDLES,
+    TERRAIN_KINDS, TableMask, Terrain, apply_additions, decodable_densities, ignored_worldgen,
+    items_touch_behaviours, mod_layer_entry, modifier_entities, modifier_tags, place_in_biomes,
+    readable_terrain, terrain_owner, worldgen_entry,
 };
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 
 use super::{
     ContentMod, J, NewItem, Overlay, TagMerge, biomes, carver_registry, load_conditions, merge_tag,
-    out_path, read_json, tag_list,
+    out_path, read_json, tag_file_error, tag_list,
 };
 use crate::Result;
 use horizon_world::worldgen::overrides::{
@@ -457,7 +457,7 @@ pub(super) fn apply_additions(doc: &mut J, additions: &mut [Addition]) -> Result
 
 /// The worldgen loader's bundles of biomes and of placed feature tags.
 pub(super) const BIOMES: &str = "worldgen/biomes.json";
-pub(super) const FEATURE_TAGS: &str = "worldgen/feature_tags.json";
+pub(super) const PLACED_FEATURE_TAGS: &str = "worldgen/placed_feature_tags.json";
 pub(super) const PLACED_FEATURES: &str = "worldgen/placed_features.json";
 pub(super) const CARVERS: &str = "worldgen/carvers.json";
 
@@ -500,7 +500,15 @@ pub(super) fn place_in_biomes(
     };
     let biome_tags = bundle(biome_tags, BIOME_TAGS)?;
     let placed: BTreeSet<String> = bundle(placed, PLACED_FEATURES)?.into_keys().collect();
-    let feature_tags = bundle(None, FEATURE_TAGS)?;
+    // The placed feature tags a modifier's feature selector names: the prepared bundle with
+    // the mods' own tag files over it (their merged files already carry vanilla's entries).
+    let mut placed_feature_tags = bundle(None, PLACED_FEATURE_TAGS)?;
+    placed_feature_tags.extend(modifier_tags(
+        base,
+        overlay,
+        tags,
+        "worldgen/placed_feature",
+    )?);
     let (entity_categories, entity_tags) = modifier_entities(base, overlay, tags)?;
     // The carvers bundle with the mods' own carvers, written before this
     // (`WORLDGEN_BUNDLES`), so a modifier may add one of them.
@@ -515,7 +523,7 @@ pub(super) fn place_in_biomes(
         enabled_mods,
         modifiers: modifiers.iter().map(|m| m.source.clone()).collect(),
         unmodified: BTreeMap::new(),
-        feature_tags,
+        placed_feature_tags,
         entity_categories,
         entity_tags,
     };
@@ -609,7 +617,12 @@ pub(super) struct SavedModifiers {
     pub(super) modifiers: Vec<[String; 3]>,
     /// The biomes the modifiers changed, as they were before.
     pub(super) unmodified: BTreeMap<String, String>,
-    pub(super) feature_tags: BTreeMap<String, String>,
+    /// The placed feature tags, as the root's mods left them. Roots saved before the placed
+    /// and configured tags were told apart saved the configured bundle as `feature_tags`
+    /// instead; that is not this, so it is left unread and such a root starts with none
+    /// until it is rebuilt.
+    #[serde(default)]
+    pub(super) placed_feature_tags: BTreeMap<String, String>,
     pub(super) entity_categories: BTreeMap<String, String>,
     pub(super) entity_tags: BTreeMap<String, String>,
     #[serde(default)]
@@ -636,7 +649,7 @@ impl SavedModifiers {
             &biome_ids,
             biome_tags,
             placed,
-            &self.feature_tags,
+            &self.placed_feature_tags,
             (&entity_ids, &self.entity_tags),
             (&self.carver_ids, &self.carver_tags),
         );
@@ -698,6 +711,13 @@ pub fn biome_modifiers_over_packs(
     // Pack tag files after the root's, as the worldgen loader merges them.
     let mut biome_tags = read(BIOME_TAGS)?;
     for (id, pack, json) in packs.tags("biome_tags") {
+        // The generator's codec rejects the whole file ({"replace":true}
+        // without `values`): its earlier members stand, so skip the layer
+        // instead of letting `replace` clear them here.
+        if let Some(e) = tag_file_error(json) {
+            warnings.push(format!("{pack}: tag {id}: {e}"));
+            continue;
+        }
         let tag: J = match serde_json::from_str(json) {
             Ok(tag) => tag,
             Err(e) => {
@@ -728,6 +748,44 @@ pub fn biome_modifiers_over_packs(
         .apply("placed_features", read(PLACED_FEATURES)?)
         .into_keys()
         .collect();
+    // Pack placed feature tag files after the root's, as the worldgen loader merges them, so a
+    // modifier naming one resolves what the packs made of it. A pack's filter hides the
+    // prepared tag from the generator (`WorldgenOverrides::apply`), so it hides the saved
+    // copy here too: only the packs' own layers of it resolve.
+    saved
+        .placed_feature_tags
+        .retain(|id, _| !packs.hides("placed_feature_tags", id));
+    for (id, pack, json) in packs.tags("placed_feature_tags") {
+        if let Some(e) = tag_file_error(json) {
+            warnings.push(format!("{pack}: tag {id}: {e}"));
+            continue;
+        }
+        let tag: J = match serde_json::from_str(json) {
+            Ok(tag) => tag,
+            Err(e) => {
+                warnings.push(format!("{pack}: tag {id}: {e}"));
+                continue;
+            }
+        };
+        let (values, remove) = (tag_list(&tag, "values"), tag_list(&tag, "remove"));
+        let replaced = matches!(tag.get("replace"), Some(J::Bool(true)));
+        let old = if replaced {
+            None
+        } else {
+            saved.placed_feature_tags.get(id).map(String::as_str)
+        };
+        let layers = [load_conditions::TagLayers { values, remove }];
+        let merged = merge_tag(
+            old,
+            &layers,
+            replaced,
+            id,
+            &horizon_world::conditions::LoadConditions::new(
+                saved.enabled_mods.iter().map(String::as_str),
+            ),
+        )?;
+        saved.placed_feature_tags.insert(id.to_owned(), merged);
+    }
     carver_registry::refresh(&mut saved, packs)?;
     saved.apply(&mut doc, &modifiers, &biome_tags, &placed, &mut warnings)?;
     for warning in warnings {

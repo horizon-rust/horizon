@@ -15,6 +15,17 @@ pub(super) fn tag_conditions_hold(
     Ok(allowed)
 }
 
+/// Whether a whole tag file decodes with the generator's tag codec
+/// (`TagFile::from_json`: `values` required, every entry an id or an
+/// `{id, required}` object, `replace`/`remove` well formed). A file it
+/// rejects changes nothing in vanilla's `TagLoader`, so callers warn and
+/// skip the whole layer rather than merging its readable fields.
+pub(super) fn tag_file_error(json: &str) -> Option<String> {
+    horizon_world::worldgen::tags::TagFile::from_json(json)
+        .err()
+        .map(|e| e.to_string())
+}
+
 /// A tag file's `key` list (`values`, `remove`); empty where it has none.
 pub(super) fn tag_list<'a>(tag: &'a J, key: &str) -> &'a [J] {
     match tag.get(key) {
@@ -328,6 +339,14 @@ pub fn build_with_conditions(
                         warnings.push(format!("mod {}: {file}: left out: no values", m.id));
                         continue;
                     };
+                    // The whole file must decode with the generator's tag codec:
+                    // a malformed entry ({"values":[42]}) merged into a prepared
+                    // bundle would make the generator reject that bundle, even
+                    // unreferenced. Skip this layer; lower layers stand.
+                    if let Some(e) = tag_file_error(&serde_json::to_string(&doc)?) {
+                        warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                        continue;
+                    }
                     let replace = doc.get("replace") == Some(&J::Bool(true));
                     let ns = file.split('/').nth(1).unwrap_or_default();
                     let shared = !m.content.namespaces.iter().any(|n| n == ns);
@@ -521,6 +540,39 @@ pub fn build_with_conditions(
         }
         overlay.write(BIOME_TAGS, &serde_json::to_vec(&doc)?)?;
         biome_tag_doc = Some(doc);
+    }
+    // Placed feature tags likewise; vanilla may give the registry none, so the bundle may
+    // not be in the base yet.
+    let placed_feature_tags: Vec<(String, &TagMerge)> = tags
+        .iter()
+        .filter_map(|(file, merge)| {
+            let (ns, path) = file
+                .strip_prefix("data/")?
+                .split_once("/tags/worldgen/placed_feature/")?;
+            Some((format!("{ns}:{}", path.strip_suffix(".json")?), merge))
+        })
+        .collect();
+    if !placed_feature_tags.is_empty() {
+        let mut doc = if base.join(PLACED_FEATURE_TAGS).exists() {
+            read_json(&base.join(PLACED_FEATURE_TAGS))?
+        } else {
+            J::Obj(Vec::new())
+        };
+        for (id, merge) in placed_feature_tags {
+            let text = match doc.get(&id) {
+                Some(J::Str(t)) if !merge.replaced => Some(t.clone()),
+                _ => None,
+            };
+            let merged = merge_tag(
+                text.as_deref(),
+                &merge.layers(),
+                merge.replaced,
+                PLACED_FEATURE_TAGS,
+                conditions,
+            )?;
+            doc.set(&id, J::Str(merged));
+        }
+        overlay.write(PLACED_FEATURE_TAGS, &serde_json::to_vec(&doc)?)?;
     }
     // Structures and the pools, sets, processors and features they use, then
     // what mods add to sets, pools and lists, by priority, then in mod and
