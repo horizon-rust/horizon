@@ -706,6 +706,24 @@ impl Launcher {
             horizon_launcher::proxy::refuse(self.proxy_input.text()),
         ) {
             (false, Some(why)) => div().text_color(t.danger).child(why).into_any_element(),
+            _ if self.proxy_input.text().trim().is_empty() => {
+                if let Some(win_proxy) = horizon_launcher::proxy::windows_proxy_display() {
+                    div()
+                        .child(crate::i18n::trf(
+                            "Using Windows proxy ({proxy}). Enter a proxy here to override it.",
+                            &[("proxy", &win_proxy)],
+                        ))
+                        .into_any_element()
+                } else {
+                    div()
+                        .child(tr(
+                            "Downloads, sign-ins and updates go through this proxy (http://host:port, \
+                             socks5://host:port). Empty means none: HTTPS_PROXY is used instead when the \
+                             launcher was started with one.",
+                        ))
+                        .into_any_element()
+                }
+            }
             _ => div()
                 .child(tr(
                     "Downloads, sign-ins and updates go through this proxy (http://host:port, \

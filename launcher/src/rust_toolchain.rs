@@ -411,14 +411,28 @@ impl Toolchain {
     /// opens no console window: cargo is a console program, and the launcher has none to share, so
     /// each build showed an empty one for as long as it ran (#4770).
     pub fn command(&self, program: &Path) -> Command {
-        self.command_through(program, crate::proxy::for_programs())
+        self.command_with_env(
+            program,
+            crate::proxy::for_programs(),
+            crate::proxy::system_program_env(),
+        )
     }
 
     /// [`Toolchain::command`], its downloads going through `proxy`, the launcher's setting: Cargo
     /// fetches the crates and horizon-mixins itself and doesn't read the launcher's settings, so the
     /// Settings page's proxy is handed to it (#16718). Without one it reads `HTTPS_PROXY` from the
     /// environment, as the launcher does.
+    #[cfg(test)]
     fn command_through(&self, program: &Path, proxy: Option<String>) -> Command {
+        self.command_with_env(program, proxy, Vec::new())
+    }
+
+    fn command_with_env(
+        &self,
+        program: &Path,
+        proxy: Option<String>,
+        system_proxy_env: Vec<(&'static str, String)>,
+    ) -> Command {
         let mut cmd = crate::process::command(program);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mingw = self.host.c_toolchain.map(|_| self.mingw_bin());
@@ -459,6 +473,13 @@ impl Toolchain {
         let proxy = proxy.or_else(android::relay);
         if let Some(proxy) = proxy {
             cmd.env("CARGO_HTTP_PROXY", proxy);
+            if let Some(cert) = crate::proxy::cert_for_programs() {
+                cmd.env("CARGO_HTTP_CAINFO", cert);
+            }
+        } else if !system_proxy_env.is_empty() {
+            for (name, value) in system_proxy_env {
+                cmd.env(name, value);
+            }
             if let Some(cert) = crate::proxy::cert_for_programs() {
                 cmd.env("CARGO_HTTP_CAINFO", cert);
             }
