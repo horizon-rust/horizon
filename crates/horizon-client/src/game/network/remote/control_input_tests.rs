@@ -1,7 +1,7 @@
 //! Control commands leave the client as a player's own input does: in the tick's order, with a
 //! yaw that never wraps, and chat only once the server has heard the keys come up.
 use super::*;
-use crate::game::{Screen, event_loop::NoEventLoop};
+use crate::game::{Mapping, Screen, event_loop::NoEventLoop};
 use std::sync::mpsc::{Receiver, channel};
 
 /// Every packet sent, with its body.
@@ -21,13 +21,16 @@ impl Hooks for Recorder {
 }
 
 fn with_playing_game(test: impl FnOnce(&mut Game<'_>, &Log)) {
+    with_playing_game_and(Vec::new(), test);
+}
+
+fn with_playing_game_and(mut mods: Vec<mod_api::ModEntry>, test: impl FnOnce(&mut Game<'_>, &Log)) {
     let log = Log::default();
-    let mods = vec![mod_api::ModEntry::new(
+    mods.push(mod_api::ModEntry::new(
         "recorder",
         Box::new(Recorder(log.clone())),
-    )]
-    .into();
-    mod_platform::testing::with_mods(mods, || {
+    ));
+    mod_platform::testing::with_mods(mods.into(), || {
         with_interaction_game(true, |game| {
             let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
             game.set_mode_id(0);
@@ -186,6 +189,65 @@ fn control_chat_waits_for_the_server_to_hear_the_keys_released() {
                 .any(|(id, body)| id == "minecraft:player_input" && body[0] == 1),
             "{sent:?}"
         );
+    });
+}
+
+/// `key_mapping_pre` is asked for agent control's keys and buttons as for the window's, with or
+/// without an agent's own session, and a press it cancels is not held.
+#[test]
+#[ignore = "daily"]
+fn control_keys_and_buttons_ask_the_mods_first() {
+    struct NoSneaking(Arc<Mutex<Vec<String>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for NoSneaking {
+        fn key_mapping_pre(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::KeyMappingPreEvent,
+        ) -> Flow {
+            let heard = format!("{} {}", event.mapping, event.pressed);
+            self.0.lock().unwrap().push(heard);
+            if event.mapping == "key.sneak" {
+                return Flow::Cancel;
+            }
+            Flow::Continue
+        }
+    }
+
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![mod_api::ModEntry::new(
+        "sneak",
+        Box::new(NoSneaking(heard.clone())),
+    )];
+    with_playing_game_and(mods, |game, _| {
+        for session in [None, Some(crate::game::launch_options::AgentMode::Rendered)] {
+            game.options.agent_session = session;
+            // `MouseHandler.onButton`: the press that grabs the mouse is no click.
+            game.capture(true);
+            heard.lock().unwrap().clear();
+            for line in ["key space tap", "key shift down", "key w down"] {
+                command(game, line);
+            }
+            assert!(!game.keys.held(Mapping::Sneak), "cancelled");
+            assert!(game.keys.held(Mapping::Forward));
+            for line in ["key w up", "key shift up", "mouse right click"] {
+                command(game, line);
+            }
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [
+                    "key.jump true",
+                    "key.jump false",
+                    "key.sneak true",
+                    "key.forward true",
+                    "key.forward false",
+                    "key.sneak false",
+                    "key.use true",
+                    "key.use false",
+                ],
+                "{session:?}"
+            );
+        }
     });
 }
 

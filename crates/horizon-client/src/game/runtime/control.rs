@@ -1681,6 +1681,15 @@ impl Game<'_> {
             }
             return control_ack();
         }
+        // `dispatch_window_key`: the mods are asked about the mappings bound to the key first
+        // (`key_mapping_pre`), and a press one of them cancels goes no further.
+        if self.key_press_canceled(physical, action != "up", action == "repeat") {
+            if action == "tap" {
+                self.key_press_canceled(physical, false, false);
+                self.debug_key(physical, horizon_client::debug_keys::KeyAction::Release);
+            }
+            return control_ack();
+        }
         self.native_panel_key_event(physical, action != "up", action == "repeat");
         // The merchant's focused offer and the recipe book's last
         // recipe take Enter and Space, as the window's.
@@ -1725,6 +1734,7 @@ impl Game<'_> {
                         }
                     }
                     if action == "tap" {
+                        self.key_press_canceled(physical, false, false);
                         self.physical_keys.remove(&physical);
                     }
                     return control_ack();
@@ -1745,6 +1755,7 @@ impl Game<'_> {
             }
             "tap" => {
                 self.control_key_down(key, physical)?;
+                self.key_press_canceled(physical, false, false);
                 self.control_key_up(key);
                 self.physical_keys.remove(&physical);
                 self.debug_key(physical, horizon_client::debug_keys::KeyAction::Release);
@@ -1788,25 +1799,27 @@ impl Game<'_> {
             self.mod_mappings_button(button, false);
         }
         match action {
-            "down" => {
-                self.extras_mouse(button, true);
-                self.mouse_mapping(button, true, Source::Agent)?
-            }
-            "up" => {
-                self.extras_mouse(button, false);
-                self.mouse_mapping(button, false, Source::Agent)?
-            }
+            "down" => self.control_mouse_edge(button, true)?,
+            "up" => self.control_mouse_edge(button, false)?,
             "click" => {
-                self.extras_mouse(button, true);
-                self.extras_mouse(button, false);
-                self.mouse_mapping(button, true, Source::Agent)?;
-                self.mouse_mapping(button, false, Source::Agent)?;
+                self.control_mouse_edge(button, true)?;
+                self.control_mouse_edge(button, false)?;
             }
             other => {
                 return Err(format!("mouse action must be down, up or click, not {other}").into());
             }
         }
         control_ack()
+    }
+
+    /// A button's press or release, which the mods are asked about first as for the window's.
+    fn control_mouse_edge(&mut self, button: MouseButton, pressed: bool) -> Result<()> {
+        let input = horizon_client::keybinds::mouse_name(button);
+        if self.key_mapping_canceled(Some(input.as_str()), pressed) {
+            return Ok(());
+        }
+        self.extras_mouse(button, pressed);
+        self.mouse_mapping(button, pressed, Source::Agent)
     }
 
     fn control_give_command(&mut self, words: &[&str]) -> Result<Option<Value>> {
