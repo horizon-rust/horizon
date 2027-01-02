@@ -1552,5 +1552,9 @@
   "horizon.touch.editor.add": "Add button",
   "horizon.touch.editor.key": "Key",
   "horizon.touch.editor.cap": "Button limit reached (32)",
-  "horizon.touch.editor.unassigned": "Unassigned"
+  "horizon.touch.editor.unassigned": "Unassigned",
+  "horizon.touch.editor.dock_top": "Top",
+  "horizon.touch.editor.dock_bottom": "Bottom",
+  "horizon.touch.editor.collapse": "Hide bar",
+  "horizon.touch.editor.expand": "Show bar"
 }
