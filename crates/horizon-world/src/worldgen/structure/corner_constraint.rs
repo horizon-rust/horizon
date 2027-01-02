@@ -16,7 +16,7 @@ enum Corners {
 
 #[derive(Clone, Debug)]
 struct Predicate {
-    /// The `density_function` as JSON: the key its sampler is found by.
+    /// The `density_function` id as JSON: the key its sampler is found by.
     function: String,
     density: [f64; 2],
     padding: i32,
@@ -65,7 +65,11 @@ impl Predicate {
             return None;
         }
         Some(Self {
-            function: value.get("density_function")?.to_string(),
+            // `DensityFunction.REFERENCE_CODEC`: an id, never an inline function.
+            function: value
+                .get("density_function")
+                .filter(|v| v.is_string())?
+                .to_string(),
             density: range(value.get("acceptable_density")?)?,
             padding,
             corners,

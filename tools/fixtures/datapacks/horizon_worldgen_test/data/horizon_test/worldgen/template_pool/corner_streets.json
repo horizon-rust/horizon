@@ -7,7 +7,7 @@
       "processors": "minecraft:empty",
       "projection": "rigid",
       "corner_constraint": [
-        {"density_function": {"type": "minecraft:add", "left": "horizon_test:final_density", "right": 0.0}, "acceptable_density": [-1000, 0], "corners": "all", "required_corners": [5, 7]}
+        {"density_function": "minecraft:overworld/final_density", "acceptable_density": [-1000, 0], "corners": "all", "required_corners": [5, 7]}
       ]
     }},
     {"weight": 1, "element": {
