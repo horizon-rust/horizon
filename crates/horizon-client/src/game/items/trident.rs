@@ -1619,6 +1619,10 @@ impl Game<'_> {
                         // AbstractArrow.onHitBlock: `lastState`, then the block
                         // reacts while the trident still has its speed.
                         t.last_state = Some(self.world.block(block.x, block.y, block.z));
+                        let exit = hit_at.and_then(|at| self.trident_past_gateway(&t, from, at));
+                        if let Some(exit) = exit {
+                            (t.position, t.previous) = (exit, exit);
+                        }
                         if let Some(at) = hit_at {
                             let owner = owner.map(|_| Who::Player).or(owner_who);
                             let back = self.trident_block_reaction(i, t, owner, block, at, face);
@@ -1658,13 +1662,8 @@ impl Game<'_> {
                             );
                         }
                         // 0.05 back along signum(movement), stopped, stuck, shaking.
+                        let stop = exit.map_or(stop, |exit| back_off(exit, flight));
                         t.position = stop;
-                        if let Some(at) = hit_at
-                            && let Some(exit) = self.trident_past_gateway(&t, from, at)
-                        {
-                            (t.position, t.previous) = (back_off(exit, flight), exit);
-                        }
-                        let stop = t.position;
                         t.velocity = Vec3::ZERO;
                         t.in_ground = true;
                         t.shake = 7;
