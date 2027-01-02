@@ -902,11 +902,12 @@ fn shows_menu_icons(major_version: isize) -> bool {
 
 /// Attaches the system `gearshape` SF Symbol to the app menu's Settings item on macOS 26+.
 /// `gpui-fast` has no menu-item icon field, so we patch the live `NSMenuItem` after `set_menus`.
-/// On macOS 27+, AppKit defaults menu-item images to Automatic and hides them unless
-/// `preferredImageVisibility` is set to `NSMenuItemImageVisibilityVisible` (1).
+/// On macOS 27+, AppKit hides menu-item images by default unless `preferredImageVisibility`
+/// is set to `NSMenuItemImageVisibilityVisible` (1).
 #[cfg(target_os = "macos")]
 fn set_settings_menu_icon() {
-    use objc2::{msg_send, MainThreadMarker};
+    use objc2::runtime::NSObjectProtocol as _;
+    use objc2::{msg_send, sel, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::{NSProcessInfo, NSString};
 
@@ -922,8 +923,10 @@ fn set_settings_menu_icon() {
     let app = NSApplication::sharedApplication(mtm);
     let Some(settings_item) = app
         .mainMenu()
+        .filter(|bar| bar.numberOfItems() > 0)
         .and_then(|bar| bar.itemAtIndex(0))
         .and_then(|app_item| app_item.submenu())
+        .filter(|menu| menu.numberOfItems() > 0)
         .and_then(|menu| menu.itemAtIndex(0))
     else {
         return;
@@ -932,7 +935,8 @@ fn set_settings_menu_icon() {
     if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None) {
         icon.setTemplate(true);
         settings_item.setImage(Some(&icon));
-        if major >= 27 {
+        let selector = sel!(setPreferredImageVisibility:);
+        if major >= 27 && settings_item.respondsToSelector(selector) {
             const NSMENU_ITEM_IMAGE_VISIBILITY_VISIBLE: isize = 1;
             let _: () = unsafe {
                 msg_send![
