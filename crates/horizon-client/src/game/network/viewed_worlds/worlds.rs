@@ -18,7 +18,7 @@ use horizon_protocol::{
     chunk::BlockEntityInfo,
     packets::play::{self, Clientbound as C, ClockState},
 };
-use horizon_world::registry::BlockStateId;
+use horizon_world::{dimension_type::DimensionFacts, registry::BlockStateId};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -29,12 +29,17 @@ pub(in crate::game) struct ViewedWorld {
     /// This world's own id, which its meshed sections go by (`meshing`): a level opened again
     /// has another.
     pub(super) id: u64,
+    pub(super) needles: Arc<horizon_assets::item_model::LevelNeedles>,
     /// The level's key (`minecraft:the_nether`).
     pub(in crate::game) level: String,
     /// Its key as a mod's `LevelRef` names it.
     pub(super) key: mod_api::DimensionKey,
     /// Its dimension has the Nether's cardinal light: its sections are shaded so.
     pub(in crate::game) nether_shading: bool,
+    /// The synced type, its visual attributes and the horizon of the level.
+    pub(super) facts: Option<Arc<DimensionFacts>>,
+    pub(super) environment: Option<crate::game::remote::LevelEnvironment>,
+    pub(super) flat: bool,
     /// What its chunk packets decode with.
     format: Arc<ChunkFormat>,
     /// The world clock its day time follows: its dimension type's `default_clock`.
@@ -45,9 +50,9 @@ pub(in crate::game) struct ViewedWorld {
     pub(in crate::game) world: World,
     pub(in crate::game) entities: ViewedEntities,
     /// The block entities of each column as its chunk packet carried them, with the data sent
-    /// since: what a travel into the level loads (`switch`). Mod block entities also live in
-    /// `world.block_entities` so viewed meshing snapshots them; the cache remains what travel
-    /// loads. A world that was the player's keeps its own in `world.block_entities` besides.
+    /// since: what a travel into the level loads (`switch`). The world also holds decoded
+    /// model data and the mod entities viewed meshing snapshots. A world that was the
+    /// player's keeps its own block entities there besides.
     pub(in crate::game) block_entities: FxHashMap<(i32, i32), Vec<BlockEntityInfo>>,
     /// The most columns it holds: the cap its `open` said, at most
     /// `viewed_levels::MAX_COLUMNS`, so that a server cannot fill the client's memory through
@@ -67,9 +72,13 @@ impl ViewedWorld {
         Self {
             columns,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            needles: Arc::default(),
             key: mod_api::__private::dimension_key(&level),
             level,
             nether_shading: false,
+            facts: None,
+            environment: None,
+            flat: false,
             format,
             default_clock,
             clock: None,
@@ -79,11 +88,18 @@ impl ViewedWorld {
         }
     }
 
+    pub(super) fn facts(&self) -> &DimensionFacts {
+        self.facts.as_deref().unwrap_or_else(|| {
+            let key = horizon_core::LevelKey::parse(&self.level)
+                .unwrap_or(horizon_core::LevelKey::OVERWORLD);
+            DimensionFacts::of_builtin_level(key)
+        })
+    }
+
     /// A wrapped packet of the level, as `ClientPacketListener` handles it with that level
     /// current: what the world keeps of its chunks, light, biomes, blocks, time, weather and
-    /// entities. The router handles shulker events. Destruction progress and level events change nothing yet: what
-    /// they show is drawn, and drawing a viewed level is gap 13. A chunk of a new column past
-    /// its cap ([`Self::columns`]) is refused before it is decoded.
+    /// entities. The router handles shulker events. Destruction progress and transient level
+    /// events leave no state here. A chunk of a new column past its cap ([`Self::columns`]) is refused before it is decoded.
     pub(in crate::game) fn apply(&mut self, packet: C) -> Result<(), RouteError> {
         match packet {
             // `handleLevelChunkWithLight`: the column replaces any it held, with the light the
@@ -219,9 +235,8 @@ impl ViewedWorld {
         self.block_entity_data(placed, true, block_name, None);
     }
 
-    /// The mod block entity at `pos` in `self.world.block_entities`, which viewed meshing
-    /// snapshots: merged with `tag` when the kind resolves to the declared type on a valid block,
-    /// or created empty when `create` is true and none of that type is there.
+    /// Merge a mod block entity's update, creating it when requested. Decode
+    /// vanilla model data on the same pass. Other tags stay packed until travel.
     pub(super) fn sync_mod_block_entity(
         &mut self,
         pos: [i32; 3],
@@ -231,6 +246,22 @@ impl ViewedWorld {
         create: bool,
     ) {
         let Some(declared) = horizon_client::block_entity_types::type_for(block_name) else {
+            if let Some(
+                name @ ("minecraft:sign"
+                | "minecraft:hanging_sign"
+                | "minecraft:skull"
+                | "minecraft:banner"
+                | "minecraft:end_gateway"),
+            ) = kind_name
+                && let horizon_core::nbt::Tag::Compound(fields) = tag
+                && !fields.is_empty()
+                && (create || self.world.block_entities.contains_key(&pos.into()))
+                && let Some(entity) =
+                    crate::game::Game::decode_remote_block_entity(pos, name, fields)
+                && entity.fits(block_name)
+            {
+                self.world.block_entities.insert(pos.into(), entity);
+            }
             return;
         };
         // A water cauldron's holder exists only once data of its declared type arrives, as in
@@ -283,7 +314,7 @@ impl ViewedWorld {
         self.world.mark_block_dirty(pos[0], pos[1], pos[2]);
     }
 
-    /// Puts a resident column's cached mod block entities into `self.world.block_entities`, as
+    /// Puts a resident column's visual and mod block entities into `self.world.block_entities`, as
     /// the player's level loads them from its chunk packet.
     pub(super) fn install_chunk_mod_block_entities(
         &mut self,
@@ -395,6 +426,25 @@ pub(in crate::game) enum Binding {
 }
 
 impl ViewedWorlds {
+    pub(in crate::game) fn keys(&self) -> impl Iterator<Item = mod_api::DimensionKey> + '_ {
+        self.worlds.values().map(|(_, w)| w.key)
+    }
+
+    /// The new atlas changes the meaning of sprite indices, including for lingering levels.
+    pub(in crate::game) fn reload_viewed_packs<'a>(
+        &mut self,
+        packed: impl Fn(&str) -> Option<&'a horizon_client::environment::Environment>,
+    ) {
+        self.meshing = None;
+        for (_, world) in self.worlds.values_mut().chain(self.left.iter_mut()) {
+            world.entities.clear_models();
+            world.needles = Arc::default();
+            if let Some(environment) = &mut world.environment {
+                environment.reload_packs(&world.level, packed(&world.level));
+            }
+        }
+    }
+
     /// A viewed lid stays non-sturdy through its closing animation. No local entities are pushed.
     pub(in crate::game) fn tick_shulkers(
         &mut self,
@@ -491,6 +541,7 @@ impl ViewedWorlds {
     /// Drops every world: a Login, a Respawn or a new configuration phase. The epochs go on.
     pub(in crate::game) fn clear(&mut self) {
         self.meshing = None;
+        self.wanted.clear();
         for (_, (_, world)) in self.worlds.drain() {
             free(world);
         }
@@ -521,6 +572,7 @@ impl ViewedWorlds {
         }
     }
     fn forget_sections(&mut self, world: &ViewedWorld) {
+        self.wanted.remove(&world.key);
         if let Some(meshing) = &mut self.meshing {
             meshing.forget(world.id);
         }

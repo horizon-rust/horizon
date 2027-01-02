@@ -15,6 +15,7 @@ pub(super) mod general;
 mod interaction_actions;
 mod interaction_prediction;
 mod level_format;
+pub(in crate::game) use level_format::LevelEnvironment;
 mod raw_ingress;
 mod recipe_properties;
 mod use_item;
@@ -1054,6 +1055,7 @@ mod screens;
 mod skins;
 mod tick;
 mod tick_entities;
+pub(in crate::game) use tick_entities::walk_animation;
 mod use_prediction;
 mod vehicle_interpolation;
 mod wire;
@@ -2478,6 +2480,12 @@ pub(super) struct DetachedMenu {
 }
 
 impl Remote {
+    pub(in crate::game) fn viewed_skin(&self, uuid: u128) -> Option<(&str, bool)> {
+        self.skins
+            .get(&uuid)
+            .map(|name| (name.as_str(), self.skin_slim.contains(&uuid)))
+    }
+
     pub(in crate::game) fn state_id_for(&self, container: i32) -> i32 {
         if container == 0 {
             self.inventory_state_id

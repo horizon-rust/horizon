@@ -686,10 +686,13 @@ impl Game<'_> {
         self.mods.root_feature_flags = root_feature_flags;
         self.falling_vertices.get_mut().clear();
         self.pack = pack;
-        if let Some(remote) = &mut self.remote
-            && let Some(env) = &mut remote.level_environment
-        {
-            env.reload_packs(&remote.level, self.pack.environment_of(&remote.level));
+        if let Some(remote) = &mut self.remote {
+            if let Some(env) = &mut remote.level_environment {
+                env.reload_packs(&remote.level, self.pack.environment_of(&remote.level));
+            }
+            remote
+                .viewed
+                .reload_viewed_packs(|level| self.pack.environment_of(level));
         }
         self.settings.leaf_culling_support = Some(self.pack.leaf_culling.clone());
         let skip = self

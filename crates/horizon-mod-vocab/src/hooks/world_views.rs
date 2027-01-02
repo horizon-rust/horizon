@@ -38,18 +38,18 @@ views took before views had parents). Nothing is left out without a word: `push`
 range (`ClipPlane`: a normal `[x, y, z]` of zero, a value or its scaled or camera-relative form not finite, as f32
 too, or the camera not behind it), an `id` already pushed this frame (`DuplicateId`), a parent not pushed before
 it, refused, or the view itself (`MissingParent`, so a refused view's children are refused too), depth 6
-(`TooDeep`; never clamped), a ninth view (`TooMany`) and a view past the pixel budget (`PixelBudget`, with its
-pixels and those left) and a view of a level other than the player's own (`Level`: `with_level` names a level
-by a handle; `None` and the player's own level draw, an open viewed level, a stale handle, a closed or never open
-level are refused, as viewed levels are not drawn yet). Views taken for a frame that turns out to be a title or loading screen's are refused
+(`TooDeep`; never clamped), a ninth view (`TooMany`), a view past the pixel budget (`PixelBudget`, with its
+pixels and those left) or a stale, closed or unopened level (`Level`). `with_level(None)` and the player's own
+handle draw the player's level. `with_level(Some(level))` also accepts a handle from `host.level(dimension)`
+for another level the server has opened for viewing. Views taken for a title or loading screen are refused
 afterwards (`TitleScreen`). Each refusal is logged once: the first time a view of that `id` is refused for that
 reason.
 
 There is no Wire form: `world_views`, `world_view_drawn` and their types are native-only, since the renderer they
 come from refuses to build for wasm.
 
-Each view is drawn after the frame's world with the terrain it sees (solid and translucent), the frame's sky colour,
-fog and entities (block entities too), from its own camera and with its own frustum; then `world_view_drawn` hands
+Each view is drawn after the frame's world with the terrain it sees (solid and translucent), its level's sky colour,
+fog, light and entities, from its own camera and with its own frustum. Then `world_view_drawn` hands
 it back as a `WorldViewDrawn`: its `id`, `parent` and `nesting_depth` (1 for a view with no parent), `color` (`color_format`, the world's light as `WorldDrawn::color` holds it,
 before the tone curve, without the hand, the HUD or the frame's post passes), `depth` (Depth32Float, reversed),
 `view_proj` (the world relative to the view's `camera`, to its clip space, as the picture and `depth` were drawn:
@@ -61,10 +61,11 @@ freed. Views draw before `world_drawn`, which can put them into the frame's pict
 
 A view sees what lies in its own frustum within the render distance of its camera: it lists the loaded sections its
 frustum takes in itself (the clip plane is its near plane), without the caves, occlusion or faces turned away, and
-its translucent sections go back to front from its camera (within one, the quads keep the player camera's order).
+its translucent sections go back to front from its camera. Within a section, quads keep the player camera's
+order in the player's level and sort from the view's camera in other levels.
 The player's camera keeps all of its culling, GPU culling too, so the frame's own picture and draws stay as they
 were; each view costs one more pass over the loaded columns and its own draws. The entities and block entities the
-frame builds are those the player's camera or a view sees. A view draws no sun, moon, stars, clouds, particles,
+frame builds are those the player's camera or a view of that level sees. A view draws no sun, moon, stars, clouds, particles,
 weather, block outline or hand, and none of a shader pack's passes. A frame without views costs nothing more: while
 no mod listens to `world_views` it is not called.
 

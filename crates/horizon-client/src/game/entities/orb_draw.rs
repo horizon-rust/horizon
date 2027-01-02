@@ -134,41 +134,54 @@ impl Game<'_> {
             let Some(r) = sprite else {
                 return;
             };
-            let icon = o.icon();
-            let (du, dv) = ((r.u1 - r.u0) / 4.0, (r.v1 - r.v0) / 4.0);
-            let (u0, v0) = (r.u0 + (icon % 4) as f32 * du, r.v0 + (icon / 4) as f32 * dv);
-            let t = (o.age as f32 + partial) / 2.0;
-            let red = ((t.sin() + 1.0) * 0.5 * 255.0) as u32;
-            let blue = (((t + 4.188_79).sin() + 1.0) * 0.1 * 255.0) as u32;
-            let color = 0x8000_0000 | blue << 16 | 255 << 8 | red;
-            // `ExperienceOrbRenderer.submit`: the quad runs from
-            // (-0.5, -0.25) to (0.5, 0.75) and is scaled by 0.3, so the
-            // sprite hangs a quarter of its height below the orb's centre.
-            let s = horizon_client::entities::ORB_QUAD_SCALE;
-            for (k, uv) in horizon_client::entities::ORB_QUAD.iter().zip([
-                [u0, v0 + dv],
-                [u0 + du, v0 + dv],
-                [u0 + du, v0],
-                [u0, v0],
-            ]) {
-                let v = c + right * (k[0] * s) + up * (k[1] * s);
-                out.push(Vertex {
-                    normal: [0; 4],
-                    pos: v.to_array(),
-                    uv,
-                    // ExperienceOrbRenderer: `RenderTypes.entityTranslucent`; in HDR
-                    // output the orbs shine (entity.wgsl hdr_entity_mark).
-                    layer: horizon_client::gfx::OIT_ENTITY
-                        | u32::from(horizon_client::mesher::VERY_BRIGHT) << 16,
-                    color,
-                    light: packed,
-
-                    glint_uv: [0.0, 0.0],
-                });
-            }
+            orb_vertices(o, r, c, [right, up], partial, packed, out);
             // Each orb is a run of its own: the group's mark reaches only the first.
             self.mark_entity_material(out.len() - 4, "minecraft:experience_orb", false);
             self.lit_entity(out.len() - 4..out.len());
         }
+    }
+}
+
+/// The same billboard in any view, with the right and up vectors of that camera.
+pub(super) fn orb_vertices(
+    o: &ExperienceOrb,
+    r: horizon_client::hud::Rect,
+    c: glam::Vec3,
+    [right, up]: [glam::Vec3; 2],
+    partial: f32,
+    packed: u32,
+    out: &mut Vec<Vertex>,
+) {
+    let icon = o.icon();
+    let (du, dv) = ((r.u1 - r.u0) / 4.0, (r.v1 - r.v0) / 4.0);
+    let (u0, v0) = (r.u0 + (icon % 4) as f32 * du, r.v0 + (icon / 4) as f32 * dv);
+    let t = (o.age as f32 + partial) / 2.0;
+    let red = ((t.sin() + 1.0) * 0.5 * 255.0) as u32;
+    let blue = (((t + 4.188_79).sin() + 1.0) * 0.1 * 255.0) as u32;
+    let color = 0x8000_0000 | blue << 16 | 255 << 8 | red;
+    // `ExperienceOrbRenderer.submit`: the quad runs from
+    // (-0.5, -0.25) to (0.5, 0.75) and is scaled by 0.3, so the
+    // sprite hangs a quarter of its height below the orb's centre.
+    let s = horizon_client::entities::ORB_QUAD_SCALE;
+    for (k, uv) in horizon_client::entities::ORB_QUAD.iter().zip([
+        [u0, v0 + dv],
+        [u0 + du, v0 + dv],
+        [u0 + du, v0],
+        [u0, v0],
+    ]) {
+        let v = c + right * (k[0] * s) + up * (k[1] * s);
+        out.push(Vertex {
+            normal: [0; 4],
+            pos: v.to_array(),
+            uv,
+            // ExperienceOrbRenderer: `RenderTypes.entityTranslucent`; in HDR
+            // output the orbs shine (entity.wgsl hdr_entity_mark).
+            layer: horizon_client::gfx::OIT_ENTITY
+                | u32::from(horizon_client::mesher::VERY_BRIGHT) << 16,
+            color,
+            light: packed,
+
+            glint_uv: [0.0, 0.0],
+        });
     }
 }

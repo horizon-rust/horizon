@@ -116,6 +116,9 @@ impl Game<'_> {
         let clock = default_clock(r, &r.dimension);
         let mut kept = ViewedWorld::new(r.level.clone(), r.chunk_format.clone(), clock, world, cap);
         kept.nether_shading = self.streaming.nether_shading;
+        kept.facts = r.level_facts.clone();
+        kept.environment = r.level_environment.take();
+        kept.flat = r.flat;
         r.viewed.hold_left(slot, kept);
     }
 

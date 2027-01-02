@@ -102,14 +102,7 @@ impl Game<'_> {
         if entity.id() != name || fields.is_empty() && !matches!(entity, BlockEntity::Conduit(_)) {
             return;
         }
-        let mut full = fields.clone();
-        full.insert("id".into(), Tag::String(name.into()));
-        for (k, v) in ["x", "y", "z"].into_iter().zip(pos) {
-            full.insert(k.into(), Tag::Int(v));
-        }
-        if let Some((_, mut loaded)) =
-            horizon_client::save::decode_block_entity(&Tag::Compound(full))
-        {
+        if let Some(mut loaded) = Self::decode_remote_block_entity(pos, name, fields) {
             keep_client_state(self.world.block_entities.get(&key), &mut loaded);
             let command_block = matches!(loaded, BlockEntity::CommandBlock(_));
             self.world.block_entities.insert(key, loaded);
@@ -125,6 +118,20 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
+    /// Reconstruct the save tag from the type and position carried outside the update tag.
+    pub(in crate::game) fn decode_remote_block_entity(
+        pos: [i32; 3],
+        name: &str,
+        fields: &horizon_core::nbt::Compound,
+    ) -> Option<BlockEntity> {
+        let mut full = fields.clone();
+        full.insert("id".into(), Tag::String(name.into()));
+        for (k, v) in ["x", "y", "z"].into_iter().zip(pos) {
+            full.insert(k.into(), Tag::Int(v));
+        }
+        horizon_client::save::decode_block_entity(&Tag::Compound(full)).map(|(_, entity)| entity)
+    }
+
     pub(in crate::game) fn remote_block_entity_packet(
         &mut self,
         p: horizon_protocol::packets::play::BlockEntityData,

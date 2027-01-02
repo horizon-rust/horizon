@@ -43,9 +43,12 @@ impl Default for Sections {
 }
 
 impl Sections {
-    /// Whether a world view is asked for.
+    /// Whether a view draws the player's sections. Other levels never wake these meshes.
     pub(super) fn any_view(&self) -> bool {
-        !self.views.views().is_empty()
+        self.views
+            .views()
+            .iter()
+            .any(|v| self.views.viewed(v).is_none())
     }
     /// The views mods ask for (`native_render::world_views`) that a device whose textures are at
     /// most `max_side` pixels a side draws, the views seen in a view before it; none, and no
@@ -136,10 +139,19 @@ impl Sections {
     }
 }
 
+impl native_render::WorldView {
+    /// Frustum relative to this camera, including the clip plane.
+    pub fn frustum(&self, far: f32) -> Frustum {
+        Frustum::new(frustum(
+            ViewCamera::new(self, self.camera, far).own_view_proj,
+        ))
+    }
+}
+
 /// The sections of `sections` that `view` sees within `radius` chunks of its own camera, with its
 /// own frustum and nothing more, nearest its camera first, into `out`; their origins relative to
 /// the frame's camera, `frame_camera`. `far`: the frame's far plane.
-fn view_sections<T>(
+pub(super) fn view_sections<T>(
     sections: &resident::Resident<T>,
     view: &native_render::WorldView,
     frame_camera: DVec3,
@@ -147,9 +159,7 @@ fn view_sections<T>(
     radius: i32,
     out: &mut Vec<resident::Visible>,
 ) {
-    let own = Frustum::new(frustum(
-        ViewCamera::new(view, view.camera, far).own_view_proj,
-    ));
+    let own = view.frustum(far);
     sections.visible(view.camera, radius, &own, |_| true, |_, _| false, out);
     for v in out.iter_mut() {
         v.origin = resident::origin(v.key, sections.min_y(), frame_camera)
@@ -163,15 +173,39 @@ impl Renderer {
     /// `section_draws`).
     pub fn world_view_draws(&self) -> usize {
         let draws = &self.world_views.sections.draws;
-        draws
-            .iter()
-            .map(|[solid, _, end]| (end - solid) as usize)
-            .sum()
+        self.world_views.viewed.draws
+            + draws
+                .iter()
+                .map(|[solid, _, end]| (end - solid) as usize)
+                .sum::<usize>()
     }
     /// The player's own level this frame, as the game resolved it (`Game::client_own_level`),
     /// which a view naming a level is compared with: set before the views are asked for.
     pub fn set_world_view_own_level(&mut self, own_level: Option<mod_api::LevelRef>) {
+        self.world_views.viewed.scenes.clear();
         self.world_views.sections.views.set_own_level(own_level);
+    }
+
+    /// The other levels open in the same client epoch as the player's level.
+    pub fn set_world_view_open_levels(
+        &mut self,
+        keys: impl Iterator<Item = mod_api::DimensionKey>,
+    ) {
+        if native_render::world_views_hooked() {
+            self.world_views.sections.views.set_open_levels(keys);
+        }
+    }
+
+    /// Accepted views into other levels, after ordering parents and children.
+    pub fn viewed_views(
+        &self,
+    ) -> impl Iterator<Item = (usize, mod_api::DimensionKey, native_render::WorldView)> + '_ {
+        let views = &self.world_views.sections.views;
+        views
+            .views()
+            .iter()
+            .enumerate()
+            .filter_map(|(k, view)| Some((k, views.viewed(view)?, *view)))
     }
     /// The frusta `render` will cull with for `camera`: the camera's `frustum` and those of the
     /// world views, which it asks the mods for here, once a frame (`render` draws these).
@@ -190,6 +224,7 @@ impl Renderer {
             .views
             .views()
             .iter()
+            .filter(|v| sections.views.viewed(v).is_none())
             .map(|v| Frustum::new(super::frustum(ViewCamera::new(v, camera, far).view_proj)));
         let seen = JoinedFrusta::new(frustum, views);
         sections.seen = Some(seen);
@@ -224,13 +259,35 @@ impl Renderer {
         } else if !sections.asked {
             sections.ask(self.world_view_side, cube);
         }
+        if frame.title {
+            self.world_views.viewed.finish_frame();
+        }
         sections.asked = false;
         let views = sections.views.views();
+        self.world_views.viewed.draws = 0;
         for (k, out) in sections.visible.iter_mut().enumerate() {
             out.clear();
             if let Some(view) = views.get(k) {
-                let (camera, far) = (frame.camera, frame.depth_far);
-                view_sections(&self.sections, view, camera, far, radius, out);
+                if sections.views.viewed(view).is_some() {
+                    if let Some(scene) = self
+                        .world_views
+                        .viewed
+                        .scenes
+                        .iter_mut()
+                        .find(|s| s.index == k)
+                    {
+                        scene.walk(view, frame, radius);
+                    }
+                } else {
+                    view_sections(
+                        &self.sections,
+                        view,
+                        frame.camera,
+                        frame.depth_far,
+                        radius,
+                        out,
+                    );
+                }
             }
         }
         let visible = std::mem::take(&mut self.world_views.sections.visible);

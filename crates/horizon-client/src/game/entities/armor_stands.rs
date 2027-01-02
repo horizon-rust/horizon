@@ -4,7 +4,7 @@
 //! the default pose, the hit wobble and humanoid armor layers.
 use super::entity::Entity;
 use super::{Game, InteractTarget};
-use horizon_assets::resource_source::ResourceSource;
+use horizon_assets::{item_model::LevelState, resource_source::ResourceSource};
 use horizon_client::{
     Result,
     cit::{Hand, Kind, Rule},

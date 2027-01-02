@@ -1,6 +1,46 @@
 use super::*;
 
 impl BlockEntityRenderer {
+    /// Emit the ordinary world models into the view's own vertex stream, including
+    /// closed chests, still skulls, sign text and animated banners. The screen's
+    /// static sections, sign cache and prepared instances are keyed by position
+    /// alone and must never be populated or read for another level.
+    pub fn render_viewed<'a>(
+        &self,
+        scene: &Scene,
+        blocks: impl Iterator<Item = &'a ([i32; 3], u32)>,
+        out: &mut Vec<Vertex>,
+        max_vertices: usize,
+    ) {
+        let shapes = self.shapes();
+        let lights = diffuse_lights(scene.nether);
+        for &(pos, state) in blocks {
+            let kind = self.kind(state);
+            let distance = if matches!(kind, Kind::EndGateway { .. }) {
+                256.0
+            } else {
+                VIEW_DISTANCE
+            };
+            let center = DVec3::from_array(pos.map(f64::from)) + 0.5;
+            if center.distance_squared(scene.camera) > distance * distance
+                || scene.world.block(pos[0], pos[1], pos[2]).0 != state
+                || !self.is_dynamic_visible(scene, &shapes, pos, state, kind, None)
+            {
+                continue;
+            }
+            let before = out.len();
+            let base = Mat4::from_translation(camera_relative(pos, scene.camera));
+            let packed = scene.world.light(pos[0], pos[1], pos[2]);
+            self.render_one(
+                &shapes, scene, pos, kind, base, packed, lights, false, true, out,
+            );
+            if out.len() > max_vertices {
+                out.truncate(before);
+                break;
+            }
+        }
+    }
+
     /// One block entity at `pos` drawn under `base` with the given packed light
     /// (the parity fixture's entry point).
     pub fn render_block(

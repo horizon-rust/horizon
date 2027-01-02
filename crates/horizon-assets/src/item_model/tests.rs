@@ -893,3 +893,58 @@ fn canonical_identifier_fast_path_matches_identifier_codec() {
         }
     }
 }
+
+#[test]
+fn viewed_clocks_do_not_share_the_main_levels_wobble() {
+    let clock = ClientItem::from_json(
+        r#"{"model":{
+            "type":"minecraft:range_dispatch","property":"minecraft:time","source":"daytime",
+            "fallback":{"type":"minecraft:model","model":"test:zero"},
+            "entries":[
+                {"threshold":0.01,"model":{"type":"minecraft:model","model":"test:forward"}},
+                {"threshold":0.9,"model":{"type":"minecraft:model","model":"test:backward"}}
+            ]
+        }}"#,
+    )
+    .unwrap();
+    let mut models = ItemModels::default();
+    models.definitions.insert("test:clock".into(), clock);
+    Arc::make_mut(&mut models.prototypes).insert(
+        "test:clock".into(),
+        json!({"minecraft:item_model": "test:clock"}),
+    );
+    let owner = OwnerState {
+        entity_type: "minecraft:item_frame".into(),
+        ..Default::default()
+    };
+    let stack = StackView::new("test:clock", 1);
+    let resolve = |level: &LevelState| {
+        let context = Context {
+            display: DisplayContext::Fixed,
+            owner: Some(&owner),
+            level: Some(level),
+            seed: 1,
+        };
+        let resolved = models.resolve(&stack, &context, &NoEnv);
+        let LayerContent::Model { model } = &resolved.layers[0].content else {
+            panic!("clock model")
+        };
+        model.clone()
+    };
+    let main = LevelState {
+        game_time: 42,
+        sun_angle: 90.0,
+        ..Default::default()
+    };
+    let viewed = LevelState {
+        needles: Some(Arc::default()),
+        game_time: 42,
+        sun_angle: 270.0,
+        ..Default::default()
+    };
+    // A quarter turn in opposite directions from zero. The first step in
+    // either direction must be independent of which camera drew first.
+    assert_eq!(resolve(&main), "test:forward");
+    assert_eq!(resolve(&viewed), "test:backward");
+    assert_eq!(resolve(&main), "test:forward");
+}

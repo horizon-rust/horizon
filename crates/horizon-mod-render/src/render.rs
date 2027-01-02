@@ -245,7 +245,7 @@ pub use horizon_client_render::render_views::{
     WorldViewRefusal, WorldViewRefusalReason,
 };
 
-/// A view of the world a mod asks for ([`world_views`]): the same world, drawn again from a
+/// A view of the world a mod asks for ([`world_views`]): a level drawn from a
 /// camera of its own into a target of its own (a camera monitor, a second camera's preview, a
 /// still for a film strip).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -340,11 +340,10 @@ impl WorldView {
         }
     }
 
-    /// Draws the level `level`, a handle from `host.level(dimension)`: `None` is the player's
-    /// own level, and so is a handle naming it. Viewed levels are not drawn yet: a view of any
-    /// other level, an open viewed one, one whose handle is stale (its epoch changed) or one
-    /// closed or never open, is refused as [`WorldViewRefusalReason::Level`]. The handle is
-    /// resolved once a frame, so a handle that goes stale is refused from the next frame on.
+    /// Draws the level named by a handle from `host.level(dimension)`. Both `None` and the
+    /// player's own handle draw the player's level. Another level draws its own terrain as
+    /// it meshes, with that level's entities, sky, fog and light. The handle is resolved
+    /// each frame. A stale, closed or unopened level is refused as [`WorldViewRefusalReason::Level`].
     pub fn with_level(self, level: Option<LevelRef>) -> Self {
         Self { level, ..self }
     }

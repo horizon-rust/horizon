@@ -1,6 +1,6 @@
 # Chunk areas for a player
 
-A server mod can keep squares of chunks loaded, or ticking, for one player, in any level, and the engine sends them to that player's client. This is what a portal that shows another place needs, as Immersive Portals' `ChunkLoader` does. A level besides the player's own reaches only a Horizon client that can view it; it keeps that level's chunks and updates beside its own world, and nothing is drawn yet.
+A server mod can keep squares of chunks loaded, or ticking, for one player, in any level, and the engine sends them to that player's client. This is what a portal that shows another place needs, as Immersive Portals' `ChunkLoader` does. A level besides the player's own reaches only a Horizon client that can view it; it keeps that level's chunks and updates beside its own world. A native mod can show it in a [world view](../client/client-effects.md#drawing-a-second-world-camera).
 
 ```rust,ignore
 let nether = host.level("minecraft:the_nether").expect("the server has the Nether");

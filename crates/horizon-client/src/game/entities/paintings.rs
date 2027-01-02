@@ -713,152 +713,167 @@ impl Game<'_> {
             }) {
                 return;
             }
-            let Some(v) = self.painting_variants().get(&p.variant) else {
-                return;
-            };
-            key.clear();
-            key.push_str(&sprite_key(&v.asset));
-            let Some(front) = sprites.get(key.as_str()).copied() else {
-                return;
-            };
-            let (lo, hi) = p.bounds();
-            let c = glam::DVec3::new(
-                (lo[0] + hi[0]) / 2.0,
-                (lo[1] + hi[1]) / 2.0,
-                (lo[2] + hi[2]) / 2.0,
-            ) - camera;
-            let s = p.step().map(f64::from);
-            let l = p.left().map(f64::from);
-            let out_dir = glam::DVec3::new(s[0], 0.0, s[2]);
-            // The viewer's right is the painting's left.
-            let right = glam::DVec3::new(l[0], 0.0, l[2]);
-            let up = glam::DVec3::Y;
-            let (hw, hh, d) = (
-                f64::from(p.width) / 2.0,
-                f64::from(p.height) / 2.0,
-                1.0 / 32.0,
-            );
             let entity_start = out.len();
-            let mut quad =
-                |corners: [glam::DVec3; 4], normal: glam::DVec3, uv: [[f32; 2]; 4], shade: f32| {
-                    // Back faces are culled, as the entity pipeline culls them: inside the
-                    // painting's box nothing of it shows. `corners` are relative to the camera.
-                    if !faces_camera(&corners, normal) {
-                        return;
-                    }
-                    let k = (255.0 * shade) as u32;
-                    let color = 0xFF00_0000 | k << 16 | k << 8 | k;
-                    for (p, uv) in corners.iter().zip(uv) {
-                        out.push(Vertex {
-                            normal: [0; 4],
-                            pos: p.as_vec3().to_array(),
-                            uv,
-                            layer: 0,
-                            color,
-                            light: packed,
+            if !self.painting_vertices(p, &self.world, camera, key, back, packed, out) {
+                return;
+            }
+            self.finish_lit_entity(culling, p, out, entity_start);
+        }
+    }
+    /// The backing blocks and camera are from the same world as the painting.
+    pub(super) fn painting_vertices(
+        &self,
+        p: &Painting,
+        world: &horizon_client::world::World,
+        camera: glam::DVec3,
+        key: &mut String,
+        back: horizon_client::hud::Rect,
+        packed: u32,
+        out: &mut Vec<Vertex>,
+    ) -> bool {
+        let Some(v) = self.painting_variants().get(&p.variant) else {
+            return false;
+        };
+        key.clear();
+        key.push_str(&sprite_key(&v.asset));
+        let Some(front) = self.gui.atlas.sprites.get(key.as_str()).copied() else {
+            return false;
+        };
+        let (lo, hi) = p.bounds();
+        let c = glam::DVec3::new(
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ) - camera;
+        let s = p.step().map(f64::from);
+        let l = p.left().map(f64::from);
+        let out_dir = glam::DVec3::new(s[0], 0.0, s[2]);
+        // The viewer's right is the painting's left.
+        let right = glam::DVec3::new(l[0], 0.0, l[2]);
+        let up = glam::DVec3::Y;
+        let (hw, hh, d) = (
+            f64::from(p.width) / 2.0,
+            f64::from(p.height) / 2.0,
+            1.0 / 32.0,
+        );
+        let mut quad =
+            |corners: [glam::DVec3; 4], normal: glam::DVec3, uv: [[f32; 2]; 4], shade: f32| {
+                // Back faces are culled, as the entity pipeline culls them: inside the
+                // painting's box nothing of it shows. `corners` are relative to the camera.
+                if !faces_camera(&corners, normal) {
+                    return;
+                }
+                let k = (255.0 * shade) as u32;
+                let color = 0xFF00_0000 | k << 16 | k << 8 | k;
+                for (p, uv) in corners.iter().zip(uv) {
+                    out.push(Vertex {
+                        normal: [0; 4],
+                        pos: p.as_vec3().to_array(),
+                        uv,
+                        layer: 0,
+                        color,
+                        light: packed,
 
-                            glint_uv: [0.0, 0.0],
-                        });
-                    }
-                };
-            let full = |r: horizon_client::hud::Rect| {
-                [[r.u0, r.v1], [r.u1, r.v1], [r.u1, r.v0], [r.u0, r.v0]]
+                        glint_uv: [0.0, 0.0],
+                    });
+                }
             };
-            let f = c + out_dir * d;
-            quad(
-                [
-                    f - right * hw - up * hh,
-                    f + right * hw - up * hh,
-                    f + right * hw + up * hh,
-                    f - right * hw + up * hh,
-                ],
-                out_dir,
-                full(front),
-                1.0,
-            );
-            let b = c - out_dir * d;
-            let back_corners = [
-                b + right * hw - up * hh,
-                b - right * hw - up * hh,
-                b - right * hw + up * hh,
-                b + right * hw + up * hh,
-            ];
-            if faces_camera(&back_corners, -out_dir) {
-                let world_b = c + camera - out_dir * (d + 0.5);
-                let ext = right.abs() * hw + up.abs() * hh;
-                let blo = world_b - ext + glam::DVec3::splat(1.0e-7);
-                let bhi = world_b + ext - glam::DVec3::splat(1.0e-7);
-                let mut backing_opaque = true;
-                'backing: for x in blo.x.floor() as i32..=bhi.x.floor() as i32 {
-                    for y in blo.y.floor() as i32..=bhi.y.floor() as i32 {
-                        for z in blo.z.floor() as i32..=bhi.z.floor() as i32 {
-                            if !horizon_client_gameplay::occlusion_culling::opaque(
-                                self.res.facts().get(self.world.block(x, y, z)),
-                            ) {
-                                backing_opaque = false;
-                                break 'backing;
-                            }
+        let full =
+            |r: horizon_client::hud::Rect| [[r.u0, r.v1], [r.u1, r.v1], [r.u1, r.v0], [r.u0, r.v0]];
+        let f = c + out_dir * d;
+        quad(
+            [
+                f - right * hw - up * hh,
+                f + right * hw - up * hh,
+                f + right * hw + up * hh,
+                f - right * hw + up * hh,
+            ],
+            out_dir,
+            full(front),
+            1.0,
+        );
+        let b = c - out_dir * d;
+        let back_corners = [
+            b + right * hw - up * hh,
+            b - right * hw - up * hh,
+            b - right * hw + up * hh,
+            b + right * hw + up * hh,
+        ];
+        if faces_camera(&back_corners, -out_dir) {
+            let world_b = c + camera - out_dir * (d + 0.5);
+            let ext = right.abs() * hw + up.abs() * hh;
+            let blo = world_b - ext + glam::DVec3::splat(1.0e-7);
+            let bhi = world_b + ext - glam::DVec3::splat(1.0e-7);
+            let mut backing_opaque = true;
+            'backing: for x in blo.x.floor() as i32..=bhi.x.floor() as i32 {
+                for y in blo.y.floor() as i32..=bhi.y.floor() as i32 {
+                    for z in blo.z.floor() as i32..=bhi.z.floor() as i32 {
+                        if !horizon_client_gameplay::occlusion_culling::opaque(
+                            self.res.facts().get(world.block(x, y, z)),
+                        ) {
+                            backing_opaque = false;
+                            break 'backing;
                         }
                     }
                 }
-                if !backing_opaque {
-                    quad(back_corners, -out_dir, full(back), 0.8);
-                }
             }
-            // Edges: a one-pixel strip of the back texture.
-            let strip = [
-                [back.u0, back.v0 + (back.v1 - back.v0) / 16.0],
-                [back.u1, back.v0 + (back.v1 - back.v0) / 16.0],
-                [back.u1, back.v0],
-                [back.u0, back.v0],
-            ];
-            let (t, bt) = (up * hh, -up * hh);
-            quad(
-                [
-                    b + t + right * hw,
-                    b + t - right * hw,
-                    f + t - right * hw,
-                    f + t + right * hw,
-                ],
-                up,
-                strip,
-                1.0,
-            );
-            quad(
-                [
-                    f + bt + right * hw,
-                    f + bt - right * hw,
-                    b + bt - right * hw,
-                    b + bt + right * hw,
-                ],
-                -up,
-                strip,
-                0.5,
-            );
-            quad(
-                [
-                    b - right * hw - up * hh,
-                    f - right * hw - up * hh,
-                    f - right * hw + up * hh,
-                    b - right * hw + up * hh,
-                ],
-                -right,
-                strip,
-                0.6,
-            );
-            quad(
-                [
-                    f + right * hw - up * hh,
-                    b + right * hw - up * hh,
-                    b + right * hw + up * hh,
-                    f + right * hw + up * hh,
-                ],
-                right,
-                strip,
-                0.6,
-            );
-            self.finish_lit_entity(culling, p, out, entity_start);
+            if !backing_opaque {
+                quad(back_corners, -out_dir, full(back), 0.8);
+            }
         }
+        // Edges: a one-pixel strip of the back texture.
+        let strip = [
+            [back.u0, back.v0 + (back.v1 - back.v0) / 16.0],
+            [back.u1, back.v0 + (back.v1 - back.v0) / 16.0],
+            [back.u1, back.v0],
+            [back.u0, back.v0],
+        ];
+        let (t, bt) = (up * hh, -up * hh);
+        quad(
+            [
+                b + t + right * hw,
+                b + t - right * hw,
+                f + t - right * hw,
+                f + t + right * hw,
+            ],
+            up,
+            strip,
+            1.0,
+        );
+        quad(
+            [
+                f + bt + right * hw,
+                f + bt - right * hw,
+                b + bt - right * hw,
+                b + bt + right * hw,
+            ],
+            -up,
+            strip,
+            0.5,
+        );
+        quad(
+            [
+                b - right * hw - up * hh,
+                f - right * hw - up * hh,
+                f - right * hw + up * hh,
+                b - right * hw + up * hh,
+            ],
+            -right,
+            strip,
+            0.6,
+        );
+        quad(
+            [
+                f + right * hw - up * hh,
+                b + right * hw - up * hh,
+                b + right * hw + up * hh,
+                f + right * hw + up * hh,
+            ],
+            right,
+            strip,
+            0.6,
+        );
+        true
     }
 }
 

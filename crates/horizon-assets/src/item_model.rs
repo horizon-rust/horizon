@@ -1145,9 +1145,30 @@ pub struct OwnerState {
     pub is_local_player: bool,
     pub last_death_location: Option<GlobalPos>,
 }
+/// Wobble histories of a simultaneously visible level. Baked properties are
+/// shared across levels, but their clocks and compass targets can disagree even
+/// on the same game tick. Dropped with the level or on a resource reload.
+#[derive(Debug, Default)]
+pub struct LevelNeedles(Mutex<BTreeMap<usize, Arc<NeedleState>>>);
+
+impl LevelNeedles {
+    fn get(&self, property: &NeedleState) -> Arc<NeedleState> {
+        // Each property lives in an Arc for the lifetime of the baked models.
+        let key = std::ptr::from_ref(property) as usize;
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_default()
+            .clone()
+    }
+}
+
 /// The `ClientLevel` an item is drawn in.
 #[derive(Clone, Debug, Default)]
 pub struct LevelState {
+    /// The main level uses the baked model's own state.
+    pub needles: Option<Arc<LevelNeedles>>,
     pub dimension: String,
     pub game_time: i64,
     /// `EnvironmentAttributes.SUN_ANGLE` at the owner, in degrees.
@@ -2071,6 +2092,8 @@ impl Resolve<'_> {
             TimeSource::Daytime => level.sun_angle / 360.0,
             TimeSource::MoonPhase => level.moon_phase as f32 / 8.0,
         };
+        let local = level.needles.as_ref().map(|needles| needles.get(state));
+        let state = local.as_deref().unwrap_or(state);
         let mut wobblers = state.0.lock().unwrap_or_else(|e| e.into_inner());
         let w = &mut wobblers[0];
         if w.should_update(wobble, level.game_time) {
@@ -2122,6 +2145,8 @@ impl Resolve<'_> {
                 dist.is_nan() || dist >= f64::from(1.0E-5_f32)
             }
         });
+        let local = level.needles.as_ref().map(|needles| needles.get(state));
+        let state = local.as_deref().unwrap_or(state);
         let mut wobblers = state.0.lock().unwrap_or_else(|e| e.into_inner());
         let game_time = level.game_time;
         let Some(target) = valid else {

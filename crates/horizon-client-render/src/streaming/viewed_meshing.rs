@@ -6,8 +6,8 @@
 //! wants each frame ([`ViewedLevel::wanted`]); a set lives while its level is wanted and
 //! [`VIEWED_LINGER`] after, and goes at once with its level.
 //!
-//! The sets are the meshes on the client's side; their copy into the renderer and their drawing
-//! are the next parts of arismoko/horizon#4187. Nothing here touches the player's world or its `Streaming`.
+//! A set owns the GPU copy of its meshes too. Nothing here touches the player's world or
+//! its `Streaming`.
 use super::{
     MeshSettings, Streaming, WorkerContext,
     mesh_job::{Faces, mesh_section},
@@ -228,6 +228,9 @@ impl Source for Jobs {
 struct LevelSet {
     /// The sections with something to draw, by section.
     meshes: FxHashMap<Section, SectionMesh>,
+    /// Allocated only for a level being drawn. Goes away with this generation of the set.
+    gpu: Option<Box<crate::gfx::ViewedSections>>,
+    min_y: i32,
     /// Sections being meshed, with their job's sequence: a section dirtied again or a column gone
     /// makes an older job's mesh stale.
     meshing: FxHashMap<Section, u64>,
@@ -239,7 +242,11 @@ impl LevelSet {
     /// Column `(x, z)` left the level: its sections leave the set.
     fn drop_column(&mut self, x: i32, z: i32, sections: usize) {
         for sy in 0..sections as i32 {
-            self.meshes.remove(&(x, sy, z));
+            if self.meshes.remove(&(x, sy, z)).is_some()
+                && let Some(gpu) = &mut self.gpu
+            {
+                gpu.changed((x, sy, z));
+            }
             self.meshing.remove(&(x, sy, z));
         }
     }
@@ -292,6 +299,28 @@ impl ViewedMeshing {
     pub fn sections(&self, id: u64) -> Option<impl Iterator<Item = (Section, &SectionMesh)>> {
         let set = self.sets.get(&id)?;
         Some(set.meshes.iter().map(|(&section, mesh)| (section, mesh)))
+    }
+
+    pub(crate) fn sync_gpu(
+        &mut self,
+        renderer: &crate::gfx::Renderer,
+        wanted: impl Fn(u64) -> bool,
+    ) {
+        let mut room = VIEWED_UPLOADS_PER_FRAME;
+        // A camera may return to a lingering set before the next mesh_frame. It must
+        // see any replacements or device changes before its first draw.
+        for (&id, set) in &mut self.sets {
+            if !wanted(id) {
+                continue;
+            }
+            set.gpu
+                .get_or_insert_default()
+                .sync(renderer, set.min_y, &set.meshes, &mut room);
+        }
+    }
+
+    pub(crate) fn gpu(&self, id: u64) -> Option<&crate::gfx::ViewedSections> {
+        self.sets.get(&id)?.gpu.as_deref()
     }
 
     /// Level `id` closed: its set goes now, with its queued jobs.
@@ -352,7 +381,10 @@ impl ViewedMeshing {
                     for column in columns {
                         world.dirty_sections.insert_column_mask(column, all);
                     }
-                    LevelSet::default()
+                    LevelSet {
+                        min_y: world.layout().min_y(),
+                        ..Default::default()
+                    }
                 });
                 set.unwanted_since = None;
             } else if let Some(set) = self.sets.get_mut(&level.id) {
@@ -388,6 +420,9 @@ impl ViewedMeshing {
                 continue;
             }
             set.meshing.remove(&meshed.section);
+            if let Some(gpu) = &mut set.gpu {
+                gpu.changed(meshed.section);
+            }
             let mesh = meshed.mesh;
             if mesh.solid.is_empty()
                 && mesh.translucent.is_empty()

@@ -1,7 +1,6 @@
 //! The entities of a viewed level (arismoko/horizon#3716, 9d): what its wrapped entity packets leave on the client,
 //! as `ClientPacketListener` handles them with that level current. They live in their viewed
-//! world only: nothing reaches the player's own entities, the renderer, sounds or a mod's hooks
-//! (drawing a viewed level is gap 13).
+//! world only. A model drawn in a world view never joins the player's entities.
 //!
 //! A server cannot fill the client's memory through them: a world keeps at most
 //! `viewed_levels::MAX_ENTITIES` entities, each with at most [`MAX_TABLE`] effects and as many
@@ -21,8 +20,10 @@ use horizon_protocol::{
 pub(in crate::game) const MAX_TABLE: usize = 256;
 
 /// One entity of a viewed level, as its packets left it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::game) struct ViewedEntity {
+    /// Only built for a visible mob or vehicle. Packet deltas update it in place.
+    pub(super) model: std::cell::OnceCell<std::cell::RefCell<super::entity_draw::CachedModel>>,
+    pub(super) ticks: std::cell::Cell<u32>,
     pub(in crate::game) uuid: u128,
     /// Its type's id in the `minecraft:entity_type` registry.
     pub(in crate::game) kind: i32,
@@ -54,8 +55,8 @@ impl ViewedEntity {
         self.values.get(&index).map(|(_, v)| v)
     }
 
-    /// Viewed levels have no mob tick. Ease a shulker's lid lazily from the
-    /// last change. Mth.approach moves by 0.05 until it holds the target.
+    /// Collisions must also work before the first draw creates a mob model.
+    /// Ease the lid lazily from the last change by 0.05 per tick (Mth.approach).
     /// Even the full -1.28 to 1.27 span settles within 64 steps.
     fn peek(&self, now: u64) -> f32 {
         let Some(Value::Byte(target)) = self.value(17) else {
@@ -76,7 +77,7 @@ impl ViewedEntity {
 /// A viewed world's entities, by id.
 #[derive(Default)]
 pub(in crate::game) struct ViewedEntities {
-    entities: FxHashMap<i32, ViewedEntity>,
+    pub(super) entities: FxHashMap<i32, ViewedEntity>,
     pub(super) ticks: u64,
 }
 
@@ -109,6 +110,8 @@ impl ViewedEntities {
                 self.entities.insert(
                     p.id,
                     ViewedEntity {
+                        model: Default::default(),
+                        ticks: Default::default(),
                         uuid: p.uuid,
                         kind: p.kind,
                         data: p.data,
@@ -167,6 +170,7 @@ impl ViewedEntities {
             // `handleTeleportEntity`: `PositionMoveRotation.calculateAbsolute` over where it is.
             C::TeleportEntity(p) => {
                 if let Some(e) = self.entities.get_mut(&p.id) {
+                    e.model.take();
                     let rel = |bit: i32, base: f64, v: f64| {
                         if p.relatives & bit != 0 { base + v } else { v }
                     };
@@ -184,6 +188,9 @@ impl ViewedEntities {
             C::SetEntityData(p) => {
                 if let Some(e) = self.entities.get_mut(&p.id) {
                     for (index, serializer, value) in p.values {
+                        if let Some(model) = e.model.get_mut() {
+                            model.get_mut().changed(index);
+                        }
                         if index == 17 && matches!(value, Value::Byte(_)) {
                             e.peek_start = (self.ticks, e.peek(self.ticks));
                         }
@@ -193,6 +200,9 @@ impl ViewedEntities {
             }
             C::SetEquipment(p) => {
                 if let Some(e) = self.entities.get_mut(&p.id) {
+                    if let Some(model) = e.model.get_mut() {
+                        model.get_mut().equipment = true;
+                    }
                     e.equipment.extend(p.slots);
                 }
             }
@@ -247,7 +257,7 @@ impl ViewedEntities {
                     e.effects.retain(|e| e.0 != p.effect);
                 }
             }
-            // Entity events and animations show something for a moment: drawing is gap 13.
+            // One-shot sounds and particles do not change the stored pose.
             _ => {}
         }
         Ok(())

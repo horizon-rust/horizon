@@ -1,0 +1,3 @@
+horizon-client game::viewed_worlds::draw::tests::viewed_models_take_their_own_light_and_metadata lib daily resources
+horizon-client game::viewed_worlds::draw::tests::a_nether_view_samples_its_dimension_above_the_roof lib daily resources
+horizon-client game::viewed_worlds::draw::tests::viewed_chest_draws_without_terrain_and_disappears_when_removed lib daily resources

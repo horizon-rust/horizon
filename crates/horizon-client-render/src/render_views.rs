@@ -1,5 +1,5 @@
 use glam::{DVec3, Mat4, Vec4};
-use mod_api::LevelRef;
+use mod_api::{DimensionKey, LevelRef};
 use std::fmt;
 
 /// The most world views ([`crate::render_slots::world_views`]) one frame draws.
@@ -17,7 +17,7 @@ pub const MAX_WORLD_VIEW_DEPTH: u32 = 5;
 pub const WORLD_VIEW_PIXEL_BUDGET: u64 =
     4 * MAX_WORLD_VIEW_SIDE as u64 * MAX_WORLD_VIEW_SIDE as u64;
 
-/// A view of the world a mod asks for ([`crate::render_slots::world_views`]): the same world, drawn again from a
+/// A view of the world a mod asks for ([`crate::render_slots::world_views`]): a level drawn from a
 /// camera of its own into a target of its own (a camera monitor, a second camera's preview, a
 /// still for a film strip).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,11 +110,10 @@ impl WorldView {
         }
     }
 
-    /// Draws the level `level`, a handle from `host.level(dimension)`: `None` is the player's own
-    /// level, and so is a handle naming it. Viewed levels are not drawn yet: a view of any other
-    /// level, an open viewed one, one whose handle is stale (its epoch changed) or one closed or
-    /// never open, is refused as [`WorldViewRefusalReason::Level`]. The handle is resolved once a
-    /// frame, so a handle that goes stale is refused from the next frame on.
+    /// Draws the level named by a handle from `host.level(dimension)`. Both `None` and the
+    /// player's own handle draw the player's level. Another level draws its own terrain as
+    /// it meshes, with that level's entities, sky, fog and light. The handle is resolved
+    /// each frame. A stale, closed or unopened level is refused as [`WorldViewRefusalReason::Level`].
     pub fn with_level(self, level: Option<LevelRef>) -> Self {
         Self { level, ..self }
     }
@@ -234,8 +233,7 @@ pub enum WorldViewRefusalReason {
     /// The frame turned out to be the title screen's or a loading screen's, which draw no view:
     /// refused after its push, which could not know.
     TitleScreen,
-    /// Its level ([`WorldView::with_level`]) is not the player's own: viewed levels are not drawn
-    /// yet, and a stale, closed or never open one is refused the same way.
+    /// Its level ([`WorldView::with_level`]) is stale, closed or unopened.
     Level,
 }
 
@@ -263,10 +261,7 @@ impl fmt::Display for WorldViewRefusal {
                 "its {pixels} pixels are over the {left} left of {WORLD_VIEW_PIXEL_BUDGET}"
             ),
             R::TitleScreen => write!(f, "the title or a loading screen draws no view"),
-            R::Level => write!(
-                f,
-                "its level is not the player's own, which is all that is drawn"
-            ),
+            R::Level => write!(f, "its level is stale, closed or unopened"),
         }
     }
 }
@@ -322,6 +317,8 @@ pub struct WorldViews {
     /// The player's own level this frame, which the game resolved before the views were asked
     /// for (its key and the client level's epoch); `None` before login.
     own_level: Option<LevelRef>,
+    /// Keys the server currently keeps open, all in the client's own epoch.
+    opened: Vec<LevelRef>,
     logged: Logged,
 }
 
@@ -343,15 +340,30 @@ impl WorldViews {
     }
 
     /// The player's own level this frame ([`WorldView::with_level`]): a view naming it is drawn
-    /// as one naming none, and one naming any other level is refused. Kept across `begin`.
+    /// as one naming none. Discard the previous frame's open levels at the same time.
     pub fn set_own_level(&mut self, own_level: Option<LevelRef>) {
         self.own_level = own_level;
+        self.opened.clear();
+    }
+
+    pub(crate) fn set_open_levels(&mut self, levels: impl Iterator<Item = DimensionKey>) {
+        self.opened.clear();
+        if let Some(own) = self.own_level {
+            self.opened
+                .extend(levels.map(|key| LevelRef::new(own.epoch(), key)));
+        }
+    }
+
+    /// The other level an accepted view draws, if any.
+    pub(crate) fn viewed(&self, view: &WorldView) -> Option<DimensionKey> {
+        view.level
+            .filter(|l| Some(*l) != self.own_level)
+            .map(|l| l.dimension())
     }
 
     /// Asks for `view` this frame, or refuses it, naming it and why: a value out of range, an
     /// id already pushed, a parent not pushed before it, a depth past [`MAX_WORLD_VIEW_DEPTH`],
-    /// past [`MAX_WORLD_VIEWS`] views, past [`WORLD_VIEW_PIXEL_BUDGET`] pixels or a level other
-    /// than the player's own.
+    /// past [`MAX_WORLD_VIEWS`] views, past [`WORLD_VIEW_PIXEL_BUDGET`] pixels or an invalid level.
     pub fn push(&mut self, view: WorldView) -> Result<(), WorldViewRefusal> {
         match self.depth_for(&view) {
             Ok(depth) => {
@@ -377,7 +389,10 @@ impl WorldViews {
         if let Some(reason) = view.out_of_range(self.max_side) {
             return Err(reason);
         }
-        if view.level.is_some_and(|l| Some(l) != self.own_level) {
+        if let Some(level) = view.level
+            && Some(level) != self.own_level
+            && !self.opened.contains(&level)
+        {
             return Err(R::Level);
         }
         if self.views.iter().any(|v| v.id == view.id) {
@@ -491,7 +506,7 @@ fn pixels(view: &WorldView) -> u64 {
 mod tests {
     use super::*;
     use WorldViewRefusalReason as R;
-    use mod_api::{DimensionKey, WorldEpoch};
+    use mod_api::WorldEpoch;
 
     /// Horizon's panorama face is drawn besides the mods' views: mods keep all eight and their
     /// pixel budget, may use any id, and the face goes last, told apart by its place.
@@ -750,21 +765,45 @@ mod tests {
         assert_eq!(ids(&views), [1, 2, 3]);
     }
 
-    /// A viewed level the server keeps open is not the player's own, and no view of it is drawn
-    /// yet: refused as `Level`, logged once, and the views of the player's level are unaffected.
+    /// The same handle follows an open and close, including as a child of a local view.
+    /// A new client epoch invalidates it even if the same dimension opens again.
     #[test]
-    fn an_open_viewed_level_is_refused() {
+    fn only_a_current_open_level_can_be_seen_in_another_view() {
         let own = LevelRef::new(WorldEpoch::new(7), DimensionKey::OVERWORLD);
         let nether = LevelRef::new(WorldEpoch::new(7), DimensionKey::NETHER);
         let mut views = WorldViews::new(MAX_WORLD_VIEW_SIDE);
-        for _ in 0..3 {
+        let local = view(1, 70.0, [64, 64]);
+        let child = view(2, 70.0, [64, 64])
+            .with_level(Some(nether))
+            .with_parent(1);
+        for (epoch, open, accepted) in [
+            (7, false, false),
+            (7, true, true),
+            (7, false, false),
+            (8, true, false),
+        ] {
             views.begin(MAX_WORLD_VIEW_SIDE);
-            views.set_own_level(Some(own));
-            let viewed = view(1, 70.0, [64, 64]).with_level(Some(nether));
-            assert_eq!(views.push(viewed), refused(1, R::Level));
-            assert_eq!(views.push(view(2, 70.0, [64, 64])), Ok(()));
+            views.set_own_level(Some(LevelRef::new(WorldEpoch::new(epoch), own.dimension())));
+            if open {
+                views.set_open_levels(std::iter::once(DimensionKey::NETHER));
+            }
+            assert_eq!(views.push(local), Ok(()));
+            if accepted {
+                let other_open = LevelRef::with_generation(nether.epoch(), nether.dimension(), 1);
+                assert_eq!(
+                    views.push(child.with_level(Some(other_open))),
+                    refused(2, R::Level)
+                );
+                assert_eq!(views.push(child), Ok(()));
+                views.order();
+                assert_eq!(ids(&views), [2, 1]);
+                assert_eq!(views.viewed(&views.views()[0]), Some(DimensionKey::NETHER));
+                assert_eq!(views.viewed(&views.views()[1]), None);
+            } else {
+                assert_eq!(views.push(child), refused(2, R::Level));
+                assert_eq!(ids(&views), [1]);
+            }
         }
-        assert_eq!(ids(&views), [2]);
         assert_eq!(views.logged(), 1);
     }
 

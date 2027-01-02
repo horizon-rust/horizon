@@ -834,6 +834,9 @@ use upload_retry::UploadRetries;
 pub mod cube_capture;
 mod view;
 mod view_sections;
+mod viewed_sections;
+pub use viewed_sections::ViewedFrame;
+pub(crate) use viewed_sections::ViewedSections;
 mod visbuffer;
 mod water_mirror;
 mod wgsl_prefix;
@@ -2885,6 +2888,18 @@ impl Renderer {
         let planes = frustum(views.cull().view_proj(bob));
         let camera_view = Frustum::new(planes).warped(self.world_warp);
         self.ask_world_views(camera, depth_far, camera_view)
+    }
+    /// Viewer effects and preferences follow the viewer, sky and ambient light follow the level.
+    fn frame_lightmap(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &Frame, sky: &Sky) {
+        self.update_lightmap(
+            encoder,
+            sky,
+            frame.darkness.1,
+            (self.gamma - frame.darkness.0).max(0.0),
+            frame.night_vision,
+            frame.block_flicker,
+            frame.boss_darken,
+        );
     }
     fn update_lightmap(
         &mut self,

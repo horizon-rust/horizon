@@ -2043,8 +2043,7 @@ impl Game<'_> {
             glam::DVec3::new(WIDTH, HEIGHT, WIDTH),
             self.view_scale(),
         );
-        let mut poses = Poses::pooled();
-        let mut patch_poses = Option::<horizon_client::mobs::anim::PooledPoses>::None;
+        let mut draw = self.boat_drawer(camera, alpha);
         move |b, out| {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
             if self.hides_as_camera(b.id) {
@@ -2082,14 +2081,35 @@ impl Game<'_> {
                 return;
             }
             let entity_start = out.len();
+            let Some(hull_end) = draw(b, sprite, packed, true, out) else {
+                return;
+            };
+            if let Some(rgb) = outline
+                && !culling.rays_only()
+            {
+                self.mark_outline(&out[entity_start..hull_end], rgb);
+            }
+            self.finish_lit_entity(culling, b, out, entity_start);
+            self.lit_entity(entity_start..out.len());
+        }
+    }
+    /// Return the end of the hull and paddles so the screen pass can outline them
+    /// without outlining the water mask. Only that pass records entity materials.
+    pub(super) fn boat_drawer(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+    ) -> impl FnMut(&Boat, &mut String, u32, bool, &mut Vec<Vertex>) -> Option<usize> + '_ {
+        let a = alpha as f32;
+        let mut poses = Poses::pooled();
+        let mut patch_poses = Option::<horizon_client::mobs::anim::PooledPoses>::None;
+        move |b, sprite, packed, screen, out| {
             let models = if b.chest {
                 &self.boat_models.chest_models
             } else {
                 &self.boat_models.models
             };
-            let Some(model) = models.get(&*b.wood) else {
-                return;
-            };
+            let model = models.get(&*b.wood)?;
             sprite.clear();
             sprite.push_str(if b.chest {
                 "entity/chest_boat/"
@@ -2097,18 +2117,17 @@ impl Game<'_> {
                 "entity/boat/"
             });
             sprite.push_str(&b.wood);
-            let Some(uv) = self
+            let uv = self
                 .gui
                 .atlas
                 .sprites
                 .get(sprite.as_str())
-                .map(|r| [r.u0, r.v0, r.u1, r.v1])
-            else {
-                return;
-            };
-            sprite.clear();
-            b.write_entity_type(sprite);
-            self.mark_entity(entity_start, sprite);
+                .map(|r| [r.u0, r.v0, r.u1, r.v1])?;
+            if screen {
+                sprite.clear();
+                b.write_entity_type(sprite);
+                self.mark_entity(out.len(), sprite);
+            }
             let p = glam::DVec3::new(
                 b.previous.x + (b.position.x - b.previous.x) * alpha,
                 b.previous.y + (b.position.y - b.previous.y) * alpha,
@@ -2162,12 +2181,7 @@ impl Game<'_> {
                 0,
                 out,
             );
-            // Only the hull and paddles: the water mask after them has no outline.
-            if let Some(rgb) = outline
-                && !culling.rays_only()
-            {
-                self.mark_outline(&out[entity_start..], rgb);
-            }
+            let hull_end = out.len();
             // BoatRenderer.submitTypeAdditions: the water patch hides the water
             // inside the hull unless the boat is under water (RaftRenderer has none).
             if let Some(patch) = self.boat_models.water_patch.as_ref()
@@ -2197,8 +2211,7 @@ impl Game<'_> {
                     out,
                 );
             }
-            self.finish_lit_entity(culling, b, out, entity_start);
-            self.lit_entity(entity_start..out.len());
+            Some(hull_end)
         }
     }
 }

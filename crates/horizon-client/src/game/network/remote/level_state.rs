@@ -256,24 +256,12 @@ impl Game<'_> {
             .name("minecraft:dimension_type", spawn.dimension_type)
             .unwrap_or("minecraft:overworld");
         let base = self.res.environment_of(dimension_name);
-        let format = r.level_format(spawn, base);
+        let mut format = r.level_format(spawn, base);
+        r.level_environment =
+            format.take_environment(&spawn.dimension, self.pack.environment_of(&spawn.dimension));
         let (dimension, shape) = (format.dimension, format.shape);
         r.chunk_format = format.chunk_format;
         r.level_facts = format.facts;
-        let packed = self.pack.environment_of(&spawn.dimension);
-        let timelines = format.timelines;
-        r.level_environment = format
-            .environment
-            .zip(format.type_data)
-            .map(|(base, data)| {
-                level_format::LevelEnvironment::with_timelines(
-                    base,
-                    data,
-                    timelines,
-                    &spawn.dimension,
-                    packed,
-                )
-            });
         // A same-level respawn may replace the type without changing the clock or rain.
         self.sky_darken_memo.set(None);
         r.dimension = dimension;

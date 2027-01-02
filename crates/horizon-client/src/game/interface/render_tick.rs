@@ -133,6 +133,65 @@ fn rains_at(
         == Some(false)
 }
 
+/// Sky and water fog at a camera in `world`. A view of another level uses that level's
+/// columns for the whole biome probe, including every neighbour of the camera's column.
+pub(in crate::game) fn sample_camera_sky(
+    world: &World,
+    biomes: &Biomes,
+    environment: &horizon_client::environment::Environment,
+    camera: glam::DVec3,
+    biome: u16,
+    at: horizon_client::environment::Sample<'_>,
+) -> (horizon_client::environment::Sky, [f32; 3]) {
+    // EnvironmentAttributeProbe: the spatially interpolated biome colours,
+    // Gaussian-weighted over the biomes around the camera at each quart cell's
+    // block 4q + 2 (26.4's SpatialAttributeInterpolator; the cell's own biome
+    // where the column holds one per quart cell), plains where no chunk is loaded.
+    let weights = {
+        let plains = biomes.id("minecraft:plains");
+        horizon_client::biome::gaussian_weights(camera.to_array(), |qx, qy, qz| {
+            world
+                .visible_chunk(qx >> 2, qz >> 2)
+                .map_or(plains, |c| c.biome(qx * 4 + 2, qy * 4 + 2, qz * 4 + 2))
+        })
+    };
+    // visual/water_fog_color: no dimension sets it, its default is #050533.
+    let water_fog = horizon_client::biome::blend_rgb(&weights, |b| {
+        horizon_client::biome::rgb(biomes.get(b).water_fog)
+    });
+    // The attribute stack, with the camera's biome mix in the probe's order; the biome
+    // maps as the packs left them.
+    let attributes_of = |b: u16| {
+        let info = biomes.get(b);
+        environment.biome(&info.name).unwrap_or(&info.attributes)
+    };
+    let mut blend = horizon_world::environment_system::BiomeBlend::default();
+    for &(b, weight) in &weights {
+        blend.accumulate(weight, attributes_of(b));
+    }
+    // The packs' biome post-process group, mixed the same way where they set one.
+    let empty = horizon_world::environment_attributes::AttributeMap::default();
+    let post_of = |b: u16| {
+        environment
+            .biome_post(&biomes.get(b).name)
+            .unwrap_or(&empty)
+    };
+    let mut post_blend = horizon_world::environment_system::BiomeBlend::default();
+    if environment.has_biome_post() {
+        for &(b, weight) in &weights {
+            post_blend.accumulate(weight, post_of(b));
+        }
+    }
+    let sky = environment.sample(&horizon_client::environment::Sample {
+        blend: Some(&blend),
+        biome: Some(attributes_of(biome)),
+        post_blend: Some(&post_blend),
+        post_biome: Some(post_of(biome)),
+        ..at
+    });
+    (sky, water_fog)
+}
+
 impl Game<'_> {
     /// `GameRenderer`'s cardinal light: the level's type uses the Nether's diffuse lights.
     pub(super) fn nether_lighting(&self) -> bool {

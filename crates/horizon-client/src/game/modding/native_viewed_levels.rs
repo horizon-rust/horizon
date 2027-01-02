@@ -71,6 +71,11 @@ impl Game<'_> {
         let own_level = self.client_own_level();
         let renderer = self.renderer.as_mut()?;
         renderer.set_world_view_own_level(own_level);
+        if own_level.is_some()
+            && let Some(remote) = &self.remote
+        {
+            renderer.set_world_view_open_levels(remote.viewed.keys());
+        }
         Some(renderer.camera_frustum(camera, fov_degrees, yaw, pitch, bob, depth_far))
     }
     /// The world `block_state` and `clip` read: on a server an open level, in place or parked

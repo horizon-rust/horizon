@@ -1,7 +1,6 @@
-//! Native mods' world views (`native_render::world_views`): the frame's world drawn again
-//! from a camera of the mod's own into a target of its own, as the water mirror is: its own
-//! section list (`view_sections`), the frame's entity geometry (built for every view's frustum
-//! too), the frame's sky and fog, through the frame's pipelines with the view's globals. A
+//! Native mods' world views (`native_render::world_views`): a level drawn from a mod's camera
+//! into its own target. Views of the player's level share its entity geometry, sky and fog.
+//! Other levels bring their own (`viewed_sections`) through the same pipelines. A
 //! view's clip plane is its projection's near plane; a mirrored view's projection flips x, and
 //! it draws through pipelines that cull the front faces instead (`Flipped`).
 
@@ -118,9 +117,10 @@ pub(super) struct Kept {
     targets: HashMap<u64, Target>,
     /// The panorama face's target, kept while a capture runs (its id may be a mod's too).
     capture_target: Option<Target>,
-    flipped: Flipped,
-    clipped_entities: wgpu::RenderPipeline,
+    pub(super) flipped: Flipped,
+    pub(super) clipped_entities: wgpu::RenderPipeline,
     pub sections: super::view_sections::Sections,
+    pub viewed: super::viewed_sections::Viewed,
 }
 
 impl Kept {
@@ -149,6 +149,7 @@ impl Kept {
             flipped: Flipped { solid, translucent },
             clipped_entities,
             sections: Default::default(),
+            viewed: Default::default(),
         }
     }
 }
@@ -161,6 +162,59 @@ struct Lists {
     pub flat: bool,
     pub hdr: bool,
     pub entity_quads: u32,
+}
+
+impl Lists {
+    /// The same display, atlas and viewer preferences, in another level. The player's
+    /// dynamic lights are in the player's world and must not illuminate the far side.
+    fn in_level(&self, frame: &super::ViewedFrame) -> Self {
+        let sky = &frame.sky;
+        let fog = frame.fog;
+        let angle = sky.sun_angle.to_radians();
+        let sun = Vec3::new(0.0, angle.cos(), -angle.sin());
+        let [r, g, b, _] = fog.color.map(f64::from);
+        let mut globals = self.globals;
+        globals.fog_color = fog.color;
+        globals.fog = [
+            fog.environmental_start,
+            fog.environmental_end,
+            fog.render_distance_start,
+            fog.render_distance_end,
+        ];
+        globals.fog_ends = [
+            fog.sky_end,
+            fog.cloud_end,
+            f32::from(frame.dark_disc),
+            globals.fog_ends[3],
+        ];
+        let [r_sky, g_sky, b_sky] = sky.sky_color;
+        globals.sky_color = [r_sky, g_sky, b_sky, 1.0];
+        globals.misc[0] = 1.0 - sky.sky_light_factor;
+        globals.misc[1] = frame.game_time as f32;
+        globals.sunrise = sky.sunrise_color;
+        globals.sun = [sun.x, sun.y, sun.z, sky.star_brightness];
+        globals.sunrise_fan = if frame.skybox && sky.sunrise_color[3] > 0.001 {
+            super::sunrise_fan::normals(sky.sunrise_color[3], sun)
+        } else {
+            [[0.0; 4]; 2 * super::sunrise_fan::TRIANGLES]
+        };
+        globals.time[0] = super::shader_game_time(frame.game_time, frame.partial);
+        globals.time[1] = f32::from(frame.nether_lighting);
+        globals.time[2] = 0.0;
+        globals.colored_count[0] = 0;
+        Self {
+            globals,
+            clear: if frame.end_sky {
+                wgpu::Color::BLACK
+            } else {
+                wgpu::Color { r, g, b, a: 1.0 }
+            },
+            sky: frame.skybox,
+            flat: false,
+            hdr: self.hdr,
+            entity_quads: 0,
+        }
+    }
 }
 
 impl Renderer {
@@ -209,6 +263,7 @@ impl Renderer {
             .capture_target
             .take()
             .filter(|_| views.has_capture());
+        let mut other_lightmap = false;
         // children first (`WorldViews::order`): the encoder's order makes each one's picture
         // this frame's in its parent's `world_view_drawn`
         for (k, view) in views.views().iter().enumerate() {
@@ -229,7 +284,31 @@ impl Renderer {
                     })
                     .or_insert_with(|| Target::new(&self.device, view.size, format))
             };
-            let camera = ViewCamera::new(view, frame.camera, frame.depth_far);
+            let other;
+            let (lists, origin) = if views.viewed(view).is_some() {
+                let Some(scene) = self.world_views.viewed.scene(k) else {
+                    // A client that did not supply the level must never show the player's world.
+                    continue;
+                };
+                other = lists.in_level(&scene.frame);
+                let sky = scene.frame.sky;
+                if scene.frame.end_sky {
+                    self.end_sky.prepare(&self.device, frame.end_sky_sprite);
+                }
+                self.frame_lightmap(encoder, frame, &sky);
+                other_lightmap = true;
+                self.world_views
+                    .viewed
+                    .prepare(&self.device, &mut self.uploads, encoder, k, view);
+                (&other, view.camera)
+            } else {
+                if other_lightmap {
+                    self.frame_lightmap(encoder, frame, &frame.sky);
+                    other_lightmap = false;
+                }
+                (lists, frame.camera)
+            };
+            let camera = ViewCamera::new(view, origin, frame.depth_far);
             let tan_half_fov = (view.fov_degrees.to_radians() / 2.0).tan();
             let globals = Globals {
                 view_proj: camera.view_proj.to_cols_array_2d(),
@@ -275,6 +354,10 @@ impl Renderer {
                 view_proj: camera.own_view_proj,
                 camera: view.camera,
             });
+        }
+        self.world_views.viewed.finish_frame();
+        if other_lightmap {
+            self.frame_lightmap(encoder, frame, &frame.sky);
         }
         if !views.views().is_empty() {
             self.uploads
@@ -325,6 +408,10 @@ impl Renderer {
         if lists.sky {
             pass.set_pipeline(&self.sky);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(scene) = self.world_views.viewed.scene(k) {
+            self.draw_viewed_level(&mut pass, view, scene);
+            return;
         }
         let flat = self.flat.as_ref().filter(|_| lists.flat);
         let flipped = view

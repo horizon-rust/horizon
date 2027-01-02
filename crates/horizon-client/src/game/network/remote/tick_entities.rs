@@ -729,16 +729,7 @@ impl Game<'_> {
             }
             // Squid.aiStep; WalkAnimationState.update from the horizontal distance.
             horizon_client::mobs::aquatic::squid_client_step(m, &mut mob_fx);
-            let d = (m.position.x - m.previous.x).hypot(m.position.z - m.previous.z) as f32;
-            let (target, factor) = if m.species() == horizon_client::mobs::Species::Frog {
-                (horizon_client::mobs::frog::walk_target(m, d), 0.4)
-            } else if horizon_client::mobs::camel::is_camel(m.species()) {
-                horizon_client::mobs::camel::walk_target(m, d)
-            } else {
-                ((d * 4.0).min(1.0), 0.4)
-            };
-            m.limb_speed += (target - m.limb_speed) * factor;
-            m.limb_position += m.limb_speed;
+            walk_animation(m);
             if m.species() == horizon_client::mobs::Species::Rabbit {
                 horizon_client::mobs::rabbit::post_tick(m);
             }
@@ -970,4 +961,18 @@ impl Game<'_> {
         }
         laps.lap("ct_objects");
     }
+}
+
+/// WalkAnimationState.update, also for the models of another level drawn by a world view.
+pub(in crate::game) fn walk_animation(m: &mut horizon_client::mobs::Mob) {
+    let d = (m.position.x - m.previous.x).hypot(m.position.z - m.previous.z) as f32;
+    let (target, factor) = if m.species() == horizon_client::mobs::Species::Frog {
+        (horizon_client::mobs::frog::walk_target(m, d), 0.4)
+    } else if horizon_client::mobs::camel::is_camel(m.species()) {
+        horizon_client::mobs::camel::walk_target(m, d)
+    } else {
+        ((d * 4.0).min(1.0), 0.4)
+    };
+    m.limb_speed += (target - m.limb_speed) * factor;
+    m.limb_position += m.limb_speed;
 }

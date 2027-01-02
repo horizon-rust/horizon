@@ -48,8 +48,8 @@ views with distinct IDs are taken, with sides limited to 4096 pixels and the
 device limit, and 4 x 4096 x 4096 pixels in all. `push` refuses any other view
 with a `WorldViewRefusal` naming it and the reason, and logs each refusal once.
 Each view culls the world with its own frustum, and the player's view keeps its
-own culling. Entities and block entities are built for what the camera or any
-view sees; entity occlusion culling (the `entityCulling` setting) proves an entity
+own culling. The player's entities and block entities are built for what the camera or
+any view of that level sees; entity occlusion culling (the `entityCulling` setting) proves an entity
 hidden from the player's camera only, so it is off for a frame with views, and an
 entity behind a hill from the player still reaches a view that sees it. These
 callbacks have no Wire form.
@@ -69,28 +69,29 @@ flipped left to right, with face culling flipped to match, so the same faces are
 culled as in an unmirrored view. A clip plane with a zero normal, a value that is
 not finite, or the camera in front of it refuses the view.
 
-A view draws the player's level unless it names another with
-`with_level(Some(level))`, a `LevelRef` from `host.level(dimension)`; `None` is the
-player's level, and so is a handle naming it. Viewed levels are not drawn yet: a view
-of any other level (one the server keeps open for viewing, a handle from an earlier
-epoch, a level closed or never open) is refused as `WorldViewRefusalReason::Level`
-and logged once. The handle is resolved once a frame, so a stale one is refused from
-the next frame on.
+A view draws the player's level with `with_level(None)` or a handle naming that
+level. To show another dimension, ask the server to stream its
+[chunk area](../entities/chunk-areas.md), then keep the `LevelRef` returned by
+`host.level(dimension)` on the **client**. Pass it to `with_level(Some(level))`.
+The engine checks the handle every frame. A stale handle, a closed level or one
+the server has never opened returns `WorldViewRefusalReason::Level`.
+
+The other level supplies its terrain, entities, sky, fog and light. Its meshes
+build on one worker after the player's work, with up to four uploads per frame.
+Missing sections stay empty until ready. All views of the same level share its
+meshes. They stay for five seconds after the last view and are freed immediately
+if the server closes the level. Views can point into different dimensions at
+each nesting depth.
 
 Use `world_view_drawn` to copy a still to your own buffer or draw into the supplied
 target with its encoder. Copy a picture you need to preserve: targets are reused
 while requested and retired when absent. Views draw before `world_drawn`, where
 you can composite their pictures into the player's frame. Extra cameras increase
 rendering work and do not include particles, weather, hands or shader-pack passes.
-Extra views also omit the sun, moon, stars, clouds and block outline. Translucent
-terrain uses the player camera's sorting. See the generated `world_views` hook notes
-for the rendering contract.
-
-Views draw the player's own level for now. The other levels a server opens for the
-client (viewed levels) are meshed only while a view names one, after the player's own
-level's work and on one worker at a time, and their meshes stay 5 seconds after no view
-names the level. Once views of a viewed level are drawn, such a view draws the sections
-meshed so far and nothing where a section is not meshed yet.
+Extra views also omit the sun, moon, stars, clouds and block outline. In the
+player's level translucent quads within a section keep the player camera's order.
+In other levels they sort from the view's camera. See the generated `world_views`
+hook notes for the rendering contract.
 
 ## Matching the frame's sky and light
 

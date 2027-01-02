@@ -120,46 +120,7 @@ impl Game<'_> {
             .map(|c| c.biome(block[0], block[1], block[2]))
             .unwrap_or(0);
         let environment = self.view_environment();
-        // EnvironmentAttributeProbe: the spatially interpolated biome colours,
-        // Gaussian-weighted over the biomes around the camera at each quart cell's
-        // block 4q + 2 (26.4's SpatialAttributeInterpolator; the cell's own biome
-        // where the column holds one per quart cell), plains where no chunk is loaded.
         let biomes = world_biomes!(self);
-        let weights = {
-            let plains = biomes.id("minecraft:plains");
-            horizon_client::biome::gaussian_weights(camera.to_array(), |qx, qy, qz| {
-                self.world
-                    .visible_chunk(qx >> 2, qz >> 2)
-                    .map_or(plains, |c| c.biome(qx * 4 + 2, qy * 4 + 2, qz * 4 + 2))
-            })
-        };
-        // visual/water_fog_color: no dimension sets it, its default is #050533.
-        let water_fog = horizon_client::biome::blend_rgb(&weights, |b| {
-            horizon_client::biome::rgb(biomes.get(b).water_fog)
-        });
-        // The attribute stack, with the camera's biome mix in the probe's order; the biome
-        // maps as the packs left them.
-        let attributes_of = |b: u16| {
-            let info = biomes.get(b);
-            environment.biome(&info.name).unwrap_or(&info.attributes)
-        };
-        let mut blend = horizon_world::environment_system::BiomeBlend::default();
-        for &(b, weight) in &weights {
-            blend.accumulate(weight, attributes_of(b));
-        }
-        // The packs' biome post-process group, mixed the same way where they set one.
-        let empty = horizon_world::environment_attributes::AttributeMap::default();
-        let post_of = |b: u16| {
-            environment
-                .biome_post(&biomes.get(b).name)
-                .unwrap_or(&empty)
-        };
-        let mut post_blend = horizon_world::environment_system::BiomeBlend::default();
-        if environment.has_biome_post() {
-            for &(b, weight) in &weights {
-                post_blend.accumulate(weight, post_of(b));
-            }
-        }
         let (rain, thunder) = self.view_weather(alpha as f32);
         // What the packs' attribute expressions read (only a pack's stack has any).
         let mut polytone_frame = None;
@@ -218,16 +179,20 @@ impl Game<'_> {
                 self.named_clock_time(name)
             }
         };
-        let mut sky = environment.sample(&horizon_client::environment::Sample {
-            day_time: view_day_time,
-            clock: Some(&clock),
-            rain,
-            thunder,
-            blend: Some(&blend),
-            biome: Some(attributes_of(biome)),
-            post_blend: Some(&post_blend),
-            post_biome: Some(post_of(biome)),
-        });
+        let (mut sky, water_fog) = render_tick::sample_camera_sky(
+            &self.world,
+            biomes,
+            environment,
+            camera,
+            biome,
+            horizon_client::environment::Sample {
+                day_time: view_day_time,
+                clock: Some(&clock),
+                rain,
+                thunder,
+                ..Default::default()
+            },
+        );
         self.end_flash_sky(&mut sky, alpha);
         // Shader pack uniforms can be absent, and use the world's weather rather than the
         // camera's. Resource pack lighting always follows the view, even without shaders.
@@ -596,6 +561,7 @@ impl Game<'_> {
         self.view_frustum =
             self.world_view_frustum(camera, [fov_degrees, yaw, pitch], bob * spin, depth_far);
         self.streaming.set_view(camera, self.view_frustum);
+        self.stage_viewed_levels(alpha as f32, title, depth_far);
         // The world is jittered by the player's TAA or by a pack's `[frame] jitter`.
         let jittered =
             self.settings.horizon.taa || self.renderer.as_ref().is_some_and(|r| r.pack_jitters());

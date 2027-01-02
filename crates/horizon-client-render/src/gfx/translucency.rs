@@ -325,7 +325,7 @@ impl SortState {
         self.sorted = false;
     }
 
-    fn sort_now<'a>(
+    pub(super) fn sort_now<'a>(
         &self,
         camera: [f64; 3],
         origin: [i32; 3],

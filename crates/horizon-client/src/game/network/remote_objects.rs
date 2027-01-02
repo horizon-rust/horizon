@@ -33,6 +33,91 @@ pub(super) fn lerp_yaw_step(yaw: f32, target: f32, steps: u32) -> f32 {
     }
 }
 
+/// ArmorStand.handleEntityData in either the current or a viewed world.
+pub(super) fn stand_value(a: &mut ArmorStand, index: u8, value: &Value) {
+    match (index, value) {
+        (0, Value::Byte(flags)) => {
+            a.fire_ticks = i32::from(flags & 1);
+            a.invisible = flags & 0x20 != 0;
+        }
+        // Entity.DATA_CUSTOM_NAME and DATA_CUSTOM_NAME_VISIBLE.
+        (2, Value::OptText(name)) => {
+            a.custom_name = name.as_ref().map(horizon_client::entity_nbt::name_text);
+        }
+        (2, Value::Text(name)) => {
+            a.custom_name = Some(horizon_client::entity_nbt::name_text(name));
+        }
+        (3, Value::Bool(visible)) => a.name_visible = *visible,
+        (9, Value::Float(health)) => a.health = *health,
+        // ArmorStand.DATA_HEAD_POSE to DATA_RIGHT_LEG_POSE.
+        (16..=21, Value::Floats(r)) if r.len() == 3 => {
+            a.pose[usize::from(index - 16)] = [r[0], r[1], r[2]];
+        }
+        // ArmorStand.DATA_CLIENT_FLAGS.
+        (15, Value::Byte(flags)) => {
+            a.small = flags & 1 != 0;
+            a.show_arms = flags & 4 != 0;
+            a.no_base_plate = flags & 8 != 0;
+            a.marker = flags & 16 != 0;
+        }
+        _ => {}
+    }
+}
+
+/// AbstractBoat's synchronized pose, also used to build a copy in a viewed world.
+pub(super) fn boat_value(b: &mut super::boats::Boat, index: u8, value: &Value) {
+    // VehicleEntity's hurt, direction and damage; the paddles and
+    // the bubble time.
+    match (index, value) {
+        (8, Value::Int(v)) => b.hurt_time = *v,
+        (9, Value::Int(v)) => b.hurt_dir = *v,
+        (10, Value::Float(v)) => b.damage = *v,
+        (11, Value::Bool(v)) => b.paddling[0] = *v,
+        (12, Value::Bool(v)) => b.paddling[1] = *v,
+        // AbstractBoat.DATA_ID_BUBBLE_TIME.
+        (13, Value::Int(v)) => b.bubble_time = *v,
+        _ => {}
+    }
+}
+
+pub(super) fn cart_value(
+    c: &mut super::minecarts::Minecart,
+    index: u8,
+    value: &Value,
+    registry: &horizon_world::registry::BlockRegistry,
+) {
+    match (index, value) {
+        (8, Value::Int(v)) => c.hurt_time = *v,
+        (9, Value::Int(v)) => c.hurt_dir = *v,
+        (10, Value::Float(v)) => c.damage = *v,
+        // AbstractMinecart.DATA_ID_CUSTOM_DISPLAY_BLOCK (0, air,
+        // for none) and DATA_ID_DISPLAY_OFFSET.
+        (11, Value::Id(state)) => {
+            c.custom_display = (*state > 0).then(|| {
+                horizon_client::entity_nbt::state_to_nbt(
+                    registry,
+                    horizon_world::registry::BlockStateId(*state as u32),
+                )
+            });
+        }
+        (12, Value::Int(offset)) => c.custom_offset = Some(*offset),
+        (13, Value::Bool(lit)) if c.kind == super::minecarts::CartKind::Furnace => {
+            c.fuel = i32::from(*lit);
+        }
+        // MinecartCommandBlock.onSyncedDataUpdated: setCommand
+        // (which resets the success count) and setLastOutput.
+        (13, Value::String(command)) if c.kind == super::minecarts::CartKind::CommandBlock => {
+            c.command.set_command(command);
+        }
+        (14, Value::Text(output)) if c.kind == super::minecarts::CartKind::CommandBlock => {
+            c.command.last_output = Some(horizon_client::scoreboard::comp_text(
+                &horizon_client::scoreboard::tag_to_json(output),
+            ));
+        }
+        _ => {}
+    }
+}
+
 impl Game<'_> {
     /// A lead that came before its knot or boat waits as a mob holder with that id
     /// (handleEntityLinkPacket's delayed holder); now it can hang on `holder`.
@@ -158,12 +243,7 @@ impl Game<'_> {
                     (v.id, v.width, v.height)
                 });
             // Direction 3D data value (north 2, south 3, west 4, east 5) to 2D.
-            let facing = match data {
-                2 => 2,
-                4 => 1,
-                5 => 3,
-                _ => 0,
-            };
+            let facing = painting_facing(data).unwrap_or_default();
             self.paintings.push(Painting {
                 attachment_lifetime: Default::default(),
                 join: Default::default(),
@@ -215,7 +295,7 @@ impl Game<'_> {
     }
 
     /// A `painting_variant` by its network id, from the server's registry.
-    fn remote_painting_variant(&self, id: i32) -> Option<super::paintings::Variant> {
+    pub(super) fn remote_painting_variant(&self, id: i32) -> Option<super::paintings::Variant> {
         let r = self.remote.as_ref()?;
         let name = r.registries.name("minecraft:painting_variant", id)?;
         self.painting_variants().get(name).cloned()
@@ -288,33 +368,7 @@ impl Game<'_> {
                     p.height = v.height;
                 }
             } else if let Some(a) = self.armor_stands.iter_mut().find(|a| a.id == id) {
-                match (index, value) {
-                    (0, Value::Byte(flags)) => {
-                        a.fire_ticks = i32::from(flags & 1);
-                        a.invisible = flags & 0x20 != 0;
-                    }
-                    // Entity.DATA_CUSTOM_NAME and DATA_CUSTOM_NAME_VISIBLE.
-                    (2, Value::OptText(name)) => {
-                        a.custom_name = name.as_ref().map(horizon_client::entity_nbt::name_text);
-                    }
-                    (2, Value::Text(name)) => {
-                        a.custom_name = Some(horizon_client::entity_nbt::name_text(name));
-                    }
-                    (3, Value::Bool(visible)) => a.name_visible = *visible,
-                    (9, Value::Float(health)) => a.health = *health,
-                    // ArmorStand.DATA_HEAD_POSE to DATA_RIGHT_LEG_POSE.
-                    (16..=21, Value::Floats(r)) if r.len() == 3 => {
-                        a.pose[usize::from(index - 16)] = [r[0], r[1], r[2]];
-                    }
-                    // ArmorStand.DATA_CLIENT_FLAGS.
-                    (15, Value::Byte(flags)) => {
-                        a.small = flags & 1 != 0;
-                        a.show_arms = flags & 4 != 0;
-                        a.no_base_plate = flags & 8 != 0;
-                        a.marker = flags & 16 != 0;
-                    }
-                    _ => {}
-                }
+                stand_value(a, *index, value);
             } else if let Some(d) = self.dropped.iter_mut().find(|d| d.id == id) {
                 // Entity.DATA_SHARED_FLAGS_ID's on-fire bit.
                 if let (0, Value::Byte(flags)) = (index, value) {
@@ -326,54 +380,10 @@ impl Game<'_> {
                     c.color = (*color).clamp(0, 15) as u8;
                 }
             } else if let Some(i) = self.boats.iter().position(|b| b.id == id) {
-                self.boats.update(i, |b| {
-                    // VehicleEntity's hurt, direction and damage; the paddles and
-                    // the bubble time.
-                    match (index, value) {
-                        (8, Value::Int(v)) => b.hurt_time = *v,
-                        (9, Value::Int(v)) => b.hurt_dir = *v,
-                        (10, Value::Float(v)) => b.damage = *v,
-                        (11, Value::Bool(v)) => b.paddling[0] = *v,
-                        (12, Value::Bool(v)) => b.paddling[1] = *v,
-                        // AbstractBoat.DATA_ID_BUBBLE_TIME.
-                        (13, Value::Int(v)) => b.bubble_time = *v,
-                        _ => {}
-                    }
-                });
+                self.boats.update(i, |b| boat_value(b, *index, value));
             } else if let Some(i) = self.carts.iter().position(|c| c.id == id) {
-                self.carts.update(i, |c| match (index, value) {
-                    (8, Value::Int(v)) => c.hurt_time = *v,
-                    (9, Value::Int(v)) => c.hurt_dir = *v,
-                    (10, Value::Float(v)) => c.damage = *v,
-                    // AbstractMinecart.DATA_ID_CUSTOM_DISPLAY_BLOCK (0, air,
-                    // for none) and DATA_ID_DISPLAY_OFFSET.
-                    (11, Value::Id(state)) => {
-                        c.custom_display = (*state > 0).then(|| {
-                            horizon_client::entity_nbt::state_to_nbt(
-                                &self.pack.assets.registry,
-                                horizon_world::registry::BlockStateId(*state as u32),
-                            )
-                        });
-                    }
-                    (12, Value::Int(offset)) => c.custom_offset = Some(*offset),
-                    (13, Value::Bool(lit)) if c.kind == super::minecarts::CartKind::Furnace => {
-                        c.fuel = i32::from(*lit);
-                    }
-                    // MinecartCommandBlock.onSyncedDataUpdated: setCommand
-                    // (which resets the success count) and setLastOutput.
-                    (13, Value::String(command))
-                        if c.kind == super::minecarts::CartKind::CommandBlock =>
-                    {
-                        c.command.set_command(command);
-                    }
-                    (14, Value::Text(output))
-                        if c.kind == super::minecarts::CartKind::CommandBlock =>
-                    {
-                        c.command.last_output = Some(horizon_client::scoreboard::comp_text(
-                            &horizon_client::scoreboard::tag_to_json(output),
-                        ));
-                    }
-                    _ => {}
+                self.carts.update(i, |c| {
+                    cart_value(c, *index, value, &self.pack.assets.registry)
                 });
             } else if let Some(row) = self
                 .resident_entities
@@ -690,7 +700,7 @@ pub(super) fn apply_general_row_data_entry(
 
 /// `Direction.get2DDataValue` of a 3D data value (south 3 to 0, west 4 to 1, north 2 to 2, east 5 to 3), the
 /// facing a painting keeps; None for up, down and anything else.
-fn painting_facing(direction: i32) -> Option<u8> {
+pub(super) fn painting_facing(direction: i32) -> Option<u8> {
     match direction {
         3 => Some(0),
         4 => Some(1),

@@ -316,12 +316,10 @@ impl Game<'_> {
         if !r.viewed.is_new(epoch) {
             return Err(RouteError::OldEpoch(epoch));
         }
-        if r.registries
+        let dimension = r
+            .registries
             .name("minecraft:dimension_type", spawn.dimension_type)
-            .is_none()
-        {
-            return Err(RouteError::UnsyncedType);
-        }
+            .ok_or(RouteError::UnsyncedType)?;
         if r.viewed
             .slot_of(&spawn.dimension)
             .is_some_and(|other| other != slot)
@@ -331,7 +329,9 @@ impl Game<'_> {
         if spawn.dimension == r.level {
             return Err(RouteError::OwnLevel(slot));
         }
-        let format = r.terrain_format(spawn);
+        let mut format = r.level_format(spawn, self.res.environment_of(dimension));
+        let environment =
+            format.take_environment(&spawn.dimension, self.pack.environment_of(&spawn.dimension));
         let default_clock = default_clock(r, &format.dimension);
         let facts = format.facts.clone().unwrap_or_else(|| {
             let key = horizon_core::LevelKey::parse(&spawn.dimension)
@@ -351,6 +351,9 @@ impl Game<'_> {
             columns,
         );
         world.nether_shading = facts.cardinal_light == CardinalLight::Nether;
+        world.facts = Some(facts);
+        world.environment = environment;
+        world.flat = spawn.flat;
         if let Some(r) = self.remote.as_mut() {
             r.viewed.insert(slot, epoch, world);
         }

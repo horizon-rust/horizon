@@ -17,8 +17,8 @@ pub(in crate::game) struct LevelFormat {
     /// Its facts (what it does to fluids, mobs, beds and time); `None` when the server sent no
     /// type the game takes.
     pub(in crate::game) facts: Option<Arc<DimensionFacts>>,
-    /// The joined level's sky, fog and cloud attributes (and bound timelines),
-    /// before client resource packs. Terrain-only views and travel shape checks
+    /// A joined or viewed level's sky, fog and cloud attributes (and bound timelines),
+    /// before client resource packs. Travel shape checks
     /// don't need an attribute stack.
     pub(in crate::game) environment: Option<Environment>,
     /// Keep the synced type for reapplying client packs without another registry decode.
@@ -28,6 +28,23 @@ pub(in crate::game) struct LevelFormat {
         Arc<horizon_client::lan::data::world::Definitions>,
         Vec<String>,
     )>,
+}
+
+impl LevelFormat {
+    /// Apply the client's resource packs over this dimension's synced attributes and timelines.
+    pub(in crate::game) fn take_environment(
+        &mut self,
+        level: &str,
+        packed: Option<&Environment>,
+    ) -> Option<LevelEnvironment> {
+        Some(LevelEnvironment::with_timelines(
+            self.environment.take()?,
+            self.type_data.take()?,
+            self.timelines.take(),
+            level,
+            packed,
+        ))
+    }
 }
 
 pub(in crate::game) struct LevelEnvironment {

@@ -10,9 +10,12 @@
 //! its capability answer gives. A travel into one of them swaps it with the player's world
 //! (`switch`); a Login, any other Respawn or a new configuration phase drops every viewed world,
 //! and the server opens again what it still views. A level a world view names is meshed into a
-//! set of its own (`meshing`); nothing of a viewed level is drawn yet: drawing is gap 13's world
-//! view. Its entities live in its world (`entities`), apart from the player's own.
+//! set of its own (`meshing`). Its terrain, sky, fog and entities appear only in the world
+//! views that name it (`draw`).
+mod block_draw;
+mod draw;
 mod entities;
+mod entity_draw;
 mod meshing;
 mod routing;
 mod sounds;
@@ -56,6 +59,11 @@ pub(in crate::game) mod tests {
         resources: &mut Option<std::sync::Arc<crate::game::Resources>>,
     ) -> Game<'_> {
         let mut game = server_game(resources);
+        login(&mut game);
+        game
+    }
+
+    pub(super) fn login(game: &mut Game<'_>) {
         game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
         let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(pipe, "Steve").unwrap();
@@ -92,7 +100,6 @@ pub(in crate::game) mod tests {
         );
         game.remote.as_mut().unwrap().registries = Arc::new(registries);
         EPOCHS.with(|epochs| *epochs.borrow_mut() = Default::default());
-        game
     }
 
     thread_local! {

@@ -123,7 +123,7 @@ impl Game<'_> {
             .sprites
             .get("entity/minecart/minecart")
             .map(|r| [r.u0, r.v0, r.u1, r.v1]);
-        let mut poses = Poses::pooled();
+        let mut draw = self.cart_drawer(a, &self.world, self.nether_lighting());
         // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's mean
         // edge, scaled by the view scale.
         let range = (WIDTH + HEIGHT + WIDTH) / 3.0 * 64.0 * self.view_scale();
@@ -230,6 +230,42 @@ impl Game<'_> {
             }
             let entity_start = out.len();
             self.mark_entity(out.len(), c.kind.id());
+            draw(
+                c,
+                model,
+                uv,
+                glam::DVec3::new(x, y, z) + offset - camera,
+                [yaw, pitch],
+                new_render,
+                shown,
+                l,
+                out,
+            );
+            self.finish_lit_entity(culling, c, out, entity_start);
+            self.lit_entity(entity_start..out.len());
+        }
+    }
+    /// The same model and display block in either world. The caller supplies the
+    /// resolved position and rotation, including any rail and server interpolation.
+    pub(super) fn cart_drawer<'a>(
+        &'a self,
+        a: f32,
+        world: &'a horizon_client::world::World,
+        nether: bool,
+    ) -> impl FnMut(
+        &Minecart,
+        &horizon_client::mobs::Part,
+        [f32; 4],
+        glam::DVec3,
+        [f32; 2],
+        bool,
+        Option<Option<BlockStateId>>,
+        u8,
+        &mut Vec<Vertex>,
+    ) + 'a {
+        let mut poses = Poses::pooled();
+        move |c, model, uv, p, [yaw, pitch], new_render, shown, l, out| {
+            let packed = horizon_client::block_entity_render::vertex_light(l);
             // The per-entity jitter (offsetSeed) that keeps stacked carts from z-fighting.
             let seed = i64::from(c.id).wrapping_mul(493_286_711);
             let seed = seed
@@ -237,7 +273,6 @@ impl Game<'_> {
                 .wrapping_mul(4_392_167_121)
                 .wrapping_add(seed.wrapping_mul(98_761));
             let jitter = |shift: i64| (((seed >> shift & 7) as f32 + 0.5) / 8.0 - 0.5) * 0.004;
-            let p = glam::DVec3::new(x, y, z) + offset - camera;
             let jittered = p.as_vec3() + glam::Vec3::new(jitter(16), jitter(20), jitter(24));
             let mut base = if new_render {
                 // AbstractMinecartRenderer.newRender translates the model
@@ -268,7 +303,7 @@ impl Game<'_> {
                     ))
                     * glam::Mat4::from_rotation_y(90f32.to_radians());
                 if c.kind == CartKind::Chest {
-                    self.special_block_model(state, display, l, out);
+                    self.special_block_model_in(world, nether, state, display, l, out);
                 } else {
                     // TNT minecarts flash white as the fuse runs out (TntMinecartRenderer).
                     let swell = if c.kind == CartKind::Tnt && c.fuse > -1 {
@@ -300,14 +335,25 @@ impl Game<'_> {
             let m = base * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
             poses.reset(model);
             horizon_client::mobs::render::draw(model, m, &poses, uv, 0xFFFF_FFFF, packed, 0, out);
-            self.finish_lit_entity(culling, c, out, entity_start);
-            self.lit_entity(entity_start..out.len());
         }
     }
+
     /// The model of a block drawn by its block-entity renderer, as a chest
     /// minecart shows its chest and a block display its special block.
     pub(super) fn special_block_model(
         &self,
+        state: BlockStateId,
+        m: glam::Mat4,
+        light: u8,
+        out: &mut Vec<Vertex>,
+    ) {
+        self.special_block_model_in(&self.world, self.nether_lighting(), state, m, light, out);
+    }
+
+    fn special_block_model_in(
+        &self,
+        world: &horizon_client::world::World,
+        nether: bool,
         state: BlockStateId,
         m: glam::Mat4,
         light: u8,
@@ -320,14 +366,14 @@ impl Game<'_> {
             anim: &|_, _| horizon_client::block_entity_render::BlockAnim::default(),
             texts: None,
             partial: 0.0,
-            game_time: self.world.game_time,
-            max_y: self.world.shape.max_y() - 1,
-            world: &self.world,
+            game_time: world.game_time,
+            max_y: world.shape.max_y() - 1,
+            world,
             sprites: &self.gui.atlas.sprites,
             emissive: &self.gui.atlas.emissive,
             translucent_sprites: &self.gui.atlas.translucent,
             atlas_revision: self.gui.atlas.revision,
-            nether: self.nether_lighting(),
+            nether,
             lid: &|_: [i32; 3]| 0.0,
             sign: &|_| None,
             sign_revision: None,

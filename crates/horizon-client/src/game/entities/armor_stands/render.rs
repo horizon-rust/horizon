@@ -1,5 +1,21 @@
 // `ArmorStandRenderer` geometry, draw caching, poses, held items, and smithing preview.
 
+pub(super) fn stand_pose(a: &ArmorStand, time: i64, alpha: f64) -> glam::Mat4 {
+    // setupRotations: 180 - body yaw, plus the wobble for 5 ticks after a hit.
+    let wiggle = (time - a.last_hit) as f32 + alpha as f32;
+    let wobble = if wiggle < 5.0 {
+        (wiggle / 1.5 * std::f32::consts::PI).sin() * 3.0
+    } else {
+        0.0
+    };
+    // LivingEntityRenderer.submit scales by `state.scale` before setupRotations.
+    // `setupRotations` without the position: what kept draws are posed under.
+    glam::Mat4::from_scale(glam::Vec3::splat(a.scale))
+        * glam::Mat4::from_rotation_y((180.0 - a.render_yaw(alpha as f32) + wobble).to_radians())
+        * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0))
+        * glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.501, 0.0))
+}
+
 impl Game<'_> {
     /// ArmorStandRenderer: the stand with its default pose, then armor layers.
     pub(super) fn armor_stand_geometry(
@@ -59,21 +75,7 @@ impl Game<'_> {
             // EntityRenderer: drawn between last tick's position and this one's.
             let at = a.render_position(alpha);
             let p = super::entity_culling::at(at) - camera;
-            // setupRotations: 180 - body yaw, plus the wobble for 5 ticks after a hit.
-            let wiggle = (self.world.game_time - a.last_hit) as f32 + alpha as f32;
-            let wobble = if wiggle < 5.0 {
-                (wiggle / 1.5 * std::f32::consts::PI).sin() * 3.0
-            } else {
-                0.0
-            };
-            // LivingEntityRenderer.submit scales by `state.scale` before setupRotations.
-            // `setupRotations` without the position: what kept draws are posed under.
-            let local = glam::Mat4::from_scale(glam::Vec3::splat(a.scale))
-                * glam::Mat4::from_rotation_y(
-                    (180.0 - a.render_yaw(alpha as f32) + wobble).to_radians(),
-                )
-                * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0))
-                * glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.501, 0.0));
+            let local = stand_pose(a, self.world.game_time, alpha);
             // `EntityRenderer.getPackedLightCoords`: the block
             // `ArmorStand.getLightProbePosition` gives - the brightest cell of a
             // marker's own box, else the stand's eye - at 15 block light while
@@ -232,7 +234,7 @@ impl Game<'_> {
     /// the wings, at packed light `packed`. With `skin`, the stand's own models
     /// (body and armour) are posed on the GPU; items and wings stay here.
     /// Returns where the body model ends: among `out`'s vertices and `skin`'s jobs.
-    fn armor_stand_vertices(
+    pub(super) fn armor_stand_vertices(
         &self,
         a: &ArmorStand,
         base: glam::Mat4,
@@ -241,7 +243,21 @@ impl Game<'_> {
         far: bool,
         // The parts a mod's `render_living_pre` hid.
         hidden: &HiddenParts,
+        skin: Option<&mut horizon_client::mobs::skin::Skin>,
+        out: &mut Vec<Vertex>,
+    ) -> (usize, usize) {
+        self.armor_stand_vertices_at(a, base, packed, far, hidden, skin, None, out)
+    }
+
+    pub(super) fn armor_stand_vertices_at(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        packed: u32,
+        far: bool,
+        hidden: &HiddenParts,
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
+        viewed: Option<(&LevelState, bool)>,
         out: &mut Vec<Vertex>,
     ) -> (usize, usize) {
         use horizon_client::mobs::render::part_matrix;
@@ -264,6 +280,7 @@ impl Game<'_> {
                 packed,
                 far,
                 skin.as_deref_mut(),
+                viewed,
                 out,
             );
         }
@@ -365,7 +382,7 @@ impl Game<'_> {
                 let i = STAND_ANCHORS.iter().position(|&n| n == name)?;
                 kept.anchors[i].map(|m| place * m)
             };
-            self.armor_stand_items(a, &anchor, packed, far, Some(&mut *skin), out);
+            self.armor_stand_items(a, &anchor, packed, far, Some(&mut *skin), None, out);
         }
         skin.replay(armor, at);
         if kept.wings {
@@ -913,9 +930,12 @@ impl Game<'_> {
         light: u32,
         far: bool,
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
+        viewed: Option<(&LevelState, bool)>,
         out: &mut Vec<Vertex>,
     ) {
-        let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
+        let nether = viewed.map_or_else(|| self.nether_lighting(), |(_, nether)| nether);
+        let level = viewed.map(|(level, _)| level);
+        let lights = horizon_client::block_entity_render::diffuse_lights(nether);
         let mut submit = |state: &horizon_client::item_render::ItemRenderState,
                           pose: glam::Mat4,
                           out: &mut Vec<Vertex>| {
@@ -923,7 +943,7 @@ impl Game<'_> {
                 .as_deref_mut()
                 .is_some_and(|skin| self.skin_item(state, pose, light, lights, skin));
             if !on_gpu {
-                self.submit_item_world(state, pose, light, out);
+                self.submit_item_lit(state, pose, light, lights, out);
             }
         };
         use horizon_assets::item_model::DisplayContext;
@@ -959,11 +979,8 @@ impl Game<'_> {
                 ));
             let seed = a.id as i32 + if left { 1 } else { 2 };
             // OptiFine CIT `hand=off` rules: slot 1 is the off hand.
-            let state = if left {
-                self.resolve_item_in_hand(stack, context, Some(&owner), seed, Hand::Off)
-            } else {
-                self.resolve_item(stack, context, Some(&owner), seed)
-            };
+            let hand = if left { Hand::Off } else { Hand::Main };
+            let state = self.resolve_item_at(stack, context, Some(&owner), seed, hand, level);
             submit(&state, pose, out);
         }
         // A mod's appearance for the head slot (`render_worn_appearance`).
@@ -990,9 +1007,7 @@ impl Game<'_> {
             let mut sink = horizon_client::item_render::WorldSink {
                 out,
                 light,
-                lights: Some(horizon_client::block_entity_render::diffuse_lights(
-                    self.nether_lighting(),
-                )),
+                lights: Some(lights),
                 glint: self.glint(),
                 tier: 0,
                 core: self.gui.atlas.core_models(),
@@ -1020,8 +1035,14 @@ impl Game<'_> {
                 * glam::Mat4::from_rotation_y(std::f32::consts::PI)
                 * glam::Mat4::from_scale(glam::Vec3::new(0.625, -0.625, -0.625));
             // `updateForLiving`: seeded by the entity id plus HEAD's ordinal.
-            let state =
-                self.resolve_item(stack, DisplayContext::Head, Some(&owner), a.id as i32 + 5);
+            let state = self.resolve_item_at(
+                stack,
+                DisplayContext::Head,
+                Some(&owner),
+                a.id as i32 + 5,
+                Hand::Main,
+                level,
+            );
             submit(&state, pose, out);
         }
     }
