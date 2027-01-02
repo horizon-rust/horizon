@@ -5,7 +5,7 @@ use super::*;
 use horizon_world::{
     entity_fluid::{
         CurrentTarget, EntityFluidInteraction, FluidInteractionWorld, FluidMembership,
-        FluidSections, FluidTagId,
+        FluidSections, FluidTagId, ModFluidImmersion,
     },
     entity_fluid_tick::{self, EntityFluidTickWorld},
     fluid::{FluidHeightWorld, FluidKind, FluidState, FluidStateTable},
@@ -157,6 +157,10 @@ impl PlayerMotion {
     /// `Entity.isInLava`.
     pub fn is_in_lava(&self) -> bool {
         !self.fluids.first_tick && self.fluids.interaction.is_in_fluid(&FluidTags, LAVA)
+    }
+    /// The mod fluid that acts on the player: the player moves in it as in water.
+    pub fn mod_fluid(&self) -> Option<ModFluidImmersion> {
+        self.fluids.interaction.mod_fluid()
     }
 }
 /// `BubbleColumnBlock.entityInside` for an entity that is not the player (a mob,
@@ -430,7 +434,8 @@ impl MotionWorld<'_, '_, '_> {
     }
 
     fn can_swim_in(&self, fluid: FluidKind) -> bool {
-        let mut allowed = is_tagged(fluid, WATER);
+        let mut allowed =
+            is_tagged(fluid, WATER) || fluid.entity_rules().is_some_and(|r| r.can_swim);
         native_can_swim_in_fluid(
             self.loop_context,
             self.player.entity_id as u32,
@@ -442,10 +447,19 @@ impl MotionWorld<'_, '_, '_> {
         allowed
     }
 
+    /// Whether only water can be swum in here: no hook says otherwise, nor does a mod fluid the
+    /// player touches.
+    fn swims_in_water_only(&self) -> bool {
+        let trackers = self.player.fluids.interaction.trackers();
+        trackers.is_empty()
+            || !crate::native_client_hooks::can_swim_in_fluid_listened()
+                && !trackers.iter().any(|t| t.fluid.entity_rules().is_some())
+    }
+
     pub(super) fn touching_swimmable_fluid(&self) -> bool {
         let fluids = &self.player.fluids;
         let trackers = fluids.interaction.trackers();
-        if trackers.is_empty() || !crate::native_client_hooks::can_swim_in_fluid_listened() {
+        if self.swims_in_water_only() {
             return fluids.was_touching_water;
         }
         trackers.iter().any(|tracker| {
@@ -475,7 +489,7 @@ impl MotionWorld<'_, '_, '_> {
 
     fn sample_swimmable_eyes(&self, starting: bool) -> Option<bool> {
         let trackers = self.player.fluids.interaction.trackers();
-        if trackers.is_empty() || !crate::native_client_hooks::can_swim_in_fluid_listened() {
+        if self.swims_in_water_only() {
             return None;
         }
         let feet = starting.then(|| self.feet_fluid());
@@ -655,7 +669,7 @@ impl FluidInteractionWorld for MotionWorld<'_, '_, '_> {
                     0.0023333333333333335
                 }
             }
-            _ => 0.0,
+            fluid => fluid.mod_flow_scale(),
         })
     }
 }

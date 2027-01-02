@@ -54,7 +54,11 @@ impl MotionWorld<'_, '_, '_> {
             }
             self.player.fire_ticks -= 1;
         }
-        if self.player.fluids.was_touching_water {
+        let extinguishes = self
+            .player
+            .mod_fluid()
+            .is_some_and(|m| m.rules.can_extinguish);
+        if self.player.fluids.was_touching_water || extinguishes {
             self.player.fire_ticks = self.player.fire_ticks.min(0);
         }
         Ok(())
@@ -95,7 +99,9 @@ impl MotionWorld<'_, '_, '_> {
             .registry
             .state(self.block(eye))
             .is_some_and(|state| state.name == "minecraft:bubble_column");
-        let submerged = self.player.is_eye_in_fluid(WATER) && !bubble_column;
+        let drowning_eyes = self.player.is_eye_in_fluid(WATER)
+            || self.player.fluids.interaction.eyes_in_drowning_mod_fluid();
+        let submerged = drowning_eyes && !bubble_column;
         let drowns = submerged
             && !self.player.breathes_under_water
             && !self.player.status.water_breathing
@@ -301,8 +307,10 @@ pub(crate) fn cactus_contact(
     false
 }
 impl LivingFluidWorld for MotionWorld<'_, '_, '_> {
+    /// A mod fluid that acts on entities moves the player as water does, unless lava is there too.
     fn in_water(&mut self) -> Result<bool> {
-        Ok(self.player.fluids.was_touching_water)
+        Ok(self.player.fluids.was_touching_water
+            || !self.player.is_in_lava() && self.player.mod_fluid().is_some())
     }
     fn sprinting(&mut self) -> Result<bool> {
         Ok(self.player.sprinting)
@@ -383,8 +391,16 @@ impl MotionWorld<'_, '_, '_> {
             return Ok(());
         }
         let in_lava = self.player.is_in_lava();
-        let height = self.player.fluid_height(if in_lava { LAVA } else { WATER });
-        let in_water = self.player.fluids.was_touching_water && height > 0.0;
+        // A mod fluid that `can_swim` lifts a jumping player as water does.
+        let swim = self.player.mod_fluid().filter(|m| m.rules.can_swim);
+        let height = if in_lava {
+            self.player.fluid_height(LAVA)
+        } else {
+            self.player
+                .fluid_height(WATER)
+                .max(swim.map_or(0.0, |m| m.height))
+        };
+        let in_water = (self.player.fluids.was_touching_water || swim.is_some()) && height > 0.0;
         let threshold = self.player.fluid_jump_threshold();
         let on_ground = self.player.ground.on_ground;
         if in_water && !(on_ground && height <= threshold) {

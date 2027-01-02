@@ -1,0 +1,4 @@
+horizon-client-lib mobs::mod_fluid_tests::a_mob_moves_in_a_mod_fluid_with_waters_values_as_in_water lib daily resources
+horizon-client-lib mobs::mod_fluid_tests::a_player_moves_in_a_mod_fluid_with_waters_values_as_in_water lib daily resources
+horizon-client-lib mobs::mod_fluid_tests::each_value_of_a_mod_fluid_acts_on_a_mob lib daily resources
+horizon-client-lib mobs::mod_fluid_tests::each_value_of_a_mod_fluid_acts_on_the_player lib daily resources
