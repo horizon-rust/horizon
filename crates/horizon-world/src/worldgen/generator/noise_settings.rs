@@ -156,8 +156,19 @@ impl GeneratorData {
             .filter(|v| !v.is_null())
             .map(|v| AquiferConfig::from_json(&v.to_string(), &mut densities))
             .transpose()?;
+        // `MaterialRule.CODEC`: an id, or the rule written in the settings.
+        let mut rules = std::borrow::Cow::Borrowed(&data.rules);
+        let rule_name = match &settings_json["material_rule"] {
+            Value::String(name) => name.clone(),
+            inline @ Value::Object(_) => {
+                const INLINE: &str = "horizon:inline_material_rule";
+                rules.to_mut().insert(INLINE.to_owned(), inline.to_string());
+                INLINE.to_owned()
+            }
+            _ => return Err(resource("material_rule")),
+        };
         let mut library = MaterialRuleLibrary::from_json_mapped(
-            &data.rules,
+            &rules,
             &data.conditions,
             &codec,
             densities,
@@ -178,10 +189,7 @@ impl GeneratorData {
             .map(|config| library.compile_aquifer(config))
             .transpose()?
             .map(|samplers| AquiferField::ALL.map(|field| samplers.get(field).clone()));
-        let rule_name = settings_json["material_rule"]
-            .as_str()
-            .ok_or_else(|| resource("material_rule"))?;
-        let rule = library.rule(rule_name)?;
+        let rule = library.rule(&rule_name)?;
         let spawn_target = match settings_json.get("spawn_target") {
             Some(Value::Array(points)) => points
                 .iter()
