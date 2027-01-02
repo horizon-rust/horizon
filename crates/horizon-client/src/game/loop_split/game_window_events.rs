@@ -800,7 +800,7 @@ impl Game<'_> {
         let (settled, playing) = frame_autotune::frame_activity(
             context,
             self.screen,
-            || self.streaming.terrain_loading(),
+            || self.terrain_loading(),
             self.screen_over_playing()
                 || self.remote_screen_up()
                 || self.integrated_starting.is_some()
