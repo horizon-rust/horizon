@@ -105,6 +105,13 @@ impl ClientSession for Game<'_> {
         );
         self.native_client_sent_movement()
     }
+    fn client_local_crouching(&self) -> Option<bool> {
+        mod_api::__private::check_access(
+            "client_local_crouching",
+            mod_api::__private::LoadAccess::ClientSetup,
+        );
+        self.native_client_local_crouching()
+    }
     fn client_player_skins(&self) -> Option<ClientPlayerSkins> {
         mod_api::__private::check_access(
             "client_player_skins",
