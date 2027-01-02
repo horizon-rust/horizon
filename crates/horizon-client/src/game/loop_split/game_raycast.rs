@@ -2,6 +2,8 @@
 
 use super::*;
 
+use horizon_client_ui::touch::screen_direction;
+
 pub(super) fn facing_offset(facing: &str) -> [i32; 3] {
     match facing {
         "north" => [0, 0, -1],
@@ -248,13 +250,38 @@ impl Game<'_> {
         }
         self.eye_position()
     }
-    /// Where targeting starts and points: the eyes along the view. Every
+    /// Where targeting starts and points: the eyes along the view, or the
+    /// touch tap ray through the finger where a touch gesture aims. Every
     /// crosshair target (blocks, fluids, entities, mod raycasts) is found
     /// along this ray, so a tracked controller can stand in for it. It leads
     /// to the entity a mod aimed the crosshair at (`client_crosshair`).
     pub(super) fn aim(&self) -> Option<([f64; 3], [f64; 3])> {
         let (eye, dir) = self.view_aim()?;
+        let dir = self.touch_direction(dir).unwrap_or(dir);
         Some((eye, self.crosshair_direction(eye).unwrap_or(dir)))
+    }
+    /// The touch tap ray through the finger, where a touch gesture aims, in
+    /// place of the view: none without a touch aim point or under a spectated
+    /// camera, which keeps its own ray.
+    fn touch_direction(&self, forward: [f64; 3]) -> Option<[f64; 3]> {
+        let point = self.touch_aim_point()?;
+        if self.spectated_camera_snapshot().is_some() {
+            return None;
+        }
+        let [width, height] = self
+            .renderer
+            .as_ref()
+            .map(|r| [r.config.width, r.config.height])
+            .unwrap_or([16, 9]);
+        let aspect = f64::from(width) / f64::from(height.max(1));
+        let fov = f64::from(self.touch_aim_fov());
+        Some(screen_direction(
+            forward,
+            view_vector(self.yaw, self.pitch - 90.0),
+            point,
+            aspect,
+            fov,
+        ))
     }
     /// [`Self::aim`] along the view itself, whatever a mod aimed the crosshair at: the ray of
     /// an item that traces its own (`Item.getPlayerPOVHitResult`).
@@ -528,10 +555,12 @@ impl Game<'_> {
         rolled_camera(rotation, self.posed_roll)
     }
 
-    /// Voxel traversal that also stops at fluid source blocks (bucket pick).
+    /// Voxel traversal that also stops at fluid source blocks (bucket pick),
+    /// along the touch tap ray where a touch gesture aims.
     pub(super) fn pick_fluid(&self) -> Option<Hit> {
         use horizon_core::geometry::{Vec3, traverse_blocks};
         let (origin, dir) = self.view_aim()?;
+        let dir = self.touch_direction(dir).unwrap_or(dir);
         let reach = self.reach();
         let end: [f64; 3] = std::array::from_fn(|i| origin[i] + dir[i] * reach);
         let [start, end] = [origin, end].map(|p| Vec3::new(p[0], p[1], p[2]));

@@ -43,23 +43,44 @@ pub fn item_uses_on_tap(item: &str) -> bool {
         )
 }
 
-/// Items that are aimed rather than pointed at a block: while one is held, the
-/// tap schemes show the crosshair and shoot along it.
-pub fn projectile_crosshair(item: &str) -> bool {
+/// Items that act along the view direction on the server, so the tap schemes
+/// show the crosshair and act along it instead of the finger ray: projectiles,
+/// buckets and glass bottles (the server aims the fluid pick), lily pads and
+/// spawn eggs (placed where the server looks, on water), spears (the stab
+/// carries no direction), boats and rafts (they land at the crosshair), and
+/// brushes, frogspawn and the coloured and ice eggs (used along the view).
+/// Only vanilla ids.
+pub fn crosshair_aimed(item: &str) -> bool {
+    let Some(id) = item.strip_prefix("minecraft:") else {
+        return false;
+    };
     matches!(
-        item,
-        "minecraft:bow"
-            | "minecraft:crossbow"
-            | "minecraft:trident"
-            | "minecraft:snowball"
-            | "minecraft:egg"
-            | "minecraft:ender_pearl"
-            | "minecraft:experience_bottle"
-            | "minecraft:splash_potion"
-            | "minecraft:lingering_potion"
-            | "minecraft:wind_charge"
-            | "minecraft:fishing_rod"
-    )
+        id,
+        "bow"
+            | "crossbow"
+            | "trident"
+            | "snowball"
+            | "egg"
+            | "ender_pearl"
+            | "experience_bottle"
+            | "splash_potion"
+            | "lingering_potion"
+            | "wind_charge"
+            | "fishing_rod"
+            | "frogspawn"
+            | "blue_egg"
+            | "brown_egg"
+            | "ice_ball"
+            | "brush"
+    ) || id == "bucket"
+        || (id.ends_with("_bucket") && id != "milk_bucket")
+        || id == "glass_bottle"
+        || id == "lily_pad"
+        || id.ends_with("_spawn_egg")
+        || id == "spear"
+        || id.ends_with("_spear")
+        || id.ends_with("_boat")
+        || id.ends_with("_raft")
 }
 
 /// The camera turn in degrees (yaw, pitch) for a drag of `delta`, normalized to
@@ -143,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn surface_tools_act_on_tap_but_projectiles_aim() {
+    fn surface_tools_act_on_tap_but_crosshair_items_aim() {
         for id in [
             "bone_meal",
             "flint_and_steel",
@@ -169,10 +190,30 @@ mod tests {
         ] {
             let id = format!("minecraft:{id}");
             assert!(!item_uses_on_tap(&id), "{id}");
-            assert!(projectile_crosshair(&id), "{id}");
+            assert!(crosshair_aimed(&id), "{id}");
         }
-        assert!(!projectile_crosshair("minecraft:firework_rocket"));
-        assert!(!projectile_crosshair("minecraft:stone"));
+        for id in [
+            "water_bucket",
+            "bucket",
+            "glass_bottle",
+            "lily_pad",
+            "villager_spawn_egg",
+            "iron_spear",
+            "oak_boat",
+            "bamboo_chest_raft",
+            "frogspawn",
+            "blue_egg",
+            "brown_egg",
+            "ice_ball",
+            "brush",
+        ] {
+            let id = format!("minecraft:{id}");
+            assert!(crosshair_aimed(&id), "{id}");
+        }
+        for id in ["milk_bucket", "apple", "stone", "firework_rocket"] {
+            assert!(!crosshair_aimed(&format!("minecraft:{id}")), "{id}");
+        }
+        assert!(!crosshair_aimed("example:spell_boat"));
     }
 
     #[test]

@@ -6,6 +6,7 @@ use horizon_client::{
     hud::{HudAtlas, HudBatch},
     hud_layout, hud_overlays,
 };
+use horizon_client_ui::touch::attack_indicator;
 use std::time::Duration;
 
 impl Game<'_> {
@@ -348,6 +349,8 @@ impl Game<'_> {
             } else {
                 self.settings.attack_indicator
             };
+            // Without a crosshair in touch tap schemes, the gauge moves to the hotbar.
+            let indicator = attack_indicator(indicator, self.touch_crosshair_shown());
             let delay = horizon_client::attack_strength::delay(self.main_hand_attack_speed());
             let strength = self.hand_strength.scale(0.0, self.main_hand_attack_speed());
             // The 3D crosshair (F3) takes the 2D one's place.
@@ -356,6 +359,7 @@ impl Game<'_> {
                 && (!spectator || self.spectator_crosshair())
                 && !self.debug_crosshair()
                 && !self.overlay_holds_view()
+                && self.touch_crosshair_shown()
             {
                 let attack = (indicator == 1).then_some(strength);
                 let full = attack.is_some_and(|a| {

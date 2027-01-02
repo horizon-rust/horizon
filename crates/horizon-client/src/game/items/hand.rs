@@ -602,6 +602,8 @@ impl Game<'_> {
     pub(super) fn release_tick_targets(&mut self) {
         self.crosshair.release();
         self.hand_input.hotbar.physical.end_tick();
+        // The tick's clicks have acted on the tap ray.
+        self.touch_aim_consumed();
     }
     /// `Minecraft.startAttack` on an entity: a main-hand item with an
     /// `attack_range` attacks only a hit inside it.
@@ -631,7 +633,9 @@ impl Game<'_> {
         range: &serde_json::Value,
     ) -> Option<Option<(usize, f64, [f64; 3])>> {
         let eye = v3(self.eye_position()?);
-        let look = v3(super::view_vector(self.yaw, self.pitch));
+        let look = v3(self
+            .aim()
+            .map_or_else(|| super::view_vector(self.yaw, self.pitch), |(_, dir)| dir));
         let reach = attack_reach(range, self.creative);
         let boxes: Vec<_> = self.pickable_mobs().map(|(i, m)| (i, m.bounds())).collect();
         let hit =

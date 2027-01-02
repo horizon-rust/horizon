@@ -17,8 +17,8 @@ pub mod editor;
 pub mod holds;
 pub mod layout;
 pub use aim::{
-    attack_indicator, camera_delta, hotbar_slot, item_places_entity_on_tap, item_uses_on_tap,
-    projectile_crosshair, screen_direction,
+    attack_indicator, camera_delta, crosshair_aimed, hotbar_slot, item_places_entity_on_tap,
+    item_uses_on_tap, screen_direction,
 };
 pub use custom::{CustomButton, UNASSIGNED};
 pub use draw::label;
@@ -73,8 +73,8 @@ pub struct TouchControls {
     pub settings: Settings,
     /// The game needs the crosshair whatever the scheme.
     pub force_crosshair: bool,
-    /// The held item is aimed along the crosshair ([`projectile_crosshair`]).
-    pub projectile_crosshair: bool,
+    /// The held item acts along the crosshair ([`crosshair_aimed`]).
+    pub crosshair_aimed: bool,
     /// The player has a shield, so the shield button may show.
     pub shield_available: bool,
     /// Only the shortcut buttons (chat, pause, settings, F3, F5): a keyboard
@@ -103,9 +103,17 @@ pub struct TouchControls {
     /// Where this tick's world action aims (0..1 of the surface), set by
     /// [`Self::poll_state`].
     pub aim: Option<[f32; 2]>,
+    /// Where a short world tap completed this poll (0..1 of the surface),
+    /// set by [`Self::poll_state`] beside [`Self::take_tap`]. Separate from
+    /// [`Self::aim`], which a resting or holding finger overwrites with
+    /// its own point in the same poll.
+    pub tap_point: Option<[f32; 2]>,
     /// A world hold is active this tick, and whether it uses the item.
     pub holding: bool,
     pub holding_use: bool,
+    /// Which triggers the on-screen buttons alone hold this poll (use, attack),
+    /// set by [`Self::poll_state`] before any world hold joins `triggers`.
+    pub button_triggers: [bool; 2],
     /// A button was pressed; the game plays the click and clears it.
     pub clicked: bool,
     pub chat_requested: bool,
@@ -369,7 +377,7 @@ impl TouchControls {
 
     /// The aim point of a world action: the crosshair, or where the finger is.
     fn aim_at(&self, point: [f32; 2]) -> [f32; 2] {
-        if self.settings.crosshair() || self.projectile_crosshair {
+        if self.settings.crosshair() || self.crosshair_aimed {
             [0.5, 0.5]
         } else {
             point
@@ -422,6 +430,15 @@ impl TouchControls {
         let delta = [point[0] - previous[0], point[1] - previous[1]];
         *previous = point;
         if turns { delta } else { [0.0; 2] }
+    }
+
+    /// The system cancelled finger `id`: it lets go of whatever it held,
+    /// custom keys included, without completing a tap.
+    pub fn cancel(&mut self, id: u64) {
+        if self.custom_update(id, [0.0, 0.0], false, true) {
+            return;
+        }
+        self.fingers.remove(&id);
     }
 
     fn lift(&mut self, id: u64) {
@@ -532,6 +549,7 @@ impl TouchControls {
         self.pending = PadState::default();
         self.aim = None;
         self.tap_aim = None;
+        self.tap_point = None;
         self.pending_tap = None;
         self.last_marker = None;
         self.holding_use = false;
@@ -544,7 +562,7 @@ impl TouchControls {
 
     /// A short world tap since the last call, and whether it uses the item.
     /// A tap never holds attack or use into the next tick: the game acts once
-    /// at [`Self::aim`].
+    /// at [`Self::tap_point`].
     pub fn take_tap(&mut self) -> Option<bool> {
         self.pending_tap.take()
     }
@@ -558,7 +576,9 @@ impl TouchControls {
     /// sets [`Self::aim`], [`Self::holding`] and [`Self::holding_use`].
     pub fn poll_state(&mut self) -> PadState {
         let mut state = self.state().merge(&std::mem::take(&mut self.pending));
-        self.aim = self.tap_aim.take();
+        self.button_triggers = [state.triggers[0] > 0.0, state.triggers[1] > 0.0];
+        self.tap_point = self.tap_aim.take();
+        self.aim = self.tap_point;
         self.holding_use = false;
         self.holding = false;
         if !self.world_gestures() {

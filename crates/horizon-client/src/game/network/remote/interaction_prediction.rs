@@ -44,7 +44,12 @@ impl Game<'_> {
     }
 
     /// What this client's copy of the boat at `i` answers a click with `hand`'s item.
-    pub(super) fn remote_boat_answer(&self, i: usize, hand: Hand, sneaking: bool) -> ClickAnswer {
+    pub(in crate::game) fn remote_boat_answer(
+        &self,
+        i: usize,
+        hand: Hand,
+        sneaking: bool,
+    ) -> ClickAnswer {
         let b = &self.boats[i];
         let leash = self.remote_leash_click(Holder::Boat(b.id), b.leash, hand);
         BoatClick {

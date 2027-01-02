@@ -351,7 +351,8 @@ impl Game<'_> {
         // CAN_PLACE_ON item matching the block, and spectators only over a block that
         // shows as interactable in spectator mode (a menu block or a portal), whether
         // or not Horizon opens its menu for them. An open screen does not hide it:
-        // vanilla checks the HUD and the game mode, not the screen.
+        // vanilla checks the HUD and the game mode, not the screen. A tap scheme with no
+        // finger aiming also hides it until its crosshair shows.
         let adventure = self.mode == horizon_client::command::args::GameMode::Adventure;
         self.ask_crosshair();
         let spectator_hit = if self.spectator() { self.pick() } else { None };
@@ -361,7 +362,8 @@ impl Game<'_> {
         let entity_targeted = self.entity_targeted();
         let panorama = self.shows_panorama();
         let draw_outline =
-            block_outline_drawn(self.ui.hide_gui, entity_targeted, can_build, panorama);
+            block_outline_drawn(self.ui.hide_gui, entity_targeted, can_build, panorama)
+                && (self.touch_crosshair_shown() || self.touch_aim_point().is_some());
         let block_hit = if draw_outline {
             spectator_hit.or_else(|| self.pick())
         } else {

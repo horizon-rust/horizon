@@ -190,6 +190,7 @@ impl TouchControls {
         self.pending = Default::default();
         self.aim = None;
         self.tap_aim = None;
+        self.tap_point = None;
         self.pending_tap = None;
         self.last_marker = None;
         self.holding = false;

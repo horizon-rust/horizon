@@ -106,7 +106,7 @@ fn fixed_joystick_dpad_and_buttons_win_over_the_dynamic_strip() {
 fn projectiles_aim_short_taps_at_the_crosshair() {
     let mut t = TouchControls::default();
     t.settings.mode = Mode::Tap;
-    t.projectile_crosshair = true;
+    t.crosshair_aimed = true;
     t.hold_uses_item = true;
     t.update(1, [0.6, 0.4], true, false);
     t.update(1, [0.6, 0.4], false, true);
@@ -184,6 +184,37 @@ fn a_tap_aims_where_it_lands_and_a_drag_only_turns() {
     assert_eq!(t.update(2, [0.605, 0.4], false, false), [0.0; 2]);
     assert_ne!(t.update(2, [0.7, 0.4], false, false), [0.0; 2]);
     t.update(2, [0.7, 0.4], false, true);
+    assert_eq!(t.poll_state().triggers, [0.0; 2]);
+    assert_eq!(t.take_tap(), None);
+}
+
+#[test]
+fn a_tap_keeps_its_point_beside_a_resting_finger() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    // A resting world finger over a block, then a tap on an entity.
+    t.update(1, [0.3, 0.5], true, false);
+    t.update(2, [0.6, 0.4], true, false);
+    t.update(2, [0.6, 0.4], false, true);
+    t.poll_state();
+    assert_eq!(t.take_tap(), Some(false));
+    assert_eq!(t.tap_point, Some([0.6, 0.4]));
+    assert_eq!(t.aim, Some([0.3, 0.5]));
+}
+
+#[test]
+fn a_cancelled_touch_releases_without_a_tap() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    t.update(1, [0.6, 0.4], true, false);
+    t.cancel(1);
+    assert_eq!(t.poll_state().triggers, [0.0; 2]);
+    assert_eq!(t.take_tap(), None);
+    // A cancelled committed hold releases too.
+    t.update(2, [0.6, 0.4], true, false);
+    age(&mut t, 2, 400);
+    assert_eq!(t.poll_state().triggers[1], 1.0);
+    t.cancel(2);
     assert_eq!(t.poll_state().triggers, [0.0; 2]);
     assert_eq!(t.take_tap(), None);
 }

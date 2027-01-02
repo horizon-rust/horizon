@@ -61,6 +61,8 @@ impl Game {
     fn spectator(&self) -> bool { self.spectator }
     fn may_build(&self) -> bool { false }
     fn entity_targeted(&self) -> bool { self.entity }
+    fn touch_crosshair_shown(&self) -> bool { true }
+    fn touch_aim_point(&self) -> Option<[f32; 2]> { None }
     fn shows_panorama(&self) -> bool { self.panorama }
     fn block_outline_allowed(&self, _: &Hit) -> bool { self.allowed }
     fn block_particle_layer(_: &(), state: BlockStateId) -> Option<u32> {
