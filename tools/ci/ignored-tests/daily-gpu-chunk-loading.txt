@@ -1,6 +1,5 @@
 # GPU chunk loading: a GPU batch's last result queues the jobs that waited for it, so it is dropped without the queue locked.
 horizon-client-render streaming::tests::queued_gpu_results_are_dropped_without_the_queue_locked lib daily resources
-# GPU chunk loading: the terrain program's proof, which levels it takes, and the order its jobs run in.
 # GPU chunk loading: the terrain program's proof and the terrain it was proven against, which levels it takes, and the order its jobs run in.
 horizon-gpu-terrain program::tests::a_data_pack_that_changes_one_number_has_to_prove_its_terrain_anew lib daily resources
 horizon-gpu-terrain program::tests::a_climate_that_changes_with_height_is_the_cpu_s lib daily resources
