@@ -2306,6 +2306,12 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mesh_mode = surface_setup::mesh_shader::switch_with(settings.terrain_pipeline);
+        // What the frames without mesh shaders draw solid terrain with.
+        let mdi = if splits_solid(&info) {
+            &solid_opaque
+        } else {
+            &solid
+        };
         let (mesh_terrain, auto_backend) = match flat.as_ref() {
             Some(f) => surface_setup::mesh_shader::MeshTerrain::new_autotuned(
                 &device,
@@ -2313,7 +2319,7 @@ impl Renderer {
                 &info,
                 &bindings,
                 &f.draw_layout,
-                Some(solid_opaque.get(false)),
+                Some(mdi.get(false)),
                 multi_draw,
                 cull.as_mut(),
                 (frame_format, linear_light),

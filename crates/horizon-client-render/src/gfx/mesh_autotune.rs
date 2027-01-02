@@ -30,9 +30,9 @@ const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(10);
 ///   requires `slice_quads <= wg_size <= 2 * slice_quads`)
 pub const TUNE_ENV_VAR: &str = "HORIZON_MESH_TUNE";
 
-/// Bump whenever mesh shader WGSL or autotuner parameter semantics change so stale
-/// cached profiles automatically recalibrate.
-pub const SHADER_REVISION: &str = "slice-d-v5";
+/// Bump whenever mesh shader WGSL, the baseline's pipeline or autotuner parameter semantics
+/// change so stale cached profiles automatically recalibrate.
+pub const SHADER_REVISION: &str = "slice-d-v6";
 
 /// Profile JSON schema version.
 pub const PROFILE_VERSION: u32 = 2;
