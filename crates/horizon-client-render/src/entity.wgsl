@@ -787,47 +787,36 @@ fn weather_color(in: Out) -> vec4<f32> {
 }
 
 // The classic pass draws a sparse rain or snow texture as its visible streaks
-// only (weather.rs `streaks`): one instance a column, one quad per streak and
-// texture repeat, rasterizing the same texels vanilla's one quad would keep.
+// only (weather.rs `streaks`): one instance a texture repeat in view (`Repeat`), one
+// quad per box, rasterizing the same texels vanilla's one quad would keep.
 struct WeatherCover {
-    // x: rectangles, y: copies across (rain's u stays in one repeat, snow drifts).
-    info: vec4<u32>,
+    // The sprite in the atlas: origin, size.
+    sprite: vec4<f32>,
     // Texels of the sprite: x0, y0, x1, y1.
     rects: array<vec4<u32>, 256>,
 }
 @group(2) @binding(0) var<uniform> weather_cover: WeatherCover;
 struct StreakOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    // The sprite's size in .xy; its origin less this quad's whole repeats in .zw.
-    @location(1) @interpolate(flat) sprite: vec4<i32>,
-    // This quad's texels, counted from uv 0: x0, y0, x1, y1.
-    @location(2) @interpolate(flat) bounds: vec4<i32>,
-    @location(3) color: vec4<f32>,
-    // Lightmap rgb and alpha.
-    @location(4) light: vec4<f32>,
-    // Spherical and cylindrical fog distances.
-    @location(5) fog: vec2<f32>,
+    // Texels counted from uv 0 in .xy, spherical and cylindrical fog distances in .zw.
+    @location(0) texel_fog: vec4<f32>,
+    // The quad's first texel, counted from uv 0, in .xy; .z: its size and .w: that texel in
+    // the atlas, x in the low 16 bits.
+    @location(1) @interpolate(flat) texels: vec4<i32>,
+    // The column's colour in the lightmap's light, without the lightmap's alpha.
+    @location(2) @interpolate(flat) color: vec4<f32>,
+    @location(3) @interpolate(flat) light_alpha: f32,
 }
 @vertex fn vs_weather_streaks(@builtin(vertex_index) index: u32,
-    @location(0) top_left: vec3<f32>, @location(1) uv0: vec2<f32>,
-    @location(2) rect: vec4<f32>, @location(3) animation: vec4<f32>,
-    @location(4) bases: vec4<u32>, @location(5) color: vec4<f32>,
-    @location(6) light: vec4<u32>, @location(7) snow: u32,
-    @location(8) bottom_right: vec3<f32>, @location(9) uv1: vec2<f32>) -> StreakOut {
+    @location(0) top_left: vec3<f32>, @location(1) bottom_right: vec3<f32>,
+    @location(2) a0: vec2<f32>, @location(3) a1: vec2<f32>,
+    @location(4) repeat: vec2<i32>, @location(5) color: vec4<f32>,
+    @location(6) light: vec4<u32>) -> StreakOut {
     var out: StreakOut;
-    let slot = index / 4u;
+    let streak = vec4<i32>(weather_cover.rects[index / 4u]);
     let corner = index % 4u;
-    let count = weather_cover.info.x;
-    let streak = vec4<i32>(weather_cover.rects[slot % count]);
-    let copy = slot / count;
-    let phase = weather_phase(animation, bases, snow, weather_time.values);
-    let a0 = uv0 + phase;
-    let a1 = uv1 + phase;
     let size = vec2<f32>(textureDimensions(atlas));
-    let extent = max(vec2<i32>(round(rect.zw * size)), vec2(1));
-    let repeat = vec2<i32>(floor(a0))
-        + vec2<i32>(vec2(copy % weather_cover.info.y, copy / weather_cover.info.y));
+    let extent = max(vec2<i32>(round(weather_cover.sprite.zw * size)), vec2(1));
     let lo = repeat * extent + streak.xy;
     let hi = repeat * extent + streak.zw;
     // A quarter texel of margin, so rounding can't lose an edge pixel; the
@@ -847,11 +836,11 @@ struct StreakOut {
         top_left.z * (1.0 - s.x) + bottom_right.z * s.x);
     let v = entity_vertex(position, uv, 0u, color, light, vec4(0.0));
     out.clip = v.clip;
-    out.uv = uv;
-    out.sprite = vec4(extent, vec2<i32>(round(rect.xy * size)) - repeat * extent);
-    out.bounds = vec4(lo, hi);
-    out.color = v.color;
-    out.light = vec4(v.light_fog_y.xyz, v.light_alpha);
+    let texels = streak.zw - streak.xy;
+    let origin = vec2<i32>(round(weather_cover.sprite.xy * size)) + streak.xy;
+    out.texels = vec4(lo, texels.x | (texels.y << 16u), origin.x | (origin.y << 16u));
+    out.color = vec4(v.color.rgb * v.light_fog_y.xyz, v.color.a);
+    out.light_alpha = v.light_alpha;
     // Fog distances as the whole column's two triangles interpolate them.
     let p0 = top_left - globals.view_origin.xyz;
     let p2 = bottom_right - globals.view_origin.xyz;
@@ -859,25 +848,30 @@ struct StreakOut {
     let p3 = vec3(p0.x, p2.y, p0.z);
     let f0 = weather_fog_distances(p0);
     let f2 = weather_fog_distances(p2);
+    var fog: vec2<f32>;
     if s.y <= s.x {
         let f1 = weather_fog_distances(p1);
-        out.fog = f0 + (f1 - f0) * s.x + (f2 - f1) * s.y;
+        fog = f0 + (f1 - f0) * s.x + (f2 - f1) * s.y;
     } else {
         let f3 = weather_fog_distances(p3);
-        out.fog = f0 + (f3 - f0) * s.y + (f2 - f3) * s.x;
+        fog = f0 + (f3 - f0) * s.y + (f2 - f3) * s.x;
     }
+    // The sprite's sides are powers of two (`streaks`), so this scale rounds nothing.
+    out.texel_fog = vec4(uv * vec2<f32>(extent), fog);
     return out;
 }
 fn weather_fog_distances(eye: vec3<f32>) -> vec2<f32> {
     return vec2(length(eye), max(length(eye.xz), abs(eye.y)));
 }
 @fragment fn fs_weather_streaks(in: StreakOut) -> @location(0) vec4<f32> {
-    let texel = vec2<i32>(floor(in.uv * vec2<f32>(in.sprite.xy)));
-    if any(texel < in.bounds.xy) || any(texel >= in.bounds.zw) { discard; }
-    var color = textureLoad(atlas, in.sprite.zw + texel, 0) * in.color;
+    let texel = vec2<i32>(floor(in.texel_fog.xy)) - in.texels.xy;
+    let size = vec2(in.texels.z & 0xffff, in.texels.z >> 16u);
+    if any(texel < vec2(0)) || any(texel >= size) { discard; }
+    let origin = vec2(in.texels.w & 0xffff, (in.texels.w >> 16u) & 0xffff);
+    var color = textureLoad(atlas, origin + texel, 0) * in.color;
     if color.a < 0.1 { discard; }
-    color *= in.light;
-    let f = max(linear_fog(in.fog.x, globals.fog.x, globals.fog.y),
-                linear_fog(in.fog.y, globals.fog.z, globals.fog.w));
+    color.a *= in.light_alpha;
+    let f = max(linear_fog(in.texel_fog.z, globals.fog.x, globals.fog.y),
+                linear_fog(in.texel_fog.w, globals.fog.z, globals.fog.w));
     return frame_stored(vec4(mix(color.rgb, globals.fog_color.rgb, f * globals.fog_color.a), color.a));
 }
