@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 
 pub const CHANNEL: &str = "horizon:build";
 /// The refusal's key: the auto-reconnect never retries it.
-pub const KEY: &str = "horizon.multiplayer.build_mismatch";
+pub use horizon_hooks::disconnect::BUILD_MISMATCH as KEY;
 // Under `KEY`, so the auto-reconnect of any client never retries them either.
 const SERVER_LACKS_MOD: &str = "horizon.multiplayer.build_mismatch.server_lacks_mod";
 const CLIENT_LACKS_MOD: &str = "horizon.multiplayer.build_mismatch.client_lacks_mod";

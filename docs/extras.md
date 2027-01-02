@@ -19,7 +19,7 @@ player names, Mouse Tweaks wheel controls, hitbox eye and view lines, and HUD ba
 | Dynamic lights: item glow, nearest sources | `crates/horizon-client-render/src/dynamic_light.rs` (unit tested), `game/interface/dynamic_lights.rs`, `terrain.wgsl` and `entity.wgsl` (`dynamic_block_light`) |
 | HUD drawing (a native mod's minimap, corner stacking) | `crates/horizon-client/src/extras_hud.rs` |
 | Minimap colours, tiles and image (for the Minimap native mod) | `crates/horizon-client-render/src/minimap.rs` |
-| Reconnect policy and backoff | `crates/horizon-client/src/reconnect.rs`, a hook on the engine's connection lifecycle (`horizon_hooks`: `connecting`, `joined`, `left`, `ended`), registered in `game/interface/player_hooks.rs`; the engine shows and runs the attempt it plans (`last_server.rs`, `game/world/world_session.rs`); `game/interface/extras/reconnect.rs` hands it the setting |
+| Reconnect policy and backoff | `crates/horizon-reconnect` plans a retry in the official client. The engine shows and runs it in `last_server.rs` and `game/world/world_session.rs`. |
 | Game glue (input hooks, per-frame update) | `crates/horizon-client/src/game/interface/extras.rs`; each extra's own glue in a child module, `game/interface/extras/` |
 | Mouse Tweaks-style controls, sort buttons | `extras/mods/inventory/src/tweaks.rs`, `extras/mods/inventory/src/sorting.rs` (the built-in `horizon_inventory` mod) |
 | Sort order and its clicks | `extras/mods/inventory/src/plan.rs` (pure, unit tested) |
@@ -156,6 +156,10 @@ The game retains minimap drawing hooks (`native_minimap` in `native_hooks/`, [Mi
   nothing is sent (`game.rs`, `destroy_particles` and `crack_particle`).
 
 ### Auto-reconnect (`autoReconnect`, default off)
+- In the official client, **Horizon Settings → Extras → Auto-reconnect** is the only switch.
+  Each player keeps their existing choice in `horizon-extras.txt`. Native menus can still edit
+  `Extras::auto_reconnect` and reset that player's tracker through `horizon_client::reconnect::HOOKS`.
+  Clients without a retry policy omit the row.
 - On the "Connection lost" screen after a multiplayer connection drops, a
   countdown "Reconnecting in N s" with a Cancel button, then a new connection
   to the same address.

@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod actions;
+pub mod disconnect;
 pub mod glyphs;
 pub mod hud;
 pub mod input;
@@ -362,6 +363,7 @@ pub mod engine {
     pub fn seal() {
         all();
         crate::actions::all();
+        let _ = crate::disconnect::provider();
         crate::settings::all();
         crate::pages::engine::all();
         crate::hud::engine::all();

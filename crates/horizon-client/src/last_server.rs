@@ -33,29 +33,15 @@ pub struct LastDisconnect {
     pub kind: DisconnectKind,
 }
 
-/// Classify a disconnect from its reason, translation key, and origin. Keys
-/// decide when known; the key and text lists are shared with `reconnect`.
+// Keep the declared native enum at its existing path.
 fn classify(reason: &str, key: Option<&str>, from_server: bool) -> DisconnectKind {
-    use crate::reconnect::{NEVER_KEYS, NEVER_WORDS, RETRY_KEYS, RETRY_WORDS};
-    if key.is_some_and(|k| {
-        k == "disconnect.loginFailedInfo" || NEVER_KEYS.iter().any(|base| k.starts_with(base))
-    }) {
-        return DisconnectKind::Kicked;
+    use horizon_hooks::disconnect::{self, Cause};
+    match disconnect::classify(reason, key, from_server) {
+        Cause::Kicked => DisconnectKind::Kicked,
+        Cause::ServerClosed => DisconnectKind::ServerClosed,
+        Cause::NetworkError => DisconnectKind::NetworkError,
+        Cause::Other => DisconnectKind::Other,
     }
-    if key.is_some_and(|k| RETRY_KEYS.iter().any(|base| k.starts_with(base))) {
-        return DisconnectKind::ServerClosed;
-    }
-    let r = reason.to_lowercase();
-    if NEVER_WORDS.iter().any(|w| r.contains(w)) {
-        return DisconnectKind::Kicked;
-    }
-    if RETRY_WORDS.iter().any(|w| r.contains(w)) {
-        return DisconnectKind::ServerClosed;
-    }
-    if !from_server {
-        return DisconnectKind::NetworkError;
-    }
-    DisconnectKind::Other
 }
 
 /// What the window knows of its last server. Forgotten when the player leaves it, or when a

@@ -91,6 +91,7 @@
     "horizon-mod-registry": "horizon",
     "horizon-official": "horizon",
     "horizon-inventory": "horizon",
+    "horizon-reconnect": "horizon",
     "horizon-official-servers": "horizon",
     "horizon-pack-browser": "horizon",
     "horizon-perf-share": "horizon",

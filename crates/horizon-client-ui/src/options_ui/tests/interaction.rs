@@ -83,10 +83,10 @@ fn extras_from_horizon_settings_edit_shared_settings_and_return() {
         ui.click(s, &atlas, at.0, at.1, size, [960, 960], false, false)
     };
     assert_eq!(
-        press(&mut ui, &mut s, crate::extras::Item::AutoReconnect),
+        press(&mut ui, &mut s, crate::extras::Item::UiSoundReserve),
         vec![Event::ButtonClick, Event::Changed]
     );
-    assert!(s.extras.auto_reconnect);
+    assert!(s.extras.ui_sound_reserve);
     assert_eq!(
         press(&mut ui, &mut s, crate::extras::Item::ChatAnimation),
         vec![Event::ButtonClick, Event::Changed]

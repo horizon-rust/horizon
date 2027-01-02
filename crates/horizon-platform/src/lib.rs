@@ -78,9 +78,14 @@ pub mod hooks {
         PlayerModel, PlayerModels, Quad, SpriteStore, Sprites, View,
     };
     pub use horizon_hooks::{
-        Activity, Client, Dimension, GameMode, GetTheGame, Hooks, Play, Started, TooLate, perf,
-        register, seat, tunnel,
+        Activity, Client, Dimension, Ended, GameMode, GetTheGame, Hooks, Play, Reconnect, Server,
+        Started, TooLate, perf, register, seat, tunnel,
     };
+
+    /// Connection policy registration and the shared temporary failure check.
+    pub mod disconnect {
+        pub use horizon_hooks::disconnect::{Provider, register, temporary};
+    }
 }
 
 /// The settings store (`horizon_hooks::settings`): a crate's own `key:value` lines in the game

@@ -1,6 +1,5 @@
-//! Auto-reconnect (`autoReconnect`, docs/extras.md) runs on the engine's connection hooks
-//! (`horizon_client::reconnect::HOOKS`, registered in `interface/player_hooks.rs`). Its setting still lives
-//! in the engine's extras, so it is handed over here; it leaves with the extras page (plan M5).
+//! Existing native menus edit `Extras::auto_reconnect` directly. Keep that key as the
+//! single source of truth for each seat.
 use crate::game::Game;
 
 impl Game<'_> {

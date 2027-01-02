@@ -77,6 +77,8 @@ pub fn register() {
         legacy_preferences: horizon_inventory::settings::legacy_preferences,
     });
     let late = PARTS.into_iter().map(hooks::register);
+    // Retain the connection hook's position in the game and native menus' direct reset path.
+    let late = late.chain([hooks::disconnect::register(&horizon_reconnect::HOOKS)]);
     let late = late.chain(STORES.into_iter().map(settings::register));
     let late = late.chain(MOD_LINKS.iter().map(mod_links::register));
     let late = late.chain(std::iter::once(pack_browser::register(

@@ -2633,6 +2633,7 @@ dependencies = [
  "horizon-optifine",
  "horizon-perf-format",
  "horizon-protocol",
+ "horizon-reconnect",
  "horizon-server-files",
  "horizon-shader-api",
  "horizon-shaders",
@@ -3399,6 +3400,7 @@ dependencies = [
  "horizon-perf-share",
  "horizon-platform",
  "horizon-pregen",
+ "horizon-reconnect",
  "horizon-theme",
  "log",
  "winresource",
@@ -3610,6 +3612,14 @@ name = "horizon-pvp-hud"
 version = "0.1.0"
 dependencies = [
  "horizon-client-core",
+]
+
+[[package]]
+name = "horizon-reconnect"
+version = "0.1.0"
+dependencies = [
+ "horizon-hooks",
+ "horizon-platform",
 ]
 
 [[package]]

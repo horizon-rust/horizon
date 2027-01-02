@@ -99,7 +99,7 @@ Cases:
 - recipe_mouse_trigger: RT combined with a mouse click or drag leaves the recipe category alone.
 - trigger_lost_pad: the pad going away with LT held over the crafting book changes no category.
 - drag_lost_pad: the pad going away with A or X held over a drag deals out none of the stack.
-Needs built fast binaries (`cargo build --profile fast -p horizon-game -p horizon-ctl --bins`)
+Needs fast binaries (`cargo build --profile fast -p horizon-game -p horizon-official -p horizon-ctl --bins`)
 and prepared resources in .local/horizon-client/26.4.1. Exit status 0 when every case passes.
 - radial_commit: holding the opener shows the overlay and pauses nothing; the stick selects; releasing runs the action once.
 - radial_no_selection: a release with nothing selected, after retention ran out, or on an empty slot runs nothing.
@@ -5647,18 +5647,23 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--game', type=Path, default=lab.cargo_target() / f'fast/horizon-client{EXE}')
+    parser.add_argument('--game', type=Path, help='override the game executable for every selected case')
     parser.add_argument('--ctl', type=Path, default=lab.cargo_target() / f'fast/horizon-ctl{EXE}')
     parser.add_argument('--resources', type=Path, default=lab.RESOURCES)
     parser.add_argument('--only', nargs='*', choices=sorted(CASES), help='run only these cases')
     parser.add_argument('--shots', type=Path, help='keep screenshots in this folder')
     parser.add_argument('--jobs', type=int, default=1, help='cases at once; each has its own game and home')
     args = parser.parse_args()
-    args.game, args.ctl, args.resources = args.game.resolve(), args.ctl.resolve(), args.resources.resolve()
+    args.ctl, args.resources = args.ctl.resolve(), args.resources.resolve()
+
     def run(name):
+        # Only the official client supplies Auto-reconnect and the resource pack browser.
+        binary = 'horizon-official' if name in ('extras_shell', 'extras_shell_edges') else 'horizon-client'
+        case_args = argparse.Namespace(**vars(args))
+        case_args.game = (args.game or lab.cargo_target() / f'fast/{binary}{EXE}').resolve()
         # A case that dies takes only itself down, and leaves no game behind it.
         try:
-            return name, CASES[name](args, name)
+            return name, CASES[name](case_args, name)
         except Exception as error:
             return name, [f'{type(error).__name__}: {error}']
 

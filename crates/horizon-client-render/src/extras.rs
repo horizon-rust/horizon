@@ -801,11 +801,14 @@ pub fn rows() -> Vec<Result<Item, &'static str>> {
     // are on the graphics screen's Quality page (`graphics_ui::rows`), not here. The Cosmetics
     // group comes last, from the cosmetics' own section (`pages::Place::Extras`) while they are
     // offered.
-    rows_for(crate::pack_browser::available())
+    rows_for(
+        crate::pack_browser::available(),
+        horizon_hooks::disconnect::provider().is_some(),
+    )
 }
 
-/// [`rows`] parameterized by whether a pack browser provider is registered.
-pub(crate) fn rows_for(pack_browser_available: bool) -> Vec<Result<Item, &'static str>> {
+/// Only offer controls for features the executable supplies.
+fn rows_for(pack_browser_available: bool, reconnect: bool) -> Vec<Result<Item, &'static str>> {
     use Item::*;
     let mut out = vec![
         Err("horizon.extras.header.look"),
@@ -819,14 +822,17 @@ pub(crate) fn rows_for(pack_browser_available: bool) -> Vec<Result<Item, &'stati
         Ok(ChatIndicator),
         // Chunk pregeneration's row (horizon-pregen, a section).
         Err("horizon.extras.header.world"),
-        Err("horizon.extras.header.multiplayer"),
-        Ok(AutoReconnect),
+    ];
+    if reconnect {
+        out.extend([Err("horizon.extras.header.multiplayer"), Ok(AutoReconnect)]);
+    }
+    out.extend([
         Err("horizon.extras.header.sound"),
         Ok(UiSoundReserve),
         Ok(MusicPage),
         Err("horizon.extras.header.menus"),
         Ok(WheelCyclesSettings),
-    ];
+    ]);
     if pack_browser_available {
         out.push(Ok(PackBrowser));
     }
@@ -1580,7 +1586,13 @@ mod tests {
 
     #[test]
     fn pack_browser_row_follows_provider_availability() {
-        assert!(!rows_for(false).contains(&Ok(Item::PackBrowser)));
-        assert!(rows_for(true).contains(&Ok(Item::PackBrowser)));
+        assert!(!rows_for(false, true).contains(&Ok(Item::PackBrowser)));
+        assert!(rows_for(true, false).contains(&Ok(Item::PackBrowser)));
+    }
+
+    #[test]
+    fn only_a_client_with_a_retry_policy_offers_auto_reconnect() {
+        assert!(!rows_for(true, false).contains(&Ok(Item::AutoReconnect)));
+        assert!(rows_for(false, true).contains(&Ok(Item::AutoReconnect)));
     }
 }
