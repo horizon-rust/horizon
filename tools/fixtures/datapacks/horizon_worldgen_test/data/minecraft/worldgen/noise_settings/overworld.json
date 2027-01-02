@@ -12,7 +12,7 @@
     "temperature": "minecraft:overworld/temperature",
     "vegetation": "minecraft:overworld/vegetation"
   },
-  "material_rule": "minecraft:overworld",
+  "material_rule": {"type": "minecraft:sequence", "sequence": ["minecraft:overworld"]},
   "spawn_target": [],
   "sea_level": 70,
   "disable_mob_generation": false,
