@@ -4,6 +4,7 @@
 //! vehicle's interaction checks. Mobs keep theirs in `extra.boarding_cooldown`
 //! (`boat_passengers::BOARDING_COOLDOWN`).
 use super::Game;
+use horizon_core::geometry::Vec3;
 
 /// `Entity.getIndirectPassengersStream` for `vehicle`: the vehicle and every
 /// vehicle riding it, directly or through another rider. `mounts` holds
@@ -65,6 +66,9 @@ impl Game<'_> {
                 let rides = if acting == Some(g.conn) {
                     acting_listed = true;
                     self.riding
+                } else if self.lan_guest_swaps.contains(&g.conn) {
+                    // Their turn is open around this one, so their record is not written yet.
+                    self.guest_current_vehicle(g.conn)
                 } else {
                     g.vehicle
                 };
@@ -167,8 +171,35 @@ impl Game<'_> {
         };
         let order = self.boarding_order(vehicle, me, true);
         if let Some(host) = self.lan.as_mut() {
-            host.hub.update_guest(conn, |g| g.vehicle_order = order);
+            host.hub
+                .update_guest(conn, |g| (g.vehicle_order, g.boarded) = (order, true));
         }
+    }
+
+    /// `ServerPlayer.startRiding` for the player in place, now on the boat, minecart or mob `vehicle`:
+    /// `positionRider`, then the teleport to the seat. [`Self::board_seat`] does it on other vehicles.
+    pub(in crate::game) fn take_boarded_seat(&mut self, vehicle: u32) {
+        let below = self.rider_attachment();
+        let seat = if let Some(i) = self.boats.iter().position(|b| b.id == vehicle) {
+            let index = self.player_passenger_index(vehicle);
+            Some(self.boat_seat(i, index, below))
+        } else {
+            (self.carts.iter().find(|c| c.id == vehicle))
+                .map(|c| crate::game::minecarts::player_seat(c.position, below))
+        };
+        if seat.is_none() {
+            self.position_rider();
+        }
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if let Some(at) = seat {
+            player.position = at;
+            player.fall_distance = 0.0;
+            self.previous_position = at;
+        }
+        player.velocity = Vec3::ZERO;
+        player.teleported = true;
     }
 
     /// A rider link changed on `vehicle` (`sendEventAndTriggers`). Every

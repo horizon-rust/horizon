@@ -1179,6 +1179,7 @@ impl Game<'_> {
             Command([f64; 3], [bool; 3]),
             Position([f64; 3]),
             Rider([f64; 3]),
+            Boarded([f64; 3]),
         }
         let released_vehicle = host.hub.guests[i]
             .vehicle
@@ -1190,6 +1191,7 @@ impl Game<'_> {
             if guest_vehicle.is_none() {
                 (g.vehicle_good, g.vehicle_first_good) = (None, None);
             }
+            let boarded = std::mem::take(&mut g.boarded);
             g.vehicle = guest_vehicle;
             let fell_asleep = bed.is_some() && g.bed.is_none();
             (g.bed, g.sleep_timer, g.spawn) = (bed, guest_sleep_timer, guest_spawn);
@@ -1326,7 +1328,11 @@ impl Game<'_> {
                 } else if teleported {
                     // ServerPlayer.startRiding and an asPassenger transition also
                     // teleport the rider. Retain its mount and publish its body.
-                    teleport = Some(TurnTeleport::Rider(at));
+                    teleport = Some(if boarded && !turned {
+                        TurnTeleport::Boarded(at)
+                    } else {
+                        TurnTeleport::Rider(at)
+                    });
                 }
             }
             (stat_events, name, teleport)
@@ -1335,6 +1341,7 @@ impl Game<'_> {
             Some(TurnTeleport::Command(at, delta)) => host.hub.teleport_command(i, at, delta),
             Some(TurnTeleport::Position(at)) => host.hub.teleport(i, Some(at)),
             Some(TurnTeleport::Rider(at)) => host.hub.teleport_rider(i, at),
+            Some(TurnTeleport::Boarded(at)) => host.hub.teleport_boarded(i, at),
             None => {}
         }
         let g = &host.hub.guests[i];

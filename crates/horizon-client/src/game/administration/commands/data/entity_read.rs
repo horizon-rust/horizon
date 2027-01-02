@@ -99,15 +99,23 @@ impl Game<'_> {
             .map(horizon_client::lan::playerdata::uuid_ints)
             .or(self.level.player_uuid)
     }
+    /// The `RootVehicle` of the server player whose turn it is, as the links are now: a turn
+    /// writes its player's vehicle back to their record only when it ends.
+    fn acting_parent_vehicle(&mut self) -> Option<Tag> {
+        let acting = self.lan_acting?;
+        let others: Vec<u32> = (self.lan.iter().flat_map(|host| host.hub.guests.iter()))
+            .filter(|g| g.placed && g.conn != acting && g.dimension == self.dim.id())
+            .filter_map(|g| self.guest_current_vehicle(g.conn))
+            .chain(self.host_current_vehicle())
+            .collect();
+        let (vehicle, ..) = self.parent_vehicle_tag(self.riding, &others)?;
+        Some(vehicle)
+    }
     /// [`Self::entity_nbt`] of the player whose turn it is.
     pub(in crate::game) fn player_nbt(&mut self) -> Option<Tag> {
         self.player.as_ref()?;
         self.sync_level();
         let mut tag = self.level.player_tag();
-        // The file's own marker, which vanilla's compound does not have.
-        if let Some(Tag::Compound(vehicle)) = tag.get_mut("RootVehicle") {
-            vehicle.remove(&entity_nbt::GEAR_DROPS_SAVED.into());
-        }
         // `ServerPlayer.addAdditionalSaveData` always stores the tracker.
         self.load_warden_tracker();
         set_key(
@@ -117,6 +125,14 @@ impl Game<'_> {
         );
         if let Some(u) = self.saved_player_uuid() {
             set_key(&mut tag, "UUID", Tag::IntArray(u.to_vec()));
+        }
+        // `ServerPlayer.saveParentVehicle`: `sync_level` writes only the window's own player's ride.
+        if let Some(vehicle) = self.acting_parent_vehicle() {
+            set_key(&mut tag, "RootVehicle", vehicle);
+        }
+        // The file's own marker, which vanilla's compound does not have.
+        if let Some(Tag::Compound(vehicle)) = tag.get_mut("RootVehicle") {
+            vehicle.remove(&entity_nbt::GEAR_DROPS_SAVED.into());
         }
         // NbtPredicate.getEntityTagToCompare: a player's held stack.
         let selected = self.level.selected_slot;
