@@ -1975,12 +1975,13 @@ fn the_respawn_growl_is_sent_as_a_level_event() {
         game.crystals.push(Crystal::new(9000, at, false, 0));
         game.fight.respawn_crystals = vec![RespawnCrystal::At(at)];
         game.fight.respawn = Some((Respawn::Preparing, 50));
-        game.lan_events.clear();
+        game.level_outbox.events.clear();
         // Capturing is what a `Game` open to the network does.
         game.audio.capture = Some(Vec::new());
         game.tick_respawn();
         let sent: Vec<_> = game
-            .lan_events
+            .level_outbox
+            .events
             .iter()
             .map(|e| (e.kind, e.pos, e.data))
             .collect();
