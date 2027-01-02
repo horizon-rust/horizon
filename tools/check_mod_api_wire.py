@@ -260,6 +260,181 @@ def runtime_reexport_names(source):
     return names
 
 
+def production_source(source):
+    """Blank out cfg(test)-only items, keeping every other byte in place.
+
+    The old textual split on '#[cfg(test)]' discarded the whole rest of a
+    generator file when that substring first appeared in a comment or a
+    string, and also at the first real test-module declaration near the top
+    of a file. Tokenising first means comments and string/char literals are
+    single tokens that can never look like an attribute, and only the item
+    a real test-only attribute is attached to is removed. Blanking (rather
+    than deleting) preserves offsets and line numbers for the template
+    check, and string literals outside test items survive for it.
+    """
+    ts = tokens(source)
+    spans = []
+    i = 0
+    while i < len(ts):
+        start = i
+        # An inner attribute is '#', '!', '[', ...; a plain one drops the '!'.
+        shift = 1 if (ts[i][0] == '#' and i + 1 < len(ts)
+                      and ts[i + 1][0] == '!') else 0
+        inner = bool(shift)
+        if not (ts[i][0] == '#' and i + shift + 3 < len(ts)
+                and ts[i + shift + 1][0] == '['
+                and ts[i + shift + 2][0] == 'cfg'
+                and ts[i + shift + 3][0] == '('):
+            i = start + 1
+            continue
+        end = i + shift + 4
+        while end < len(ts) and ts[end][0] != ']':
+            end += 1
+        if end >= len(ts) or not cfg_requires_test(
+                [v for v, _ in ts[i + shift + 4:end - 1]]):
+            i = start + 1
+            continue
+        if inner:
+            # An inner attribute applies to its enclosing scope, not to the
+            # whole file: #![cfg(test)] at the top of `mod fixtures { .. }`
+            # makes only that module test-only. Blank the enclosing item
+            # (its header through the matching '}'); only an inner
+            # attribute with no enclosing block covers the whole file.
+            stack = []
+            for idx in range(start):
+                if ts[idx][0] == '{':
+                    stack.append(idx)
+                elif ts[idx][0] == '}' and stack:
+                    stack.pop()
+            if not stack:
+                return ''.join('\n' if c == '\n' else ' ' for c in source)
+            open_idx = stack[-1]
+            # The item header runs back to the previous item boundary
+            # (';', '{' or '}' at nesting depth 0); ';' inside () or []
+            # (e.g. fn parameters) is not a boundary.
+            depth = 0
+            k = open_idx - 1
+            while k >= 0:
+                value = ts[k][0]
+                if not depth and value in (';', '{', '}'):
+                    break
+                if value in (')', ']'):
+                    depth += 1
+                elif value in ('(', '['):
+                    depth -= 1
+                k -= 1
+            depth = 1
+            j = open_idx + 1
+            while j < len(ts) and depth:
+                depth += (ts[j][0] == '{') - (ts[j][0] == '}')
+                j += 1
+            stop = ts[j - 1][1] + 1 if depth == 0 else len(source)
+            spans.append((ts[k + 1][1], stop))
+            i = j
+            continue
+        # Identify the attributed item's kind, skipping any further
+        # attributes, visibility, line comments and modifiers, so a
+        # const/static initializer is not mistaken for an item body
+        # below. 'const' is a fn modifier, not a const item, when the
+        # full fn qualifier sequence follows it (const / async /
+        # unsafe / extern "ABI", in any combination, possibly with
+        # line comments between qualifiers) and ends in 'fn'; only a
+        # 'const' whose next non-qualifier token is not 'fn' starts a
+        # const item.
+        kind = None
+        saw_const = False
+        k = end + 1
+        while k < len(ts):
+            value = ts[k][0]
+            if value.startswith('//'):
+                k += 1
+            elif value == '#' and k + 1 < len(ts) and ts[k + 1][0] == '[':
+                depth = 1
+                k += 2
+                while k < len(ts) and depth:
+                    depth += (ts[k][0] == '[') - (ts[k][0] == ']')
+                    k += 1
+            elif value == 'pub':
+                k += 1
+                if k < len(ts) and ts[k][0] == '(':
+                    depth = 1
+                    k += 1
+                    while k < len(ts) and depth:
+                        depth += (ts[k][0] == '(') - (ts[k][0] == ')')
+                        k += 1
+            elif value in ('unsafe', 'async', 'default'):
+                k += 1
+            elif value == 'extern':
+                k += 1
+                while k < len(ts) and ts[k][0].startswith('//'):
+                    k += 1
+                if k < len(ts) and ts[k][0].startswith('"'):
+                    k += 1
+            elif value == 'const':
+                saw_const = True
+                k += 1
+            elif value in ('fn', 'static'):
+                kind = value
+                break
+            else:
+                kind = 'const' if saw_const else value
+                break
+        if kind in ('const', 'static'):
+            # A const/static item ends at its terminating ';' at depth 0.
+            # Its initializer may span several blocks (if/else, match, a
+            # bare block), so consume every block until that ';' rather
+            # than stopping after the first balanced block.
+            braces = parens = 0
+            j = end + 1
+            stop = len(source)
+            while j < len(ts):
+                value = ts[j][0]
+                if value == ';' and not braces and not parens:
+                    stop = ts[j][1] + 1
+                    j += 1
+                    break
+                braces += (value == '{') - (value == '}')
+                parens += (value in ('(', '[')) - (value in (')', ']'))
+                j += 1
+            spans.append((ts[start][1], stop))
+            i = j
+            continue
+        # Skip the attributed item, mirroring code_tokens: up to its '{'
+        # (then the balanced block) or its ';'. A ';' or '{' inside nested
+        # () or [] (e.g. an array type in a fn parameter) does not end
+        # the header.
+        j = end + 1
+        parens = 0
+        while j < len(ts):
+            value = ts[j][0]
+            if not parens and value in ('{', ';'):
+                break
+            parens += (value in ('(', '[')) - (value in (')', ']'))
+            j += 1
+        if j < len(ts) and ts[j][0] == '{':
+            depth = 1
+            j += 1
+            while j < len(ts) and depth:
+                depth += (ts[j][0] == '{') - (ts[j][0] == '}')
+                j += 1
+            stop = ts[j - 1][1] + 1
+        elif j < len(ts):
+            stop = ts[j][1] + 1
+            j += 1
+        else:
+            stop = len(source)
+        spans.append((ts[start][1], stop))
+        i = j
+    if not spans:
+        return source
+    chars = list(source)
+    for first, last in spans:
+        for k in range(first, last):
+            if chars[k] != '\n':
+                chars[k] = ' '
+    return ''.join(chars)
+
+
 def repository_violations(root=ROOT):
     sources = {}
     for crate in ('horizon-mod-api', 'horizon-mod-vocab'):
@@ -286,7 +461,7 @@ def repository_violations(root=ROOT):
         source = path.read_text(encoding="utf-8")
         # Only production string literals, never Rust generator implementation
         # types or cfg(test) fixture programs, are emitted API templates.
-        production = source.split('#[cfg(test)]', 1)[0]
+        production = production_source(source)
         for source_line, line, name in template_violations(production):
             result.append(f'{path.relative_to(root)}:{source_line}: template line {line}: {name}')
     return result

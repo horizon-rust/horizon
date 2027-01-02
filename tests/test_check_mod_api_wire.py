@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from tools.check_mod_api_wire import (
-    API_TEMPLATE_FILES, violations, template_violations,
+    API_TEMPLATE_FILES, violations, template_violations, production_source,
     repository_violations, runtime_reexport_names, decode_literal,
 )
 
@@ -82,6 +82,77 @@ class WireGuardFixtures(unittest.TestCase):
             self.assertEqual(repository_violations(root), [])
             api.write_text('pub use horizon_mod_runtime::attachments::*;')
             self.assertTrue(any('wildcard' in f for f in repository_violations(root)))
+
+    def test_cfg_test_substring_in_comment_or_string_does_not_truncate_templates(self):
+        source = '''// #[cfg(test)]
+const A: &str = "pub struct Sneaky;";
+const B: &str = "#[cfg(test)]";
+const C: &str = "pub struct AlsoSneaky;";
+#[cfg(test)]
+mod tests { const D: &str = "pub struct TestFixture;"; }
+#[cfg(test)]
+mod fixture_decl;
+const E: &str = "pub struct AfterTestMods;";
+'''
+        names = [name for _, _, name in template_violations(production_source(source))]
+        self.assertEqual(names, ['Sneaky', 'AlsoSneaky', 'AfterTestMods'])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative in API_TEMPLATE_FILES:
+                template = root / 'crates/horizon-mod-api-gen/src' / relative
+                template.parent.mkdir(parents=True, exist_ok=True)
+                template.write_text(source if relative == 'lib.rs' else '')
+            failures = repository_violations(root)
+            self.assertEqual([f.rsplit(' ', 1)[-1] for f in failures],
+                             ['Sneaky', 'AlsoSneaky', 'AfterTestMods'])
+
+    def test_inner_cfg_test_blanks_only_the_enclosing_module(self):
+        source = '''const Before: &str = "pub struct Before;";
+mod fixtures { #![cfg(test)] const F: &str = "pub struct Fixture;"; }
+const After: &str = "pub struct After;";
+'''
+        production = production_source(source)
+        self.assertIn('Before', production)
+        self.assertIn('After', production)
+        self.assertNotIn('Fixture', production)
+        names = [name for _, _, name in template_violations(production)]
+        self.assertEqual(names, ['Before', 'After'])
+
+    def test_cfg_test_header_semicolon_inside_nested_delimiters(self):
+        source = '''#[cfg(test)] fn fixture(_: [u8; 4]) { let s = "pub struct Fixture;"; }
+const After: &str = "pub struct After;";
+'''
+        production = production_source(source)
+        self.assertNotIn('Fixture', production)
+        names = [name for _, _, name in template_violations(production)]
+        self.assertEqual(names, ['After'])
+
+    def test_cfg_test_const_fn_with_line_comment_does_not_blank_following_item(self):
+        source = '''#[cfg(test)] const // fixture
+fn helper() {}
+const REAL: &str = "pub struct Real;";
+'''
+        production = production_source(source)
+        self.assertIn('Real', production)
+        self.assertEqual(template_violations(production), [(3, 1, 'Real')])
+
+    def test_cfg_test_const_extern_fn_does_not_blank_following_item(self):
+        source = '''#[cfg(test)] const extern "C" fn helper() {}
+const REAL: &str = "pub struct Real;";
+'''
+        production = production_source(source)
+        self.assertIn('Real', production)
+        self.assertEqual(template_violations(production), [(2, 1, 'Real')])
+
+    def test_cfg_test_const_initializer_spans_multiple_blocks(self):
+        source = '''#[cfg(test)] const EX: &str = if true { "pub struct Fixture;" } else { "pub struct OtherFixture;" };
+const After: &str = "pub struct After;";
+'''
+        production = production_source(source)
+        self.assertNotIn('Fixture', production)
+        self.assertNotIn('OtherFixture', production)
+        names = [name for _, _, name in template_violations(production)]
+        self.assertEqual(names, ['After'])
 
     def test_missing_declarations_include_aliases_and_generics(self):
         source = 'pub struct A<T>(T); pub enum B { A } pub type C<T> = Vec<T>;'
