@@ -32,6 +32,8 @@ pub struct Entry {
     pub pages: Vec<OptionPage>,
     /// Named presets (`[[profiles]]`) setting a shared subset of `options` together.
     pub profiles: Vec<OptionProfile>,
+    /// Precomputed fingerprint of `profiles` so the UI stamp avoids copying them each frame.
+    pub profiles_stamp: u64,
     /// A Horizon pack that declares `[ray_tracing]`.
     pub traces: bool,
 }
@@ -112,6 +114,31 @@ impl Entry {
         }
         changed
     }
+
+    /// Recomputes [`Self::profiles_stamp`] after changing [`Self::profiles`] in place.
+    pub fn refresh_profiles_stamp(&mut self) {
+        self.profiles_stamp = profiles_stamp(&self.profiles);
+    }
+}
+
+/// Computes a fingerprint of `profiles` (IDs, names, and raw value bits) once at load time.
+pub fn profiles_stamp(profiles: &[OptionProfile]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if profiles.is_empty() {
+        return 0;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    profiles.len().hash(&mut hasher);
+    for profile in profiles {
+        profile.id.hash(&mut hasher);
+        profile.name.hash(&mut hasher);
+        profile.values.len().hash(&mut hasher);
+        for &(i, value) in &profile.values {
+            i.hash(&mut hasher);
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 fn profile_value_matches(kind: &OptionKind, got: f64, want: f64) -> bool {
@@ -178,6 +205,7 @@ fn entry(path: &Path) -> Option<Entry> {
                 )
             },
         );
+        let profiles_stamp = profiles_stamp(&profiles);
         return Some(Entry {
             key,
             file,
@@ -187,6 +215,7 @@ fn entry(path: &Path) -> Option<Entry> {
             values: Vec::new(),
             pages,
             profiles,
+            profiles_stamp,
             traces,
         });
     }
@@ -203,6 +232,7 @@ fn entry(path: &Path) -> Option<Entry> {
         values: Vec::new(),
         pages: Vec::new(),
         profiles: Vec::new(),
+        profiles_stamp: 0,
         traces: false,
     })
 }
@@ -806,6 +836,7 @@ mod tests {
             values: vec![1.0, 2.0, 1.0, 0.0],
             pages: Vec::new(),
             profiles: Vec::new(),
+            profiles_stamp: 0,
             traces: false,
         };
         assert_eq!(entry.slider_position(0), Some(0.5));
@@ -856,6 +887,7 @@ mod tests {
             values: vec![0.0],
             pages: Vec::new(),
             profiles: Vec::new(),
+            profiles_stamp: 0,
             traces: false,
         };
         let steps = float_steps(0.0, 1.0, 0.3) as u32;

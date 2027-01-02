@@ -22,6 +22,7 @@ fn entry(file: &str, kind: Kind) -> Entry {
         values: Vec::new(),
         pages: Vec::new(),
         profiles: Vec::new(),
+        profiles_stamp: 0,
         traces: false,
     }
 }
@@ -695,6 +696,7 @@ fn profiled_horizon_pack(with_pages: bool) -> Settings {
         options: m.options,
         values,
         pages: m.pages,
+        profiles_stamp: crate::shader_pack_list::profiles_stamp(&m.profiles),
         profiles: m.profiles,
         traces: false,
     };
@@ -839,5 +841,6 @@ fn native_profiles_show_on_general_cycle_preserve_unrelated_and_round_trip() {
     let screen = ShaderScreen::default();
     let before = screen.stamp(&s);
     s.shader_packs[0].profiles[0].name = "Standard".into();
+    s.shader_packs[0].refresh_profiles_stamp();
     assert_ne!(screen.stamp(&s), before);
 }

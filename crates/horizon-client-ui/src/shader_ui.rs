@@ -649,22 +649,13 @@ impl shell::Screen for ShaderScreen {
     fn stamp(&self, s: &Settings) -> u64 {
         let packs: Vec<_> = (s.shader_packs.iter())
             .map(|p| {
-                let profiles: Vec<_> = p
-                    .profiles
-                    .iter()
-                    .map(|q| {
-                        let vals: Vec<_> =
-                            q.values.iter().map(|&(i, v)| (i, v.to_bits())).collect();
-                        (&q.id, &q.name, vals)
-                    })
-                    .collect();
                 (
                     &p.key,
                     &p.title,
                     &p.values,
                     p.options.len(),
                     p.pages.len(),
-                    profiles,
+                    p.profiles_stamp,
                 )
             })
             .collect();

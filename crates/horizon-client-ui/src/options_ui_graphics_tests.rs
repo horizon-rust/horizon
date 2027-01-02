@@ -311,6 +311,7 @@ fn a_tracing_pack_says_why_it_draws_without_ray_tracing() {
         values: Vec::new(),
         pages: Vec::new(),
         profiles: Vec::new(),
+        profiles_stamp: 0,
         traces,
     };
     let mut s = Settings {
