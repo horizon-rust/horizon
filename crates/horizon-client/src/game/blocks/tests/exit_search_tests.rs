@@ -260,7 +260,8 @@ fn an_exit_portal_outside_the_vanilla_build_height_is_found() {
         };
         assert_eq!(found, at);
         assert_eq!((rectangle.axis1_size, rectangle.axis2_size), (2, 3));
-        let centre = game.arrival_centre(&plan_at(at));
+        // Four blocks beside the portal: without it, that is where the arrival would be.
+        let centre = game.arrival_centre(&plan_at(BlockPos::new(32, y, 8)));
         assert_eq!(centre, Vec3::new(36.5, f64::from(y), 8.5));
     }
     let _ = std::fs::remove_dir_all(&dir);

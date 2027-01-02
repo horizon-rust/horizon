@@ -7,7 +7,9 @@ dragon comes, and both consoles run the same commands:
 - columns of filled shulker boxes cross the podium. The dragon dies, and the active podium replaces some of them
   (`EndPodiumFeature.dropPreviousAndSetBlock`): how many boxes stand and dropped, and how many kept their contents;
 - an item lies in the portal, and arrives on top of what stands at the world's spawn
-  (`Entity.adjustSpawnLocation`, MOTION_BLOCKING_NO_LEAVES): nothing, a chest, a slab, an enchanting table, leaves or water.
+  (`Entity.adjustSpawnLocation`, MOTION_BLOCKING_NO_LEAVES): nothing, a chest, a slab, an enchanting table, leaves or water;
+- `execute positioned over` tells the height of each kind of surface over the Nether's roof, over a block far above it
+  and in the empty End. Raids and sieges put their mobs at the same `world_surface`.
 """
 import json
 import os
@@ -43,6 +45,9 @@ FULL = ',nbt={Item:{id:"minecraft:shulker_box",components:{"minecraft:container"
 COLUMNS = [(3, 0), (-3, 0), (0, 3), (1, 1), (2, 2), (4, 0), (5, 5)]
 LOW, HIGH = 50, 90
 AT_SPAWN = ['air', 'chest', 'smooth_stone_slab', 'enchanting_table', 'oak_leaves[persistent=true]', 'water']
+HEIGHTS = ['world_surface', 'motion_blocking', 'motion_blocking_no_leaves', 'ocean_floor']
+COLUMNS_OVER = [("the Nether's roof", 'the_nether', '4 0 4'), ('a block above the roof', 'the_nether', '8 0 8'),
+                ('an empty column', 'the_end', '404 0 404')]
 
 
 def ask(server, command, reply, timeout=60):
@@ -119,6 +124,17 @@ def run_side(label, server_command, client_command, build, world, captures=None)
                     server, END + f'fill {x} {LOW} {z} {x} {HIGH} {z} minecraft:air replace minecraft:shulker_box',
                     r'Successfully filled \d+ block|No blocks were filled')
             server.console(END + 'kill @e[type=minecraft:item]')
+            server.console('execute in minecraft:the_nether run forceload add 0 0')
+            server.console(END + 'forceload add 400 400')
+            wait_ticks(server, 20)
+            server.console('execute in minecraft:the_nether run setblock 8 200 8 minecraft:stone')
+            for height in HEIGHTS:
+                for name, dimension, column in COLUMNS_OVER:
+                    server.console(f'execute in minecraft:{dimension} positioned {column} positioned over {height} run '
+                                   'summon minecraft:marker ~ ~ ~ {Tags:["over"]}')
+                    found[f'{height} over {name}'] = players.server_data(server, '@e[tag=over,limit=1]', 'Pos[1]')
+                    server.console('kill @e[tag=over]')
+                    wait_ticks(server, 1)
             for block in AT_SPAWN:
                 server.console(f'setblock 0 -60 0 minecraft:{block}')
                 server.console(END + f'summon minecraft:item 0.5 {portal[0]}.2 1.5 '
@@ -166,7 +182,8 @@ def main():
     lab.write_json(build / 'report.json', dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(), cases=len(vanilla),
         scope='The blocks an active End podium drops when the dragon dies, and where an item that takes the exit '
-              'portal arrives over six blocks at the spawn of a flat world, on dedicated servers.'))
+              'portal arrives over six blocks at the spawn of a flat world, and the surface heights that raids and '
+              'sieges read, on dedicated servers.'))
     print(f'server end portal: {len(vanilla)} answers identical')
 
 

@@ -234,8 +234,8 @@ fn block_of(p: Vec3) -> [i32; 3] {
 
 impl Game<'_> {
     /// `Heightmap.Types.WORLD_SURFACE`: the first free block above the
-    /// highest non-air one.
-    pub(super) fn surface_height(&self, x: i32, z: i32) -> i32 {
+    /// highest non-air one. Cave air and void air are air too (`Heightmap.NOT_AIR`).
+    pub(in crate::game) fn surface_height(&self, x: i32, z: i32) -> i32 {
         self.world
             .world_surface(x, z, |state| self.res.facts().is_air(state))
             .max(self.world.shape.min_y)
