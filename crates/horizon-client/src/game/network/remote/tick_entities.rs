@@ -19,54 +19,26 @@ impl Game<'_> {
         let (Some(p), Some(r)) = (self.player.as_ref(), self.remote.as_ref()) else {
             return Vec3::ZERO;
         };
-        // LivingEntity.isPushable: alive, no spectator, off ladders.
-        let feet = [
-            p.position.x.floor() as i32,
-            p.position.y.floor() as i32,
-            p.position.z.floor() as i32,
-        ];
-        if self.screen == Screen::Dead
-            || p.spectator
-            || self.named_block_in_tag("minecraft:climbable", &self.block_name(feet))
-        {
+        if !self.client_player_pushable(p) {
             return Vec3::ZERO;
         }
         let bounds = p.bounds();
         let order = |id: u32| r.ticked_before_player.contains(&id) == before_player;
         // `mob_teams` rebuilds its sets over every team member; when no mob
-        // ticks in this pass none of them needs the sets.
-        let teams = if self.mobs.iter().any(|m| order(m.id)) {
-            self.mob_teams()
-        } else {
-            Default::default()
-        };
-        // `Entity.getTeam` is `Scoreboard.getPlayersTeam(getScoreboardName())`:
-        // a player's score holder is its profile name, every other entity's
-        // its UUID text, by which `mob_teams` keys.
-        let board = &self.score.board;
+        // or boat ticks in this pass nothing needs the sets.
+        let teams =
+            if self.mobs.iter().any(|m| order(m.id)) || self.boats.iter().any(|b| order(b.id)) {
+                self.mob_teams()
+            } else {
+                Default::default()
+            };
         let player_team = self.player_team();
         let mut push = Vec3::ZERO;
         for m in self.mobs.iter().filter(|m| order(m.id)) {
-            // Bats never push, nor passengers of one vehicle, nor a spectator; the
-            // box test comes before the lookups that far mobs never need (#14053).
-            if !m.alive()
-                || m.species() == horizon_client::mobs::Species::Bat
-                || m.kind.flags.skip_do_push
-                || self
-                    .riding
-                    .is_some_and(|v| v == m.id || m.extra.mount == Some(v))
+            // The box test comes before the lookups that far mobs never need (#14053).
+            if !self.client_mob_may_push(m)
                 || !m.bounds().intersects(bounds)
-            {
-                continue;
-            }
-            let listed = r
-                .level_players
-                .get(&(m.id as i32))
-                .and_then(|uuid| r.tab_players.get(uuid));
-            let mob_team =
-                listed.map_or_else(|| teams.of(Who::Mob(m.id)), |t| board.players_team(&t.name));
-            if listed.is_some_and(|t| t.game_mode == SPECTATOR)
-                || !horizon_client::scoreboard::pushable_by(mob_team, player_team, true)
+                || !self.client_mob_team_pushes(m, &teams, player_team)
             {
                 continue;
             }
@@ -96,12 +68,7 @@ impl Game<'_> {
         {
             let bb = self.client_boat_bounds(b);
             if bounds.intersects(bb.inflate(area))
-                && super::super::boat_passengers::boat_pushes(bb, bounds, false)
-                && horizon_client::scoreboard::pushable_by(
-                    teams.of(Who::Mob(b.id)),
-                    player_team,
-                    true,
-                )
+                && self.client_boat_pushes(b, bb, bounds, &teams, player_team)
                 && let Some(v) = super::super::boat_passengers::push_impulse(b.position, p.position)
             {
                 push = push.add_vector(v);
@@ -109,6 +76,107 @@ impl Game<'_> {
         }
         push
     }
+    /// `LivingEntity.isPushable` of the local player: alive, no spectator, off ladders.
+    fn client_player_pushable(&self, p: &horizon_client::motion::PlayerMotion) -> bool {
+        let feet = [
+            p.position.x.floor() as i32,
+            p.position.y.floor() as i32,
+            p.position.z.floor() as i32,
+        ];
+        // Dead before the death screen opens too, as with immediate respawn.
+        self.screen != Screen::Dead
+            && !p.health.dead_or_dying()
+            && !p.spectator
+            && !self.named_block_in_tag("minecraft:climbable", &self.block_name(feet))
+    }
+
+    /// Whether `mob` is of a kind and state that pushes the local player: alive, not a bat
+    /// or a type that pushes nothing (`skip_do_push`), not sharing the player's vehicle.
+    fn client_mob_may_push(&self, mob: &horizon_client::mobs::Mob) -> bool {
+        mob.alive()
+            && mob.species() != horizon_client::mobs::Species::Bat
+            && !mob.kind.flags.skip_do_push
+            && !self
+                .riding
+                .is_some_and(|v| v == mob.id || mob.extra.mount == Some(v))
+    }
+
+    /// Whether `mob`, another player included, is no spectator and its team lets it push
+    /// the player.
+    fn client_mob_team_pushes(
+        &self,
+        mob: &horizon_client::mobs::Mob,
+        teams: &horizon_client::mobs::Teams<'_>,
+        player_team: Option<&horizon_client::scoreboard::Team>,
+    ) -> bool {
+        let Some(r) = self.remote.as_ref() else {
+            return false;
+        };
+        let listed = r
+            .level_players
+            .get(&(mob.id as i32))
+            .and_then(|uuid| r.tab_players.get(uuid));
+        // `Entity.getTeam` is `Scoreboard.getPlayersTeam(getScoreboardName())`:
+        // a player's score holder is its profile name, every other entity's
+        // its UUID text, by which `mob_teams` keys.
+        let mob_team = listed.map_or_else(
+            || teams.of(Who::Mob(mob.id)),
+            |t| self.score.board.players_team(&t.name),
+        );
+        listed.is_none_or(|t| t.game_mode != SPECTATOR)
+            && horizon_client::scoreboard::pushable_by(mob_team, player_team, true)
+    }
+
+    /// Whether the boat `b`, at `bb`, pushes the player at `bounds`: its feet no higher
+    /// than the boat's, and the teams allowing it.
+    fn client_boat_pushes(
+        &self,
+        b: &crate::game::boats::Boat,
+        bb: horizon_core::geometry::Aabb,
+        bounds: horizon_core::geometry::Aabb,
+        teams: &horizon_client::mobs::Teams<'_>,
+        player_team: Option<&horizon_client::scoreboard::Team>,
+    ) -> bool {
+        self.riding != Some(b.id)
+            && super::super::boat_passengers::boat_pushes(bb, bounds, false)
+            && horizon_client::scoreboard::pushable_by(teams.of(Who::Mob(b.id)), player_team, true)
+    }
+
+    /// Whether `entity` pushes the local player when their boxes touch, by the rules the
+    /// client's own pushing applies. None outside a logged-in client world, or for a stale
+    /// or unknown handle.
+    pub(in crate::game) fn entity_pushes_local_player(
+        &self,
+        entity: mod_api::EntityRef,
+    ) -> Option<bool> {
+        if self.is_logical_server() || self.native_lifecycle.epoch() != Some(entity.epoch()) {
+            return None;
+        }
+        let p = self.player.as_ref()?;
+        self.remote.as_ref().filter(|r| r.logged_in)?;
+        let id = entity.id();
+        self.entity(id)?;
+        if !self.client_player_pushable(p) {
+            return Some(false);
+        }
+        if let Some(mob) = self.mobs.iter().find(|m| m.id == id && !m.removed) {
+            return Some(
+                self.client_mob_may_push(mob)
+                    && self.client_mob_team_pushes(mob, &self.mob_teams(), self.player_team()),
+            );
+        }
+        // Of the other entities only boats push: the rest never push a player on a client.
+        Some(self.boats.iter().find(|b| b.id == id).is_some_and(|b| {
+            self.client_boat_pushes(
+                b,
+                self.client_boat_bounds(b),
+                p.bounds(),
+                &self.mob_teams(),
+                self.player_team(),
+            )
+        }))
+    }
+
     /// ClientLevel.tickEntities; a frozen level only ticks the players
     /// (`TickRateManager.isEntityFrozen`).
     /// `GuardianRenderer.getEntityToLookAt`: a guardian's eye follows its

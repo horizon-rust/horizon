@@ -327,6 +327,7 @@ impl mod_api::prelude::KeysBackend for LiveSectionHost {
 }
 
 impl mod_api::prelude::LevelsClientBackend for LiveSectionHost {}
+impl mod_api::prelude::EntitiesClientBackend for LiveSectionHost {}
 
 impl mod_api::prelude::LevelsBackend for LiveSectionHost {
     fn dimension_key_id(&self, _: DimensionKey) -> Option<String> {

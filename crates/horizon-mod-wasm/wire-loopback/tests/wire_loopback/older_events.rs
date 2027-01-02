@@ -479,6 +479,7 @@ fn earlier_breathing_hooks_receive_the_loop_context_and_their_own_air_snapshot()
     mod_api::impl_server_host_areas!(Server);
     impl mod_api::Backend for Server {}
     mod_api::impl_backend_areas!(Server, except(keys, entities));
+    impl mod_api::prelude::EntitiesClientBackend for Server {}
     impl mod_api::prelude::KeysBackend for Server {
         fn entity_type_key_id(&self, _: mod_api::EntityTypeKey) -> String {
             "minecraft:dolphin".to_owned()

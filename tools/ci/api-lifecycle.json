@@ -78,6 +78,18 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Entity pushes the local player",
+      "owner": "Mod API",
+      "design": 31934,
+      "level": "preview",
+      "items": [
+        "handle:EntityRef::pushes_local_player"
+      ],
+      "calls": [
+        "Backend::entity_pushes_local_player"
+      ]
     }
   ]
 }

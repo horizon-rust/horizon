@@ -1,0 +1,2 @@
+# The push read test boots a client Game with prepared resources.
+horizon-client game::native_client_session::tests::entity_pushes_local_player_follows_the_clients_push_rules lib daily resources

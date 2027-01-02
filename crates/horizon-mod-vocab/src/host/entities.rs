@@ -1762,6 +1762,22 @@ pub trait EntitiesBackendMut {
         seed: Option<i64>,
     ) -> Result<Vec<ItemStack>, DeathLootRefusal>;
 }
+/// The handles' client reads of the `entities` area, implemented by the game and reached through [`ClientBackend`].
+// hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
+#[doc(hidden)]
+#[horizon_mod_api_macros::host_area]
+pub trait EntitiesClientBackend {
+    /// Side: client.
+    /// Whether the entity pushes the local player when their boxes touch, by the rules the
+    /// client's own pushing applies (`EntitySelector.pushableBy`): the player must be
+    /// pushable (alive, no spectator, off ladders), a mob or another player alive, not a
+    /// bat or a type that pushes nothing, not on the player's vehicle and no spectator, a boat one whose feet are no
+    /// lower than the player's, and the teams' collision rules must allow it. Other
+    /// entities never push a player on a client. It doesn't ask whether they touch now.
+    /// None for a stale or unknown handle, and until the local player's body has arrived.
+    #[access(WorldOnly)]
+    fn entity_pushes_local_player(&self, entity: EntityRef) -> Option<bool>;
+}
 /// The handles' client writes of the `entities` area, implemented by the game and reached through [`ClientBackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
 #[doc(hidden)]
