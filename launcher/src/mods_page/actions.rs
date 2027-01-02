@@ -673,6 +673,16 @@ impl Launcher {
         }
     }
 
+    /// Opens the Mods page on its Installed tab and scrolls to the top (used by GitHub update
+    /// check and review actions so progress/review controls are immediately visible).
+    pub(crate) fn mods_open_installed(&mut self) {
+        self.go(Page::Mods);
+        self.mods_set_tab(ModsTab::Installed);
+        self.content_scroll
+            .handle
+            .set_offset(gpui::point(px(0.), px(0.)));
+    }
+
     /// Remove, then Remove for good: an installed project leaves the instance on the second
     /// click.
     pub(crate) fn mods_remove_click(&mut self, id: String) {

@@ -152,6 +152,12 @@ impl Launcher {
 
         let card = |inner: Div| crate::glass::plate(radius::PANEL).p(px(20.)).child(inner);
         if self.mods.tab == ModsTab::Installed {
+            let github_status = self
+                .mods
+                .java
+                .is_none()
+                .then(|| self.github_status_panel(cx))
+                .flatten();
             let installed = self.mods_installed_list(cx).unwrap_or_else(|| {
                 ui::empty()
                     .flex()
@@ -175,6 +181,7 @@ impl Launcher {
                     .flex_col()
                     .gap(px(10.))
                     .children(self.mods_busy_plate().into_iter().map(card))
+                    .children(github_status.map(card))
                     .child(card(installed)),
             );
         }

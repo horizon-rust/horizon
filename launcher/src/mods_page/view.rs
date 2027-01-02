@@ -209,6 +209,12 @@ impl Launcher {
         }
         let mut body = body.children(self.mods_busy_plate());
         if self.mods.tab == ModsTab::Installed {
+            let github_status = self
+                .mods
+                .java
+                .is_none()
+                .then(|| self.github_status_panel(cx))
+                .flatten();
             let instance = self
                 .selected_instance()
                 .map_or_else(|| "Horizon".to_owned(), |i| i.name.clone());
@@ -240,7 +246,7 @@ impl Launcher {
                         )),
                     )
             });
-            return page(body.child(installed));
+            return page(body.children(github_status).child(installed));
         }
         // The registry lists only what was made for Horizon: no "everything", and of the filters
         // only its categories.
