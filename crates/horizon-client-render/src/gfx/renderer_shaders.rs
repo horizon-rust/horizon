@@ -846,10 +846,28 @@ impl Renderer {
             );
         }
     }
-    /// Whether the renderer is to be made again to draw emissive overlays; true once. Packs and
-    /// mods with an `emissive/` texture have it made with them, so this is only for a mod that
-    /// lays another sprite over a block.
+    /// Whether the renderer is to be made again to draw emissive overlays; true once each time it
+    /// asks (`asks_for_overlays`). Packs and mods with an `emissive/` texture have it made with
+    /// them, so this is only for a mod that lays another sprite over a block.
     pub fn take_emissive_rebuild(&mut self) -> bool {
         std::mem::take(&mut self.emissive_rebuild)
     }
+    /// Split-screen doesn't make its renderers again, so the ones it makes look for overlays
+    /// from the start. OpenGL's don't: looking is what old Intel drivers are slowest at.
+    pub fn look_for_overlays(&self) {
+        if self.info.backend != wgpu::Backend::Gl {
+            crate::native_emissive::want();
+        }
+    }
+}
+
+/// Whether a renderer made without emissive overlays asks to be made again at `now`, with
+/// overlays to draw. One that `asked` and still draws wasn't: video memory was full, say. It asks
+/// again every five minutes, since each try stalls a frame.
+pub(super) fn asks_for_overlays(
+    asked: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(300);
+    asked.is_none_or(|at| now.saturating_duration_since(at) >= RETRY)
 }
