@@ -37,17 +37,94 @@ pub(super) struct TouchEditor {
 
 const BUTTON_H: f32 = 20.0;
 const GAP: f32 = 4.0;
-const FRAME: u32 = 0xFFFF_FF55;
+const DOCK_PAD: f32 = 6.0;
+const DOCK_HEADER_H: f32 = 14.0;
+const DOCK_MAX_W: f32 = 520.0;
+const FRAME: u32 = 0xFFFF_DD55;
+const CARD_BG: u32 = 0xD4_10_12_18;
+const CARD_BORDER: u32 = 0x38_FF_FF_FF;
+const PICKER_BG: u32 = 0xE8_10_12_18;
+const PICKER_ROW_H: f32 = 20.0;
+const PICKER_HEADER_H: f32 = 22.0;
 
-/// The bottom button row: palette step, size, opacity, hide or delete,
-/// reset, scheme, Done.
+/// Two-row bottom inspector dock: 6 selection/adjust controls on row 1,
+/// 6 visibility/add/key/scheme/exit actions on row 2.
 const BUTTONS: usize = 12;
+const PER_ROW: usize = 6;
+
+fn dock_rect((w, h): (f32, f32)) -> (f32, f32, f32, f32) {
+    let dw = (w - GAP * 2.0).min(DOCK_MAX_W).max(0.0);
+    let dh = DOCK_PAD * 2.0 + DOCK_HEADER_H + BUTTON_H * 2.0 + GAP;
+    let dx = ((w - dw) / 2.0).floor();
+    let dy = (h - dh - GAP).max(0.0).floor();
+    (dx, dy, dw, dh)
+}
 
 fn buttons((w, h): (f32, f32)) -> Vec<(f32, f32, f32)> {
-    let bw = ((w - GAP * (BUTTONS as f32 + 1.0)) / BUTTONS as f32).floor();
+    let (dx, dy, dw, _) = dock_rect((w, h));
+    let inner_w = (dw - DOCK_PAD * 2.0).max(0.0);
+    let bw = ((inner_w - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32).floor().max(0.0);
+    let row0_y = dy + DOCK_PAD + DOCK_HEADER_H;
+    let row1_y = row0_y + BUTTON_H + GAP;
     (0..BUTTONS)
-        .map(|i| (GAP + i as f32 * (bw + GAP), h - BUTTON_H - GAP, bw))
+        .map(|i| {
+            let row = i / PER_ROW;
+            let col = i % PER_ROW;
+            let y = if row == 0 { row0_y } else { row1_y };
+            (dx + DOCK_PAD + col as f32 * (bw + GAP), y, bw)
+        })
         .collect()
+}
+
+/// Shared geometry for the Key Picker modal so drawing and hit-testing match.
+struct PickerLayout {
+    card_x: f32,
+    card_y: f32,
+    card_w: f32,
+    card_h: f32,
+    list_x: f32,
+    list_y: f32,
+    list_w: f32,
+    shown: usize,
+    close_rect: (f32, f32, f32, f32),
+}
+
+fn picker_layout((w, h): (f32, f32), dock_y: f32) -> PickerLayout {
+    let card_w = (w * 0.62).min(360.0).min((w - GAP * 2.0).max(1.0));
+    let list_w = (card_w - DOCK_PAD * 2.0).max(1.0);
+    let max_h = (dock_y - GAP * 3.0).max(PICKER_HEADER_H + PICKER_ROW_H + DOCK_PAD * 2.0);
+    let avail_rows = (max_h - PICKER_HEADER_H - DOCK_PAD * 2.0).max(PICKER_ROW_H);
+    let shown = (avail_rows / PICKER_ROW_H).floor().clamp(1.0, 14.0) as usize;
+    let card_h = PICKER_HEADER_H + DOCK_PAD * 2.0 + shown as f32 * PICKER_ROW_H;
+    let card_x = ((w - card_w) / 2.0).floor();
+    let card_y = ((dock_y - card_h) / 2.0).max(GAP).floor();
+    let close_w = 48.0_f32.min((list_w * 0.35).max(20.0));
+    let close_h = 16.0;
+    let close_rect = (
+        card_x + card_w - DOCK_PAD - close_w,
+        card_y + DOCK_PAD,
+        close_w,
+        close_h,
+    );
+    PickerLayout {
+        card_x,
+        card_y,
+        card_w,
+        card_h,
+        list_x: card_x + DOCK_PAD,
+        list_y: card_y + DOCK_PAD + PICKER_HEADER_H,
+        list_w,
+        shown,
+        close_rect,
+    }
+}
+
+fn draw_card(batch: &mut HudBatch, atlas: &horizon_client::hud::HudAtlas, x: f32, y: f32, w: f32, h: f32, bg: u32) {
+    batch.fill(atlas, x, y, w, h, bg);
+    batch.fill(atlas, x, y, w, 1.0, CARD_BORDER);
+    batch.fill(atlas, x, y + h - 1.0, w, 1.0, CARD_BORDER);
+    batch.fill(atlas, x, y, 1.0, h, CARD_BORDER);
+    batch.fill(atlas, x + w - 1.0, y, 1.0, h, CARD_BORDER);
 }
 
 impl Game<'_> {
@@ -108,6 +185,15 @@ impl Game<'_> {
         (w / h.max(1.0)).max(0.1)
     }
 
+    /// Whether the key-picker modal is currently open over the canvas.
+    pub(super) fn touch_editor_picker_open(&self) -> bool {
+        self.screen == Screen::TouchEditor
+            && self
+                .touch_editor_state
+                .as_ref()
+                .is_some_and(|e| e.picker.is_some())
+    }
+
     fn editor_point(&self) -> [f32; 2] {
         let (w, h) = self.gui_size();
         let (x, y) = self.cursor.input();
@@ -129,6 +215,11 @@ impl Game<'_> {
         };
         let editor = state.editor;
         let aspect = self.editor_aspect();
+        if editor.dragging() {
+            let guide = rgba(255, 255, 255, 42);
+            batch.fill(atlas, (w / 2.0).floor(), 0.0, 1.0, h, guide);
+            batch.fill(atlas, 0.0, (h / 2.0).floor(), w, 1.0, guide);
+        }
         if let Some(p) = editor.placement(&self.touch_settings, aspect, editor.selected) {
             let [x, y, bw, bh] = p.rect(aspect);
             let (x, y, bw, bh) = (x * w, y * h, bw * w, bh * h);
@@ -182,13 +273,30 @@ impl Game<'_> {
                 (Mode::Dpad, true) => "horizon.touch.scheme.dpad_crosshair",
             },
         );
+        let (dx, dy, dw, dh) = dock_rect((w, h));
+        draw_card(batch, atlas, dx, dy, dw, dh, CARD_BG);
         let title = Text::literal(format!("{name} · {scheme}"));
+        let title_x = dx + DOCK_PAD;
+        let header_y = dy + DOCK_PAD + 2.0;
+        batch.text_styled(atlas, &title, title_x, header_y, u32::MAX, true);
+        let hint = Text::translate("horizon.touch.editor.hint", &[]);
+        let hw = atlas.font.width_text(&hint);
         let tw = atlas.font.width_text(&title);
-        batch.text_styled(atlas, &title, ((w - tw) / 2.0).floor(), 6.0, u32::MAX, true);
+        if tw + hw + 16.0 <= dw - DOCK_PAD * 2.0 {
+            batch.text_styled(
+                atlas,
+                &hint,
+                dx + dw - DOCK_PAD - hw,
+                header_y,
+                rgba(200, 205, 215, 190),
+                true,
+            );
+        }
         let hide = match editor.selected {
             Selection::Custom(_) => "horizon.touch.editor.delete",
             Selection::BuiltIn(_) => "horizon.touch.editor.hide",
         };
+        let is_custom = matches!(editor.selected, Selection::Custom(_));
         let labels = [
             "horizon.touch.editor.prev",
             "horizon.touch.editor.next",
@@ -203,54 +311,54 @@ impl Game<'_> {
             "horizon.touch.editor.scheme",
             "gui.done",
         ];
-        let hint = Text::translate("horizon.touch.editor.hint", &[]);
-        let hw = atlas.font.width_text(&hint);
-        let top = buttons((w, h))[0].1;
-        batch.text_styled(
-            atlas,
-            &hint,
-            ((w - hw) / 2.0).floor(),
-            top - 14.0,
-            u32::MAX,
-            true,
-        );
-        for (label, &(x, y, bw)) in labels.iter().zip(&buttons((w, h))) {
+        for (i, (label, &(x, y, bw))) in labels.iter().zip(&buttons((w, h))).enumerate() {
+            let enabled = i != 9 || is_custom;
             let text = Text::translate(label, &[]);
-            let hover = ui::hovered(self.cursor.pixel(), x, y, bw, BUTTON_H);
-            ui::button(batch, atlas, x, y, bw, BUTTON_H, &text, true, hover);
+            let hover = enabled && ui::hovered(self.cursor.pixel(), x, y, bw, BUTTON_H);
+            ui::button(batch, atlas, x, y, bw, BUTTON_H, &text, enabled, hover);
         }
         if state.cap_notice {
             let text = Text::translate("horizon.touch.editor.cap", &[]);
-            let tw = atlas.font.width_text(&text);
-            batch.text_styled(atlas, &text, ((w - tw) / 2.0).floor(), 20.0, u32::MAX, true);
+            let cw = atlas.font.width_text(&text);
+            let cy = (dy - 14.0).max(4.0);
+            batch.fill(atlas, (w - cw) / 2.0 - 4.0, cy - 2.0, cw + 8.0, 12.0, CARD_BG);
+            batch.text_styled(atlas, &text, ((w - cw) / 2.0).floor(), cy, rgba(255, 215, 100, 255), true);
         }
         if let Some(offset) = state.picker {
             let rows = picker_entries();
-            let (pw, rh) = ((w * 0.5).min(320.0), 16.0);
-            let (px, py) = ((w - pw) / 2.0, 32.0);
-            let shown = (((h - py - BUTTON_H - GAP * 2.0) / rh) as usize).clamp(1, 16);
-            batch.fill(
-                atlas,
-                px - 4.0,
-                py - 4.0,
-                pw + 8.0,
-                rh * shown as f32 + 8.0,
-                rgba(0, 0, 0, 200),
-            );
-            for (i, (_, label)) in rows.iter().skip(offset).take(shown).enumerate() {
-                let y = py + i as f32 * rh;
-                let hover = ui::hovered(self.cursor.pixel(), px, y, pw, rh);
+            let pl = picker_layout((w, h), dy);
+            let has_bar = rows.len() > pl.shown;
+            let item_w = if has_bar { pl.list_w - 6.0 } else { pl.list_w };
+            draw_card(batch, atlas, pl.card_x, pl.card_y, pl.card_w, pl.card_h, PICKER_BG);
+            let ptitle = Text::translate("horizon.touch.editor.key", &[]);
+            batch.text_styled(atlas, &ptitle, pl.list_x, pl.card_y + DOCK_PAD + 4.0, u32::MAX, true);
+            let (cx, cy, cw, ch) = pl.close_rect;
+            let chover = ui::hovered(self.cursor.pixel(), cx, cy, cw, ch);
+            ui::button(batch, atlas, cx, cy, cw, ch, &Text::translate("gui.done", &[]), true, chover);
+            for (i, (_, label)) in rows.iter().skip(offset).take(pl.shown).enumerate() {
+                let y = pl.list_y + i as f32 * PICKER_ROW_H;
+                let hover = ui::hovered(self.cursor.pixel(), pl.list_x, y, item_w, PICKER_ROW_H);
                 ui::button(
                     batch,
                     atlas,
-                    px,
+                    pl.list_x,
                     y,
-                    pw,
-                    rh,
+                    item_w,
+                    PICKER_ROW_H,
                     &Text::literal(label.clone()),
                     true,
                     hover,
                 );
+            }
+            if has_bar {
+                let track_x = pl.list_x + pl.list_w - 3.0;
+                let track_h = pl.shown as f32 * PICKER_ROW_H;
+                batch.fill(atlas, track_x, pl.list_y, 3.0, track_h, rgba(255, 255, 255, 36));
+                let max_off = rows.len().saturating_sub(pl.shown).max(1) as f32;
+                let thumb_h = (track_h * (pl.shown as f32 / rows.len() as f32)).clamp(12.0, track_h);
+                let frac = (offset as f32 / max_off).clamp(0.0, 1.0);
+                let thumb_y = pl.list_y + (track_h - thumb_h) * frac;
+                batch.fill(atlas, track_x, thumb_y, 3.0, thumb_h, rgba(255, 255, 255, 190));
             }
         }
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
@@ -374,11 +482,28 @@ impl Game<'_> {
                 .as_ref()
                 .and_then(|state| state.picker)
                 .unwrap_or(0);
-            let (pw, rh) = ((w * 0.5).min(320.0), 16.0);
-            let (px, py) = ((w - pw) / 2.0, 32.0);
-            let shown = (((h - py - BUTTON_H - GAP * 2.0) / rh) as usize).clamp(1, 16);
-            for i in 0..shown {
-                if ui::hovered(cursor, px, py + i as f32 * rh, pw, rh) {
+            let (_, dy, _, _) = dock_rect((w, h));
+            let pl = picker_layout((w, h), dy);
+            let (cx, cy, cw, ch) = pl.close_rect;
+            if ui::hovered(cursor, cx, cy, cw, ch) {
+                if let Some(state) = &mut self.touch_editor_state {
+                    state.picker = None;
+                }
+                return;
+            }
+            let item_w = if rows.len() > pl.shown {
+                pl.list_w - 6.0
+            } else {
+                pl.list_w
+            };
+            for i in 0..pl.shown {
+                if ui::hovered(
+                    cursor,
+                    pl.list_x,
+                    pl.list_y + i as f32 * PICKER_ROW_H,
+                    item_w,
+                    PICKER_ROW_H,
+                ) {
                     if let (Some(state), Some((token, _))) =
                         (&mut self.touch_editor_state, rows.get(offset + i))
                     {
@@ -461,11 +586,14 @@ mod tests {
             let places = buttons(screen);
             assert_eq!(places.len(), BUTTONS);
             for &(x, y, bw) in &places {
-                assert!(x >= 0.0 && x + bw <= screen.0 && y + BUTTON_H <= screen.1);
+                assert!(x >= 0.0 && x + bw <= screen.0 && y >= 0.0 && y + BUTTON_H <= screen.1);
             }
-            for pair in places.windows(2) {
-                assert!(pair[0].0 + pair[0].2 <= pair[1].0);
+            for row in places.chunks(PER_ROW) {
+                for pair in row.windows(2) {
+                    assert!(pair[0].0 + pair[0].2 <= pair[1].0);
+                }
             }
+            assert!(places[0].1 + BUTTON_H <= places[PER_ROW].1);
         }
     }
 }
