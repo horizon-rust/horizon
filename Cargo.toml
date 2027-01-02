@@ -125,6 +125,9 @@ large_enum_variant = "allow"
 # that waited for one on the GPU while the compositor held it (screen capture running,
 # KDE Wayland) hung the GPU until the kernel's Xid 109 timeout lost the device. Not in
 # Immediate, where the wait cost frames and stuttered with VSync off (#20616). It also
+# keeps the DX12 swapchain when a configure fails after it was made (dx12/mod.rs): the
+# next configure resizes it again, where recreating one for the window fails with
+# DXGI_ERROR_INVALID_CALL while the old one is still referenced.
 # skips DXGI adapters without IDXGIAdapter4/IDXGIAdapter3, reports desktop GL's
 # max_texture_units, blits depth/stencil copies on GLES, skips legacy Intel checks on
 # Metal, and guards Metal hosting_window off the main thread.

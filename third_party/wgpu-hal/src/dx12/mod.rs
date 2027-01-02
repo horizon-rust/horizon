@@ -299,6 +299,9 @@ unsafe impl Sync for Instance {}
 struct SwapChain {
     // TODO: Drop order frees the SWC before the raw image pointers...?
     raw: Dxgi::IDXGISwapChain3,
+    /// The queue the swapchain was created with. `ResizeBuffers` keeps using
+    /// it, so the swapchain can't be handed to another device.
+    present_queue: Direct3D12::ID3D12CommandQueue,
     // need to associate raw image pointers with the swapchain so they can be properly released
     // when the swapchain is destroyed
     resources: Vec<Direct3D12::ID3D12Resource>,
@@ -1132,6 +1135,31 @@ impl SwapChain {
         }
         self.raw
     }
+
+    /// The waitable handle and back-buffer resources a live swapchain hands
+    /// out, fetched again after `release_resources` dropped them.
+    fn parts(
+        raw: &Dxgi::IDXGISwapChain3,
+        buffer_count: u32,
+        options: &wgt::Dx12BackendOptions,
+    ) -> Result<(Vec<Direct3D12::ID3D12Resource>, Option<Foundation::HANDLE>), crate::DeviceError>
+    {
+        let waitable = match options.latency_waitable_object {
+            wgt::Dx12UseFrameLatencyWaitableObject::None => None,
+            wgt::Dx12UseFrameLatencyWaitableObject::Wait
+            | wgt::Dx12UseFrameLatencyWaitableObject::DontWait => {
+                Some(unsafe { raw.GetFrameLatencyWaitableObject() })
+            }
+        };
+
+        let mut resources = Vec::with_capacity(buffer_count as usize);
+        for i in 0..buffer_count {
+            let resource =
+                unsafe { raw.GetBuffer(i) }.into_device_result("Failed to get swapchain buffer")?;
+            resources.push(resource);
+        }
+        Ok((resources, waitable))
+    }
 }
 
 impl crate::Surface for Surface {
@@ -1170,9 +1198,18 @@ impl crate::Surface for Surface {
 
         // A newly-created waitable object can be awaited `maximum_frame_latency` times before stall.
         let pending_present_count = config.maximum_frame_latency as usize;
-        let swap_chain = match self.swap_chain.write().take() {
+        let mut taken = self.swap_chain.write().take();
+        // A failed configure on another device can leave its swapchain here.
+        // Release it, so that this device creates its own.
+        if let Some(sc) = taken.take_if(|sc| sc.present_queue != device.present_queue) {
+            drop(unsafe { sc.release_resources() });
+        }
+        let swap_chain = match taken {
             //Note: this path doesn't properly re-initialize all of the things
             Some(sc) => {
+                let (present_mode, format, size) = (sc.present_mode, sc.format, sc.size);
+                // The resize failed, so the swapchain keeps its old buffer count.
+                let buffer_count = sc.resources.len() as u32;
                 let raw = unsafe { sc.release_resources() };
                 let result = unsafe {
                     raw.ResizeBuffers(
@@ -1185,6 +1222,26 @@ impl crate::Surface for Surface {
                 };
                 if let Err(err) = result {
                     log::error!("ResizeBuffers failed: {err}");
+                    // `ResizeBuffers` leaves the swapchain itself alive. Keep
+                    // it, with fresh buffer handles, so the next configure
+                    // resizes it again: making a new swapchain for the window
+                    // fails while this one is still referenced.
+                    if let Ok((resources, waitable)) =
+                        SwapChain::parts(&raw, buffer_count, &device.options)
+                    {
+                        *self.swap_chain.write() = Some(SwapChain {
+                            raw,
+                            present_queue: device.present_queue.clone(),
+                            resources,
+                            waitable,
+                            acquired_count: 0,
+                            pending_present_count,
+                            present_mode,
+                            format,
+                            size,
+                            restart_pending: true,
+                        });
+                    }
                     return Err(crate::SurfaceError::Other("window is in use"));
                 }
                 raw
@@ -1300,6 +1357,14 @@ impl crate::Surface for Surface {
             }
         };
 
+        // The buffers and waitable are fetched before the calls that can
+        // still fail: with them in hand the swapchain is stored even when one
+        // of those calls errors, so the next configure resizes it instead of
+        // creating a second swapchain for the same window, which DXGI refuses
+        // while the first is still referenced.
+        let (resources, waitable) =
+            SwapChain::parts(&swap_chain, swap_chain_buffer, &device.options)?;
+
         // Apply the color space unconditionally (even for sRGB) so that
         // reconfiguring away from HDR10 resets the swapchain's state.
         //
@@ -1312,49 +1377,36 @@ impl crate::Surface for Surface {
         let color_space = auxil::dxgi::swapchain::map_surface_color_space(config.color_space);
         // SAFETY: `swap_chain` is a live `IDXGISwapChain3`; `color_space` is a
         // valid `DXGI_COLOR_SPACE_TYPE`.
-        unsafe { swap_chain.SetColorSpace1(color_space) }.map_err(|err| {
+        let mut result = unsafe { swap_chain.SetColorSpace1(color_space) }.map_err(|err| {
             log::error!("SetColorSpace1 failed: {err}");
             crate::SurfaceError::Other("IDXGISwapChain3::SetColorSpace1")
-        })?;
-
-        match self.target {
-            SurfaceTarget::WndHandle(wnd_handle) => {
-                // Disable automatic Alt+Enter handling by DXGI.
-                unsafe {
+        });
+        if result.is_ok() {
+            result = match self.target {
+                SurfaceTarget::WndHandle(wnd_handle) => unsafe {
+                    // Disable automatic Alt+Enter handling by DXGI.
                     self.factory.MakeWindowAssociation(
                         wnd_handle,
                         Dxgi::DXGI_MWA_NO_WINDOW_CHANGES | Dxgi::DXGI_MWA_NO_ALT_ENTER,
                     )
                 }
-                .into_device_result("MakeWindowAssociation")?;
-            }
-            SurfaceTarget::Visual(_)
-            | SurfaceTarget::VisualFromWndHandle { .. }
-            | SurfaceTarget::SurfaceHandle(_)
-            | SurfaceTarget::SwapChainPanel(_) => {}
+                .into_device_result("MakeWindowAssociation")
+                .map_err(crate::SurfaceError::from),
+                SurfaceTarget::Visual(_)
+                | SurfaceTarget::VisualFromWndHandle { .. }
+                | SurfaceTarget::SurfaceHandle(_)
+                | SurfaceTarget::SwapChainPanel(_) => Ok(()),
+            };
+        }
+        if result.is_ok() {
+            result = unsafe { swap_chain.SetMaximumFrameLatency(config.maximum_frame_latency) }
+                .into_device_result("SetMaximumFrameLatency")
+                .map_err(crate::SurfaceError::from);
         }
 
-        unsafe { swap_chain.SetMaximumFrameLatency(config.maximum_frame_latency) }
-            .into_device_result("SetMaximumFrameLatency")?;
-
-        let waitable = match device.options.latency_waitable_object {
-            wgt::Dx12UseFrameLatencyWaitableObject::None => None,
-            wgt::Dx12UseFrameLatencyWaitableObject::Wait
-            | wgt::Dx12UseFrameLatencyWaitableObject::DontWait => {
-                Some(unsafe { swap_chain.GetFrameLatencyWaitableObject() })
-            }
-        };
-
-        let mut resources = Vec::with_capacity(swap_chain_buffer as usize);
-        for i in 0..swap_chain_buffer {
-            let resource = unsafe { swap_chain.GetBuffer(i) }
-                .into_device_result("Failed to get swapchain buffer")?;
-            resources.push(resource);
-        }
-
-        let mut swapchain = self.swap_chain.write();
-        *swapchain = Some(SwapChain {
+        *self.swap_chain.write() = Some(SwapChain {
             raw: swap_chain,
+            present_queue: device.present_queue.clone(),
             resources,
             waitable,
             acquired_count: 0,
@@ -1365,7 +1417,7 @@ impl crate::Surface for Surface {
             restart_pending: true,
         });
 
-        Ok(())
+        result
     }
 
     unsafe fn unconfigure(&self, device: &Device) {
