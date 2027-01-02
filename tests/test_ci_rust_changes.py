@@ -104,9 +104,9 @@ class RustChangesTests(unittest.TestCase):
 
     def test_required_rust_jobs_follow_the_ci_helpers_they_execute(self):
         # These helpers are direct inputs to required jobs, even though they are Python tooling files.
-        for path in ["tools/ci/cargo_jobs.py", "tools/ci/check_warnings.py", "tools/ci/network_guard.py",
-                     "tools/ci/platform_cache.py", "tools/ci/prune_test_build.py", "tools/ci/run_test_binaries.py",
-                     "tools/ci/source_mtimes.py"]:
+        for path in ["tools/ci/cargo_jobs.py", "tools/ci/check_warnings.py", "tools/ci/format_scan.py",
+                     "tools/ci/network_guard.py", "tools/ci/platform_cache.py", "tools/ci/prune_test_build.py",
+                     "tools/ci/run_test_binaries.py", "tools/ci/source_mtimes.py"]:
             with self.subTest(path=path):
                 self.assertTrue(needs_rust([path]))
                 self.assertTrue(selections([("M", path)])["rust_required"])
