@@ -192,7 +192,7 @@ impl<'a> TerrainProgram<'a> {
         buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
         cull: wgpu::Face,
     ) -> SolidPipeline {
-        let build = |constants: &[(&str, f64)], fragment: &str, samples| {
+        let build = |constants: &[(&str, f64)], vertex: &str, fragment: &str, samples| {
             self.pipeline_with(
                 constants,
                 layout,
@@ -209,20 +209,25 @@ impl<'a> TerrainProgram<'a> {
                 samples,
             )
         };
-        let pair = |fragment, samples| SolidPipeline {
-            plain: build(&self.plain_constants, fragment, samples),
+        let pair = |vertex, fragment, samples| SolidPipeline {
+            plain: build(&self.plain_constants, vertex, fragment, samples),
             hdr: self
                 .setup
                 .hdr
-                .then(|| build(&self.sprite_constants, fragment, samples)),
+                .then(|| build(&self.sprite_constants, vertex, fragment, samples)),
             msaa: None,
+            whole: None,
         };
         // 4x MSAA draws the solid quads in one pass: the cutout pass's pipelines get none.
-        let multisampled =
-            self.setup.msaa && fragment == "fs_solid" && !vertex.ends_with("_cutout");
+        let cutout = vertex.ends_with("_cutout");
+        let multisampled = self.setup.msaa && fragment == "fs_solid" && !cutout;
+        // Only the GPUs that draw a cutout pass need its other variant.
+        let whole = cutout && splits_solid(self.setup.info);
+        let whole_vertex = format!("{vertex}_whole");
         SolidPipeline {
-            msaa: multisampled.then(|| Box::new(pair("fs_solid_msaa", msaa::SAMPLES))),
-            ..pair(fragment, 1)
+            msaa: multisampled.then(|| Box::new(pair(vertex, "fs_solid_msaa", msaa::SAMPLES))),
+            whole: whole.then(|| Box::new(pair(&whole_vertex, "fs_cutout_whole", 1))),
+            ..pair(vertex, fragment, 1)
         }
     }
 
@@ -352,7 +357,7 @@ impl<'a> TerrainProgram<'a> {
             &self.layout,
             "Terrain solid opaque",
             "vs_terrain_opaque",
-            "fs_opaque",
+            "fs_opaque_lean",
             &self.terrain_buffers,
             wgpu::Face::Back,
         );

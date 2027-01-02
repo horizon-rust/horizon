@@ -77,9 +77,18 @@ where
         .bounds
         .expand_towards(request.movement)
         .expand_towards(Vec3::new(0.0, f64::from(request.max_step.max(0.0)), 0.0));
-    let candidate_budget = scan_cells(sweep).map_or(request.candidate_budget, |cells| {
+    let cells = scan_cells(sweep);
+    let candidate_budget = cells.map_or(request.candidate_budget, |cells| {
         cells.max(request.candidate_budget)
     });
+    // A far move of a body that takes no step: each axis only meets what lies in its own path.
+    if request.max_step <= 0.0
+        && cells.is_some_and(|n| n > FAR_MOVE_CELLS)
+        && world.far_moves_read_their_path()
+        && let Some(moved) = resolve_far_move(world, &request, &entities)?
+    {
+        return Ok(moved);
+    }
     let mut shapes = MOVE_SHAPES.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     let result = try_resolve_step_movement_into(
         request.movement,
@@ -113,6 +122,124 @@ where
         MOVE_SHAPES.with(|cell| *cell.borrow_mut() = shapes);
     }
     result
+}
+
+/// Use [`resolve_far_move`] above this many cells in the swept box.
+const FAR_MOVE_CELLS: usize = 4096;
+/// How far along an axis [`resolve_far_move`] looks at once.
+const FAR_MOVE_REACH: f64 = 16.0;
+/// How far a block's shape may lie outside its own cell for [`resolve_far_move`] to meet it: the
+/// cells a scan reads round a box, and the one more [`BlockCollisionScan::within`] does.
+const FAR_MOVE_SLACK: f64 = 2.0;
+
+/// The movement `Entity.collide` gives a body that takes no step, without collecting the blocks of
+/// the whole box it moves through: that box grows with the cube of the speed, and blasts that push
+/// a body many times in one tick make it millions of blocks.
+///
+/// The result is the one the whole list gives, bit for bit. `Shapes.collide` shortens one axis at a
+/// time, and a shape beside the body's path on that axis does not change the distance, nor does one
+/// beyond where the body already stops. So each axis reads the cells along its path, nearest first.
+/// The rest of the list matters in one case: a distance below the collision epsilon becomes zero when
+/// any shape follows in the list, which [`BlockCollisionScan::any_after`] answers.
+///
+/// None where the whole list has to decide.
+fn resolve_far_move<W, E>(
+    world: &mut W,
+    request: &MovementRequest<'_>,
+    entities: &[VoxelShape],
+) -> Result<Option<Vec3>, CollisionScanError<E>>
+where
+    W: BlockCollisionWorld<Error = E> + EntityMovementWorld<Error = E>,
+{
+    let (bounds, movement) = (request.bounds, request.movement);
+    let small = |v: f64| v.abs() < COLLISION_EPSILON;
+    // A component that is a negative zero or below the epsilon goes by whether the list is empty.
+    if movement
+        .components()
+        .into_iter()
+        .any(|v| small(v) && v.to_bits() != 0)
+    {
+        return Ok(None);
+    }
+    let sweep = bounds.expand_towards(movement);
+    let border = world
+        .movement_border(request.entity, sweep)
+        .map_err(CollisionScanError::World)?;
+    let mut result = [0.0; 3];
+    for axis in movement.step_order() {
+        let mut amount = movement.component(axis);
+        if amount == 0.0 {
+            continue;
+        }
+        let along = |distance: f64| {
+            let mut v = [0.0; 3];
+            v[axis as usize] = distance;
+            Vec3::new(v[0], v[1], v[2])
+        };
+        let body = bounds.move_by(Vec3::new(result[0], result[1], result[2]));
+        amount = VoxelShape::collide_all(axis, body, entities.iter().chain(&border), amount);
+        // The block that left less than the epsilon, and whether another came after it.
+        let (mut stop, mut followed) = (None, false);
+        let mut from = 0.0;
+        while from < amount.abs() && !small(amount) {
+            let to = from + FAR_MOVE_REACH;
+            let part = body
+                .move_by(along(from.copysign(amount)))
+                .expand_towards(along((to.min(amount.abs()) - from).copysign(amount)));
+            let Some(mut scan) =
+                BlockCollisionScan::within(&mut *world, request.context, sweep, part)?
+            else {
+                return Ok(None);
+            };
+            scan.for_each_hit(|place, shape| {
+                if small(amount) {
+                    followed = true;
+                    return ControlFlow::Break(());
+                }
+                amount = shape.collide(axis, body, amount);
+                if small(amount) {
+                    stop = Some(place);
+                }
+                ControlFlow::Continue(())
+            })?;
+            from = to - FAR_MOVE_SLACK;
+        }
+        // An exact zero is the same either way.
+        if small(amount) && amount.to_bits() != 0 {
+            let more = followed
+                || match stop {
+                    Some(place) => {
+                        // Near the body first: most often the ground it lies on follows.
+                        let near = body.inflate(Vec3::new(2.0, 2.0, 2.0));
+                        let near =
+                            BlockCollisionScan::within(&mut *world, request.context, sweep, near)?
+                                .map_or(Ok(false), |mut scan| scan.any_after(place))?;
+                        near || BlockCollisionScan::new(
+                            &mut *world,
+                            request.context,
+                            sweep,
+                            false,
+                            usize::MAX,
+                        )?
+                        .any_after(place)?
+                    }
+                    // An entity or the border stopped it, and no shape of theirs follows: any
+                    // block does.
+                    None => BlockCollisionScan::any_collision(
+                        &mut *world,
+                        request.context,
+                        sweep,
+                        false,
+                        usize::MAX,
+                    )?,
+                };
+            if more {
+                amount = 0.0;
+            }
+        }
+        result[axis as usize] = amount;
+    }
+    Ok(Some(Vec3::new(result[0], result[1], result[2])))
 }
 
 /// Entity-bearing CollisionGetter.noCollision, with block/context selection

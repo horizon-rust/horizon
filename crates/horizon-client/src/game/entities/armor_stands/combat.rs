@@ -456,14 +456,23 @@ impl Game<'_> {
             true,
             Some(self.armor_stands[i].id),
         );
+        if !admitted {
+            // Player.attack: no base or enchantment damage, so no hurt, no
+            // sounds and no sweep; `onAttack` still resets the charge.
+            self.attack_ticks = 0;
+            self.swing_arm();
+            return true;
+        }
         let sweep = self.sweep_before_hit("minecraft:armor_stand", crit);
         let hurt = self.hit_armor_stand(i, |g, area, id| {
-            let knockback = if admitted {
-                g.extra_knockback("minecraft:armor_stand", Some([at.x, at.y, at.z]), scale)
-                    .0
-            } else {
-                0.0
-            };
+            let knockback = g
+                .extra_knockback("minecraft:armor_stand", Some([at.x, at.y, at.z]), scale)
+                .0;
+            // 1.8.9's stands answer a hit with no push.
+            if knockback > 0.0 && !g.legacy_rules() {
+                let direction = g.extra_knockback_direction();
+                g.player_knocks_stand(id, f64::from(knockback), direction, true);
+            }
             g.attack_effects(
                 area,
                 sweep,
@@ -472,18 +481,14 @@ impl Game<'_> {
                 super::mace::Spared::Stand(id),
                 magic.then_some(id as i32),
             );
-            if admitted {
-                g.set_player_hurt_target(Some(id));
-            }
+            g.set_player_hurt_target(Some(id));
             g.special_attack_slowdown(knockback);
         });
         // Player.onAttack: the hit starts the attack strength again, hurt or
         // not (skipAttackInteraction only asks mayInteract).
         self.attack_ticks = 0;
         if hurt {
-            if admitted {
-                self.special_attack_exhaustion();
-            }
+            self.special_attack_exhaustion();
             self.swing_arm();
         }
         hurt
@@ -691,6 +696,15 @@ impl Game<'_> {
     fn armor_stand_death_drops(&mut self, stand: &ArmorStand, damage_type: &str, causing: u32) {
         let source = (!mod_api::__private::mods().is_empty())
             .then(|| super::creatures::death_hurt_source(damage_type, causing));
+        // The stand has left the level's list, so its compound is made from it.
+        let nbt = self.loot_reads_nbt().then(|| {
+            let uuid = self.uuid_for(stand.id);
+            let raw = self.persist.raw.get(&stand.id);
+            let mut nbt = horizon_client::entity_nbt::armor_stand_to_nbt(stand, uuid, raw);
+            self.save_portal_cooldown(stand.id, &mut nbt);
+            self.put_landed_projectile_passengers(&mut nbt, stand.id);
+            super::commands::without_id(nbt)
+        });
         let dying = super::creatures::DyingDrops {
             entity: stand.id,
             kind: "minecraft:armor_stand",
@@ -726,6 +740,12 @@ impl Game<'_> {
                             .as_ref()
                             .map(|n| horizon_client::scoreboard::component_tag(&n.component())),
                         custom_data: self.custom_data_of(super::commands::Target::Stand(stand.id)),
+                        effects: horizon_client::mobs::drops::loot_effects(
+                            &stand.effects,
+                            &stand.ambient_effects,
+                            &stand.hidden_effects,
+                        ),
+                        nbt: nbt.clone(),
                         ..horizon_world::loot::LootEntity::new("minecraft:armor_stand")
                     },
                     origin: Some([stand.position.x, stand.position.y, stand.position.z]),
@@ -1039,6 +1059,45 @@ impl Game<'_> {
             })
             .collect()
     }
+    /// `LivingEntity.getAttributeValue` of armor stand `id`.
+    pub(in crate::game) fn stand_attribute(&self, id: u32, name: &str) -> Option<f64> {
+        let stand = self.armor_stands.iter().find(|a| a.id == id)?;
+        stand.live.read(
+            &self.motion.attributes,
+            "minecraft:armor_stand",
+            name,
+            horizon_world::attribute_map::ValueKind::Computed,
+            Vec::new,
+        )
+    }
+    /// `LivingEntity.knockback` for armor stand `id` after a player's hit: the full entry for
+    /// the weapon's own push (`from_effect`), the short one for a sweep's.
+    pub(in crate::game) fn player_knocks_stand(
+        &mut self,
+        id: u32,
+        strength: f64,
+        (x, z): (f64, f64),
+        from_effect: bool,
+    ) {
+        let attack = self.attack_of(self.own_entity_id());
+        let source = horizon_client::health::HurtSource {
+            damage_type: "minecraft:player_attack",
+            causing: attack.attacker,
+            direct: attack.attacker,
+            position: None,
+        };
+        let pushed = horizon_client::health::Hurting::ArmorStand(id as i32, source);
+        let mut knock = horizon_client::health::Knock { strength, x, z };
+        let level = crate::game::entity::damage_level_of!(self, &attack);
+        let canceled = if from_effect {
+            level.knockback_canceled(pushed, &mut knock)
+        } else {
+            level.through_short_knockback(|level| level.knockback_canceled(pushed, &mut knock))
+        };
+        if !canceled {
+            self.knock_armor_stand(id, knock);
+        }
+    }
     /// The end of `LivingEntity.knockback` for armor stand `id`, with what the native hook
     /// left of the push: its `knockback_resistance` (netherite it wears) scales the strength,
     /// then the stand keeps half its motion and takes the push, upward too when on the ground.
@@ -1047,19 +1106,8 @@ impl Game<'_> {
         id: u32,
         knock: horizon_client::health::Knock,
     ) {
-        let catalog = self.motion.attributes.clone();
-        let Some(a) = self.armor_stands.iter().find(|a| a.id == id) else {
-            return;
-        };
-        let resistance = a
-            .live
-            .read(
-                &catalog,
-                "minecraft:armor_stand",
-                "minecraft:knockback_resistance",
-                horizon_world::attribute_map::ValueKind::Computed,
-                Vec::new,
-            )
+        let resistance = self
+            .stand_attribute(id, "minecraft:knockback_resistance")
             .unwrap_or(0.0);
         let power = knock.strength * (1.0 - resistance);
         if power <= 0.0 {

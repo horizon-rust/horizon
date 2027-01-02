@@ -102,6 +102,36 @@ fn a_veto_corrects_the_player_and_a_pass_commits_the_report() {
     });
 }
 
+/// Vanilla's `handleMovePlayer` jumps as it takes the move: a STAB (Lunge) behind it sends the jump's velocity. With
+/// a mod that hears moves, the jump ran a tick late and the lunger was sent more upward speed than vanilla's.
+#[test]
+#[ignore = "daily"]
+fn a_heard_jump_reaches_the_server_copy_at_once() {
+    let mods = vec![mod_api::ModEntry::new(
+        "wall",
+        Box::new(Wall(Heard::default())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_guests(|game| {
+            hold(game, 13, [3.0, 64.42, 5.0], 0.0);
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.update_guest(13, |g| {
+                g.on_ground = true;
+                if let Some(pending) = g.pending_move.as_mut() {
+                    pending.report.flags = 0;
+                }
+            });
+            game.lan_heard_move(13);
+            let up = game
+                .as_guest(13, |g| g.player.as_ref().map(|p| p.velocity.y))
+                .flatten()
+                .unwrap();
+            assert!((up - 0.42).abs() < 1e-6, "{up}");
+        });
+    });
+}
+
 /// Records each report and rules on it the same way every time.
 struct Ruling(Heard, Flow);
 

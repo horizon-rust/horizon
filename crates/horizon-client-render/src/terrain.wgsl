@@ -84,9 +84,9 @@ override SPRITE_SPLIT: u32 = 2048u;
 // branch never taken costs Apple GPUs ~15% of a solid pixel's time (gfx.rs's
 // `SolidPipeline`).
 override HDR_LIGHTING: bool = true;
-// Whether the vertex shaders look for emissive overlays: OpenGL's go without until a pack or a
-// mod has some, since old Intel drivers run the loop very slowly even with an empty table
-// (native_emissive.rs's `wanted`).
+// Whether the shaders look for emissive overlays: they go without until a pack or a mod has
+// some (native_emissive.rs's `wanted`). Old Intel drivers run the vertex loop very slowly even
+// with an empty table, and Apple GPUs pay for the overlay's branch in every solid pixel.
 override EMISSIVE_LAYERS: bool = true;
 // A sprite sampled with the given gradients, from whichever array holds its layer.
 fn sprite_grad(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
@@ -296,6 +296,44 @@ fn from_wire(w: TerrainWire) -> TerrainOut {
     return TerrainOut(w.clip, w.c.xy, w.e.x, w.a, w.c.z, w.c.w, w.e.y, w.e.z,
         w.b.xyz, w.b.w, w.d, w.e.w);
 }
+// `TerrainWire` for the two solid passes (`opaque_quad`), without what they don't read. Apple's
+// GPUs write what each corner sends to memory and read it back tile by tile before any pixel is
+// shaded, so every value left out is time saved: on an M5 at 1080p and render distance 12 a
+// frame took 11 to 20% less GPU time.
+// The opaque pass's (`fs_opaque_lean`): never cut out, never fading.
+struct OpaqueWire {
+    @builtin(position) clip: vec4<f32>,
+    // The colour without its alpha, and `visibility`.
+    @location(0) a: vec4<f32>,
+    // `uv`, `spherical` and `cylindrical`.
+    @location(1) c: vec4<f32>,
+    // `layer` (16 bits) with `emission` above it, and `emissive_layer`.
+    @location(2) @interpolate(flat) e: vec2<u32>,
+}
+fn to_opaque(o: TerrainOut) -> OpaqueWire {
+    return OpaqueWire(o.clip, vec4(o.color.rgb, o.visibility),
+        vec4(o.uv, o.spherical, o.cylindrical), vec2(o.layer | (o.emission << 16u), o.emissive_layer));
+}
+fn from_opaque(w: OpaqueWire) -> TerrainOut {
+    return TerrainOut(w.clip, w.c.xy, w.e.x & 0xffffu, vec4(w.a.xyz, 1.0), w.c.z, w.c.w,
+        w.e.x >> 16u, 0u, vec3(0.0), w.a.w, 0.0, w.e.y);
+}
+// The cutout pass's in a frame where nothing fades (`fs_cutout_whole`, `SolidPipeline::whole`).
+struct CutoutWire {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) a: vec4<f32>,
+    @location(1) c: vec4<f32>,
+    @location(2) visibility: f32,
+    @location(3) @interpolate(flat) e: vec2<u32>,
+}
+fn to_cutout(o: TerrainOut) -> CutoutWire {
+    return CutoutWire(o.clip, o.color, vec4(o.uv, o.spherical, o.cylindrical), o.visibility,
+        vec2(o.layer | (o.emission << 16u), o.emissive_layer));
+}
+fn from_cutout(w: CutoutWire) -> TerrainOut {
+    return TerrainOut(w.clip, w.c.xy, w.e.x & 0xffffu, w.a, w.c.z, w.c.w, w.e.x >> 16u, 0u,
+        vec3(0.0), w.visibility, 0.0, w.e.y);
+}
 // Whether a fading tile or section leaves this pixel out (gfx/lod.rs's
 // `fade_code`, `fade_out_code`). It fades in, or out, chunk by chunk: each
 // column of its own grid (`local`, the tile-relative position: 16 blocks,
@@ -462,9 +500,9 @@ fn left_out() -> TerrainOut {
 @vertex fn vs_terrain_opaque(
     @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>,
-    @location(5) origin: vec4<f32>) -> TerrainWire {
-    if !opaque_quad(layer, origin.w) { return to_wire(left_out()); }
-    return to_wire(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
+    @location(5) origin: vec4<f32>) -> OpaqueWire {
+    if !opaque_quad(layer, origin.w) { return to_opaque(left_out()); }
+    return to_opaque(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
         origin.w));
 }
 @vertex fn vs_terrain_cutout(
@@ -473,6 +511,14 @@ fn left_out() -> TerrainOut {
     @location(5) origin: vec4<f32>) -> TerrainWire {
     if opaque_quad(layer, origin.w) { return to_wire(left_out()); }
     return to_wire(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
+        origin.w));
+}
+@vertex fn vs_terrain_cutout_whole(
+    @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
+    @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>,
+    @location(5) origin: vec4<f32>) -> CutoutWire {
+    if opaque_quad(layer, origin.w) { return to_cutout(left_out()); }
+    return to_cutout(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
         origin.w));
 }
 @vertex fn vs_terrain_flat_opaque(
@@ -951,10 +997,10 @@ fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
     return to_wire(corner_vertex(section_corner(vertex).c, origin));
 }
 @vertex fn vs_section_opaque(@builtin(vertex_index) vertex: u32,
-    @location(5) origin: vec4<f32>) -> TerrainWire {
+    @location(5) origin: vec4<f32>) -> OpaqueWire {
     let s = section_corner(vertex);
-    if !opaque_quad(corner_layer(s.c), origin.w) { return to_wire(left_out()); }
-    return to_wire(corner_vertex(s.c, origin));
+    if !opaque_quad(corner_layer(s.c), origin.w) { return to_opaque(left_out()); }
+    return to_opaque(corner_vertex(s.c, origin));
 }
 @vertex fn vs_section_cutout(@builtin(vertex_index) vertex: u32,
     @location(5) origin: vec4<f32>) -> TerrainWire {
@@ -962,22 +1008,34 @@ fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
     if opaque_quad(corner_layer(s.c), origin.w) { return to_wire(left_out()); }
     return to_wire(corner_vertex(s.c, origin));
 }
+@vertex fn vs_section_cutout_whole(@builtin(vertex_index) vertex: u32,
+    @location(5) origin: vec4<f32>) -> CutoutWire {
+    let s = section_corner(vertex);
+    if opaque_quad(corner_layer(s.c), origin.w) { return to_cutout(left_out()); }
+    return to_cutout(corner_vertex(s.c, origin));
+}
 @vertex fn vs_section_flat(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
     let origin = slot_origins[block_slots[s.slot >> 6u]];
     return to_wire(corner_vertex(s.c, origin));
 }
-@vertex fn vs_section_flat_opaque(@builtin(vertex_index) vertex: u32) -> TerrainWire {
+@vertex fn vs_section_flat_opaque(@builtin(vertex_index) vertex: u32) -> OpaqueWire {
     let s = section_corner(vertex);
     let origin = slot_origins[block_slots[s.slot >> 6u]];
-    if !opaque_quad(corner_layer(s.c), origin.w) { return to_wire(left_out()); }
-    return to_wire(corner_vertex(s.c, origin));
+    if !opaque_quad(corner_layer(s.c), origin.w) { return to_opaque(left_out()); }
+    return to_opaque(corner_vertex(s.c, origin));
 }
 @vertex fn vs_section_flat_cutout(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
     let origin = slot_origins[block_slots[s.slot >> 6u]];
     if opaque_quad(corner_layer(s.c), origin.w) { return to_wire(left_out()); }
     return to_wire(corner_vertex(s.c, origin));
+}
+@vertex fn vs_section_flat_cutout_whole(@builtin(vertex_index) vertex: u32) -> CutoutWire {
+    let s = section_corner(vertex);
+    let origin = slot_origins[block_slots[s.slot >> 6u]];
+    if opaque_quad(corner_layer(s.c), origin.w) { return to_cutout(left_out()); }
+    return to_cutout(corner_vertex(s.c, origin));
 }
 fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
     light: vec2<u32>, origin: vec3<f32>, w: f32) -> TerrainOut {
@@ -1064,9 +1122,22 @@ struct TerrainMsaa {
     let mask = cutout_coverage(s.color.a, (in.layer & 0x8000u) != 0u);
     return TerrainMsaa(solid_finish(in, s.texel, s.color, s.du, s.dv), mask);
 }
+// `fs_solid` for the cutout pass's leaner corners.
+@fragment fn fs_cutout_whole(wire: CutoutWire) -> @location(0) vec4<f32> {
+    let in = from_cutout(wire);
+    return solid_color(in);
+}
 // `fs_solid` for the opaque pass (`opaque_quad`): no fade, no cutout, no discard.
+@fragment fn fs_opaque_lean(wire: OpaqueWire) -> @location(0) vec4<f32> {
+    let in = from_opaque(wire);
+    return opaque_color(in);
+}
+// The same where the corners come as `TerrainWire` (terrain_mesh.wgsl).
 @fragment fn fs_opaque(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
+    return opaque_color(in);
+}
+fn opaque_color(in: TerrainOut) -> vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
     let texel = sprite_at(in.uv, in.layer & 0x7fffu, du, dv);
@@ -1157,7 +1228,7 @@ fn solid_finish_at(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>, du: vec2<
             }
         }
     }
-    if in.emissive_layer != 0xffffffffu {
+    if EMISSIVE_LAYERS && in.emissive_layer != 0xffffffffu {
         // The high bit: an OptiFine overlay, drawn cutout (opaque where alpha >= 0.1).
         var mask = sprite_at(in.uv, in.emissive_layer & 0x7fffffffu, du, dv);
         if (in.emissive_layer & 0x80000000u) != 0u {

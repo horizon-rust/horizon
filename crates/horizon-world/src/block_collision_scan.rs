@@ -89,6 +89,12 @@ pub trait BlockCollisionWorld {
     fn missing_chunks_stay_missing(&self) -> bool {
         false
     }
+    /// Whether a far move may leave out the blocks away from its path and ask others again: no shape
+    /// reaches more than two blocks out of its cell, and asking for one has no effect anybody sees.
+    /// False, the default, reads every block of the box the move sweeps once, in vanilla's order.
+    fn far_moves_read_their_path(&self) -> bool {
+        false
+    }
     /// Whether `block`'s collision shape is the unit cube under every context, so a scan may
     /// build it without asking for it. False, the default, asks.
     fn is_full_cube(&self, _block: CollisionBlock) -> bool {
@@ -362,6 +368,9 @@ pub struct BlockCollisionScan<'w, 'c, W: BlockCollisionWorld> {
     /// Block position of the `cursor` cell, advanced with it instead of
     /// rebuilt from `start` at every cell.
     pos: BlockPos,
+    /// The first and last cell of each axis that lie on the box's outer layer, counted from
+    /// `start`; `usize::MAX` for a layer the cursor's window leaves out.
+    edges: [[usize; 2]; 3],
     /// Outer-layer count of the `cursor` cell's y and z coordinates: constant
     /// along a row, so a cell's kind is this plus its x outer flag.
     row_outer: usize,
@@ -402,6 +411,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             CellError::TooLarge => CollisionScanError::TooLarge,
         })?;
         let missing_stays = world.missing_chunks_stay_missing();
+        let edges = sizes.map(|size| [0, size as usize - 1]);
         Ok(Self {
             world,
             context,
@@ -413,6 +423,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             index: 0,
             cursor: [0; 3],
             pos: start,
+            edges,
             row_outer: 2,
             section_y: start.y >> 4,
             chunk_z: start.z >> 4,
@@ -424,6 +435,85 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             sections_next: 0,
             missing_stays,
             failed: false,
+        })
+    }
+
+    /// A scan of `bounds` that visits only its cells within one cell of the cells a scan of
+    /// `part` visits: in the same order, and with the same answer for each of them. None when
+    /// `part` leaves no cell, or the cells pass the integer range.
+    pub(crate) fn within(
+        world: &'w mut W,
+        context: CollisionContext<'c>,
+        bounds: Aabb,
+        part: Aabb,
+    ) -> Result<Option<Self>, CollisionScanError<W::Error>> {
+        let mut scan = Self::new(world, context, bounds, false, usize::MAX)?;
+        let Ok((part_start, part_sizes, _)) = cells(part) else {
+            return Ok(None);
+        };
+        let axes = [
+            (scan.start.x, part_start.x),
+            (scan.start.y, part_start.y),
+            (scan.start.z, part_start.z),
+        ];
+        let mut first = [0; 3];
+        for (i, (whole, part)) in axes.into_iter().enumerate() {
+            let size = scan.sizes[i] as i64;
+            let lo = (i64::from(part) - 1 - i64::from(whole)).max(0);
+            let hi = (i64::from(part) + i64::from(part_sizes[i]) - i64::from(whole)).min(size - 1);
+            if lo > hi || i64::from(whole) + size > i64::from(i32::MAX) {
+                return Ok(None);
+            }
+            let place = |cell: i64| {
+                if (lo..=hi).contains(&cell) {
+                    (cell - lo) as usize
+                } else {
+                    usize::MAX
+                }
+            };
+            scan.edges[i] = [place(0), place(size - 1)];
+            scan.sizes[i] = (hi - lo + 1) as usize;
+            first[i] = lo as i32;
+        }
+        scan.start = scan.start.offset(first[0], first[1], first[2]);
+        scan.count = scan.sizes.iter().product();
+        scan.move_to([0; 3]);
+        Ok(Some(scan))
+    }
+
+    /// Put the cursor on a cell counted from `start`.
+    fn move_to(&mut self, cell: [usize; 3]) {
+        let [x, y, z] = cell;
+        self.index = (z * self.sizes[1] + y) * self.sizes[0] + x;
+        self.cursor = cell;
+        self.pos = self.start.offset(x as i32, y as i32, z as i32);
+        self.row_outer =
+            usize::from(self.edges[1].contains(&y)) + usize::from(self.edges[2].contains(&z));
+        self.section_y = self.pos.y >> 4;
+        self.chunk_z = self.pos.z >> 4;
+    }
+
+    /// Whether a block of the scan collides that comes after `place` in the cursor's order.
+    pub(crate) fn any_after(
+        &mut self,
+        place: BlockPos,
+    ) -> Result<bool, CollisionScanError<W::Error>> {
+        let order = |p: BlockPos| (p.z, p.y, p.x);
+        let cell = [
+            (place.x, self.start.x),
+            (place.y, self.start.y),
+            (place.z, self.start.z),
+        ]
+        .map(|(at, start)| usize::try_from(i64::from(at) - i64::from(start)).unwrap_or(usize::MAX));
+        if (0..3).all(|i| cell[i] < self.sizes[i]) {
+            self.move_to(cell);
+        }
+        self.for_each_position(|p| {
+            if order(p) > order(place) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         })
     }
 
@@ -528,7 +618,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
     /// wraps, with `pos` and the row-cached facts following.
     #[inline]
     fn next_row(&mut self) {
-        let [_width, height, depth] = self.sizes;
+        let height = self.sizes[1];
         self.cursor[0] = 0;
         self.pos.x = self.start.x;
         self.cursor[1] += 1;
@@ -538,12 +628,10 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             self.pos.y = self.start.y;
             self.cursor[2] += 1;
             self.pos.z = self.pos.z.wrapping_add(1);
-            self.row_outer = 1 + usize::from(self.cursor[2] == depth - 1);
             self.chunk_z = self.pos.z >> 4;
-        } else {
-            self.row_outer = usize::from(self.cursor[1] == height - 1)
-                + usize::from(self.cursor[2] == 0 || self.cursor[2] == depth - 1);
         }
+        self.row_outer = usize::from(self.edges[1].contains(&self.cursor[1]))
+            + usize::from(self.edges[2].contains(&self.cursor[2]));
         self.section_y = self.pos.y >> 4;
     }
 
@@ -568,6 +656,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
         &mut self,
     ) -> Result<Option<(BlockPos, CollisionBlock)>, CollisionScanError<W::Error>> {
         let width = self.sizes[0];
+        let [first_x, last_x] = self.edges[0];
         // Cells are visited while the budget lasts: running out is the same
         // VisitBudget the per-cell check returned, now without asking twice
         // (against count and budget) at every cell.
@@ -586,7 +675,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             }
             // How many of the cell's three coordinates lie on the box's outer layer:
             // the row's y/z count, cached at the row change, plus this cell's x.
-            let kind = row_outer + usize::from(rel_x == 0 || rel_x == width - 1);
+            let kind = row_outer + usize::from(rel_x == first_x || rel_x == last_x);
             if kind == 3 {
                 continue;
             }

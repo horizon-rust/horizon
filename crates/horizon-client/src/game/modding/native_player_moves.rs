@@ -31,6 +31,19 @@ impl Game<'_> {
         }
     }
 
+    /// `lan_player_move` and, as `handleMovePlayer` does, the jump of a committed move at once: a STAB behind the
+    /// move reads the server copy's velocity. Not for a dormant bot's move, whose jump the hub counts itself.
+    pub(in crate::game) fn lan_heard_move(&mut self, conn: u32) {
+        self.lan_player_move(conn);
+        let jump = self
+            .lan
+            .as_mut()
+            .and_then(|host| host.hub.take_ruled_jump(conn));
+        if let Some((from, yaw)) = jump {
+            self.guest_jump(conn, from, yaw);
+        }
+    }
+
     /// The hub holds guest `conn`'s movement report: the mods hear it with the player's state
     /// swapped in and nothing of the hub borrowed, then the hub commits it or drops it and
     /// corrects the client. A report the hub no longer holds (the player left or was teleported

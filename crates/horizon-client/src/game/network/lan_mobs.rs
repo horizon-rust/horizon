@@ -3,7 +3,7 @@
 use super::Game;
 use horizon_client::{
     mobs::{MobEvent, PlayerView, Who},
-    projectiles::{Hit, Projectile},
+    projectiles::{Hit, Projectile, ProjectileKind},
 };
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_gameplay::lan::mobs as gp;
@@ -113,6 +113,7 @@ impl Game<'_> {
             m.flying_speed = g.abilities.flying_speed;
             m.fall_flying = g.fall_flying;
             m.client_loaded = g.client_loaded() && !g.restart_protected();
+            m.changing_dimension = g.changing_dimension;
             m.collision_exclusions.clone_from(&g.collision_exclusions);
         }
         let (position_yaw, selected) = ((g.yaw, g.pitch), g.selected);
@@ -384,6 +385,17 @@ impl Game<'_> {
                 };
                 let _ = g.projectile_hit(p, hit);
             });
+            // `ServerPlayer.die` runs inside the hurt: a shot that explodes next finds the
+            // player's drops in the level. Inside another player's turn the death waits for the
+            // victim's own tick: the killer's score needs a turn of its own.
+            if matches!(
+                p.kind,
+                ProjectileKind::LargeFireball { .. } | ProjectileKind::WitherSkull { .. }
+            ) && self.lan_acting.is_none()
+                && let Some(gi) = self.guest_index(conn)
+            {
+                self.guest_die(gi, conn);
+            }
         }
         conn.is_some()
     }

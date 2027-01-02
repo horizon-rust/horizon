@@ -1,5 +1,5 @@
 //! Accepted melee hits on special targets and their shared attacker tail.
-use super::{dragon::Hurt, minecarts::CartHit, *};
+use super::{commands::Target, dragon::Hurt, minecarts::CartHit, *};
 use horizon_client::mobs::DamageKind;
 
 impl Game<'_> {
@@ -19,6 +19,35 @@ impl Game<'_> {
                 player.velocity.z *= horizon_client::attack_strength::ATTACKER_SLOWDOWN;
             }
             self.stop_sprint_after_extra_knockback();
+        }
+    }
+    /// `Player.causeExtraKnockback`'s `Entity.push` on a target that is no `LivingEntity`.
+    pub(super) fn extra_push(&self, knockback: f32) -> Vec3 {
+        let (x, z) = self.extra_knockback_direction();
+        Vec3::new(
+            f64::from(-(x as f32) * knockback),
+            0.1,
+            f64::from(-(z as f32) * knockback),
+        )
+    }
+    /// `EnchantmentHelper.doPostAttackEffects` on a target that is no mob or player: the
+    /// `minecraft:ignite` of the player's `weapon` (Fire Aspect) burns it.
+    pub(super) fn weapon_ignites(
+        &mut self,
+        weapon: &ItemStack,
+        target: Target,
+        kind: &str,
+        at: Vec3,
+    ) {
+        // 1.8.9's stands, boats and minecarts do not catch fire from a hit.
+        if self.legacy_rules() {
+            return;
+        }
+        let mut random = self.world.random.clone();
+        let seconds = self.ignite_seconds_on(weapon, kind, Some([at.x, at.y, at.z]), &mut random);
+        self.world.random = random;
+        if seconds > 0.0 {
+            self.ignite_target(target, (seconds * 20.0) as i16);
         }
     }
 
@@ -95,9 +124,6 @@ impl Game<'_> {
     }
 
     pub(super) fn strike_cart(&mut self, i: usize) -> bool {
-        let burning = self
-            .held()
-            .is_some_and(|s| s.enchantment_level("minecraft:fire_aspect") > 0);
         let area = self.carts[i].bounds();
         // Player.attack's full damage against the cart's entity type.
         let id = self.carts[i].id as i32;
@@ -112,6 +138,8 @@ impl Game<'_> {
             self.swing_arm();
             return true;
         }
+        // `Player.attack` takes `getWeaponItem()` before the hurt, whose hooks may change the hand.
+        let weapon = self.held().cloned();
         let sweep = self.sweep_before_hit(kind, false);
         let attacker = self.own_entity_id();
         let source = horizon_client::health::HurtSource {
@@ -125,13 +153,23 @@ impl Game<'_> {
         if !crate::game::entity::damage_level_of!(self, scoped).invulnerability_check(
             horizon_client::health::Hurting::Entity(id, kind, source),
             vanilla,
-        ) && self.hurt_cart_result(i, damage, self.creative, burning, CartHit::player())
+        ) && self.hurt_cart_result(i, damage, self.creative, false, CartHit::player())
             && damage > 0.0
         {
             self.set_player_hurt_target(None);
             let (knockback, _) =
                 self.extra_knockback(kind, Some([victim.x, victim.y, victim.z]), scale);
+            if knockback > 0.0
+                && let Some(i) = self.carts.iter().position(|c| c.id as i32 == id)
+            {
+                let push = self.extra_push(knockback);
+                self.carts
+                    .update(i, |c| c.velocity = c.velocity.add_vector(push));
+            }
             self.special_attack_slowdown(knockback);
+            if let Some(weapon) = &weapon {
+                self.weapon_ignites(weapon, Target::Cart(id as u32), kind, victim);
+            }
             self.special_attack_exhaustion();
         }
         self.vehicle_attack_sounds(area, sweep, magic.then_some(id));

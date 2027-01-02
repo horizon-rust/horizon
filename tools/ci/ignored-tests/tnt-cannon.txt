@@ -1,0 +1,1 @@
+horizon-client game::tnt_cannon_tests::a_cannons_shot_flies_as_vanillas lib daily resources

@@ -632,10 +632,10 @@ pub struct PlayerMotion {
     pub client_side: bool,
     /// The player's entity id (a guest's, set as its turn starts).
     pub entity_id: i32,
-    /// The player's client has loaded the world since its last respawn or
-    /// level change (`ServerGamePacketListenerImpl.hasClientLoaded`); a guest's
-    /// turn takes it from its connection.
+    /// The connection has finished loading after joining or respawning.
     pub client_loaded: bool,
+    /// The connection has yet to confirm a cross-level teleport.
+    pub changing_dimension: bool,
     /// `Entity.applyEffectsFromBlocks` runs after travel (always in the game;
     /// differential fixtures turn it off where their reference does).
     pub block_effects: bool,

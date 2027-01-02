@@ -498,6 +498,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         client_side,
         entity_id,
         client_loaded,
+        changing_dimension: _, // Only used for server-side damage.
         block_effects,
         hurt_log: _,
         attack_log: _,

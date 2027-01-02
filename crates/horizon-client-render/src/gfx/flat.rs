@@ -826,7 +826,7 @@ impl Flat {
                 &layout,
                 "Terrain solid opaque (flat)",
                 "vs_section_flat_opaque",
-                "fs_opaque",
+                "fs_opaque_lean",
                 back,
             );
             let cutout = solid(
@@ -1834,6 +1834,7 @@ impl Flat {
                     plain: pipeline_ref(layout, label, "", "", None, None, true),
                     hdr: None,
                     msaa: None,
+                    whole: None,
                 }
             };
         Self::new(

@@ -190,6 +190,9 @@ impl<W: BlockCollisionWorld> BlockCollisionWorld for EntityCollisions<'_, W> {
     fn missing_chunks_stay_missing(&self) -> bool {
         self.blocks.missing_chunks_stay_missing()
     }
+    fn far_moves_read_their_path(&self) -> bool {
+        self.blocks.far_moves_read_their_path()
+    }
     fn is_full_cube(&self, block: CollisionBlock) -> bool {
         self.blocks.is_full_cube(block)
     }
@@ -676,6 +679,14 @@ impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
     /// The resident columns do not change while a scan runs, and looking one up changes nothing.
     fn missing_chunks_stay_missing(&self) -> bool {
         true
+    }
+    /// Not when a mod listens to `powder_snow_walkable`: it hears every powder snow of the swept box.
+    fn far_moves_read_their_path(&self) -> bool {
+        self.binding.shapes_stay_near()
+            && (self
+                .subject
+                .is_none_or(|subject| subject.walkable.is_none())
+                || !mod_api::__private::listened(mod_api::HookId::PowderSnowWalkable))
     }
     fn is_full_cube(&self, block: CollisionBlock) -> bool {
         self.binding.is_full_cube(block.state)

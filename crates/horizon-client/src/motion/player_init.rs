@@ -153,6 +153,7 @@ impl PlayerMotion {
             client_side: false,
             entity_id: 0,
             client_loaded: true,
+            changing_dimension: false,
             block_effects: true,
             hurt_log: Vec::new(),
             attack_log: Vec::new(),

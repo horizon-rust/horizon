@@ -152,6 +152,9 @@ pub struct SolidPipeline {
     pub(super) hdr: Option<wgpu::RenderPipeline>,
     /// Its four-sample variant (`msaa::Msaa::built`).
     pub(super) msaa: Option<Box<SolidPipeline>>,
+    /// The cutout pass's for a frame where nothing fades: its corners send less
+    /// (terrain.wgsl's `CutoutWire`).
+    pub(super) whole: Option<Box<SolidPipeline>>,
 }
 
 impl SolidPipeline {
@@ -160,6 +163,13 @@ impl SolidPipeline {
         match &self.hdr {
             Some(lit) if hdr => lit,
             _ => &self.plain,
+        }
+    }
+    /// `get` for the cutout pass: `fades` when a section or tile of the frame is fading.
+    pub(super) fn cutout(&self, hdr: bool, fades: bool) -> &wgpu::RenderPipeline {
+        match &self.whole {
+            Some(whole) if !fades => whole.get(hdr),
+            _ => self.get(hdr),
         }
     }
 }

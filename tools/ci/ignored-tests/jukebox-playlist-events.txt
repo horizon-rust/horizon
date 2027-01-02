@@ -1,0 +1,5 @@
+# What a jukebox under a playlist container tells the listeners and the players around it.
+horizon-client game::jukebox::jukebox_tests::a_disc_loaded_under_a_playlist_chest_posts_no_block_change lib daily resources
+horizon-client game::jukebox::jukebox_tests::a_playing_jukebox_sends_its_notes_over_the_playlist_chest lib daily resources
+horizon-client game::jukebox::jukebox_tests::a_playlist_song_that_ends_is_heard_before_the_next_plays lib daily resources
+horizon-client game::jukebox::jukebox_tests::an_ejected_disc_is_followed_by_the_next_on_the_jukeboxs_tick lib daily resources

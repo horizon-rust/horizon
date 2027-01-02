@@ -83,6 +83,27 @@ fn a_bullet_hitting_a_block_sends_two_explosion_puffs_and_posts_entity_damage() 
     });
 }
 
+/// `LargeFireball.killFromHeight` explodes without `Projectile.onHit`, which posts the landing.
+#[test]
+#[ignore = "daily"]
+fn a_fireball_over_the_height_limit_explodes_without_landing() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let kind = ProjectileKind::LargeFireball { power: 1 };
+        game.spawn_mob_projectile(Projectile::new(kind, Vec3::new(0.5, 355.0, 0.5), None));
+
+        let posted = posted_by(|| game.tick_projectiles_now().unwrap());
+
+        assert!(game.creatures.projectiles.is_empty());
+        let heard = |event: &str| posted.iter().any(|(name, ..)| *name == event);
+        assert!(heard("minecraft:explode"), "{posted:?}");
+        assert!(!heard("minecraft:projectile_land"), "{posted:?}");
+    });
+}
+
 /// A bullet a player's blow knocks down (`hurtServer`) is destroyed too:
 /// `entity_damage` at the bullet.
 #[test]
