@@ -203,10 +203,7 @@ impl Game<'_> {
             // here, and leaves any standing wait alone otherwise.
             if who == Who::Player {
                 let uuid = self.connection_player_uuid(player);
-                horizon_client::mobs::piglin::set_guarded_anger_target(
-                    &mut self.mobs[at],
-                    uuid,
-                );
+                horizon_client::mobs::piglin::set_guarded_anger_target(&mut self.mobs[at], uuid);
             } else {
                 horizon_client::mobs::piglin::set_anger_target(
                     &mut self.mobs[at],
