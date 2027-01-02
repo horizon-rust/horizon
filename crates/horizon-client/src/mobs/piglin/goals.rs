@@ -28,15 +28,12 @@ pub fn register_piglin(m: &mut Mob) {
     // `PiglinAi.createIdleMovementBehaviors`.
     g.add(
         5,
-        IdleMovement::new(
-            m.id,
-            [
-                (IdleBehaviour::stroll(0.6), 2),
-                (visit(Species::Piglin), 2),
-                (walk_to_look_target(0.6, true), 2),
-                (IdleBehaviour::DoNothing, 1),
-            ],
-        )
+        IdleMovement::new([
+            (IdleBehaviour::stroll(0.6), 2),
+            (visit(Species::Piglin), 2),
+            (walk_to_look_target(0.6, true), 2),
+            (IdleBehaviour::DoNothing, 1),
+        ])
         .named("IdleMovement")
         .while_in(idle_or_avoid),
     );
@@ -179,17 +176,14 @@ pub fn register_brute(m: &mut Mob) {
     // keep a brute near the spot `initMemories` remembered for it.
     g.add(
         5,
-        IdleMovement::new(
-            m.id,
-            [
-                (IdleBehaviour::stroll(0.6), 2),
-                (visit(Species::Piglin), 2),
-                (visit(Species::PiglinBrute), 2),
-                (IdleBehaviour::StrollToHome(0.6), 2),
-                (IdleBehaviour::StrollAroundHome(0.6), 2),
-                (IdleBehaviour::DoNothing, 1),
-            ],
-        )
+        IdleMovement::new([
+            (IdleBehaviour::stroll(0.6), 2),
+            (visit(Species::Piglin), 2),
+            (visit(Species::PiglinBrute), 2),
+            (IdleBehaviour::StrollToHome(0.6), 2),
+            (IdleBehaviour::StrollAroundHome(0.6), 2),
+            (IdleBehaviour::DoNothing, 1),
+        ])
         .while_in(idle_or_avoid),
     );
     g.add(6, LookAtPlayer::new(8.0));
@@ -587,7 +581,7 @@ pub fn register_hoglin(m: &mut Mob) {
     // `HoglinAi.createIdleMovementBehaviors`.
     g.add(
         5,
-        IdleMovement::new(m.id, hoglin_idle_movement())
+        IdleMovement::new(hoglin_idle_movement())
             .named("IdleMovement")
             .while_in(idle_or_avoid),
     );
@@ -609,7 +603,7 @@ pub fn register_zoglin(m: &mut Mob) {
     // `Zoglin.initIdleActivity`.
     g.add(
         5,
-        IdleMovement::new(m.id, hoglin_idle_movement()).while_in(idle_or_avoid),
+        IdleMovement::new(hoglin_idle_movement()).while_in(idle_or_avoid),
     );
     g.add(6, LookAtPlayer::new(8.0));
     m.ai.targets.add(1, HurtByTarget::new());

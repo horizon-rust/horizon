@@ -92,7 +92,7 @@ fn a_brute_waits_between_its_walks_about_home() {
                 let mut test_level = crate::health::TestLevel::new(3);
                 let mut events = Vec::new();
                 let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some(home));
-                let mut goal = IdleMovement::new(3, [(behaviour, 1)]);
+                let mut goal = IdleMovement::new([(behaviour, 1)]);
                 for (time, goes) in [(0, true), (wait, false), (wait + 1, true)] {
                     w.game_time = 1000 + time;
                     let mut cx = Cx {
@@ -114,7 +114,7 @@ fn a_brute_waits_between_its_walks_about_home() {
                 events: &mut events,
             };
             let mut away = brute(Vec3::new(0.5, 0.0, 0.5), Some([6, 0, 0]));
-            let mut goal = IdleMovement::new(3, [(IdleBehaviour::StrollAroundHome(0.6), 1)]);
+            let mut goal = IdleMovement::new([(IdleBehaviour::StrollAroundHome(0.6), 1)]);
             assert!(!goal.can_use(&mut away, &mut cx));
         }),
         "vanilla data is missing"

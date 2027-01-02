@@ -431,19 +431,16 @@ fn generic(m: &mut Mob) {
             g.add(4, FollowParent::new(1.25));
             g.add(
                 5,
-                IdleMovement::new(
-                    m.id,
-                    [
-                        (IdleBehaviour::stroll(1.0), 2),
-                        (
-                            IdleBehaviour::Walk(Box::new(crate::mobs::goat::WalkToLookTarget {
-                                target_block: None,
-                            })),
-                            2,
-                        ),
-                        (IdleBehaviour::DoNothing, 1),
-                    ],
-                ),
+                IdleMovement::new([
+                    (IdleBehaviour::stroll(1.0), 2),
+                    (
+                        IdleBehaviour::Walk(Box::new(crate::mobs::goat::WalkToLookTarget {
+                            target_block: None,
+                        })),
+                        2,
+                    ),
+                    (IdleBehaviour::DoNothing, 1),
+                ]),
             );
             g.add(6, LookAtPlayer::new(6.0));
             // No RandomLookAround: GoatAi's idle list has none (its only

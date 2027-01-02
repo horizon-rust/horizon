@@ -51,7 +51,6 @@ fn idle_brain_mobs_set_off_at_once() {
                     ("ram_cooldown_ticks", 600, i64::MAX),
                     ("long_jump_cooling_down", 600, i64::MAX),
                 ];
-                crate::mobs::ai::register(&mut m);
                 let mut test_level = crate::health::TestLevel::new(i64::from(id));
                 let mut events = Vec::new();
                 let mut cx = Cx {
@@ -81,13 +80,10 @@ fn a_pause_begun_during_the_walk_outlasts_it() {
         for waits_for_walk in [false, true] {
             let mut m = Mob::new(1, kind.clone(), Vec3::new(0.5, 64.0, 0.5), 0.0);
             m.on_ground = true;
-            let mut goal = IdleMovement::new(
-                1,
-                [
-                    (IdleBehaviour::stroll(0.4), 1),
-                    (IdleBehaviour::DoNothing, 1),
-                ],
-            );
+            let mut goal = IdleMovement::new([
+                (IdleBehaviour::stroll(0.4), 1),
+                (IdleBehaviour::DoNothing, 1),
+            ]);
             if waits_for_walk {
                 goal = goal.waiting_for_walk();
             }
@@ -133,7 +129,6 @@ fn a_later_goal_runs_during_the_pauses() {
             let kind = Arc::new(types.types[&format!("minecraft:{name}")].clone());
             let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
             m.on_ground = true;
-            crate::mobs::ai::register(&mut m);
             let mut goals = std::mem::take(&mut m.ai.goals);
             let spot = |m: &mut Mob, _: &mut Cx| Some([m.position.x + 3.0, 64.0, 0.5]);
             goals.add(9, Stroll::new(1.0).position(spot).named("mod"));

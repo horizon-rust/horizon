@@ -78,10 +78,8 @@ pub struct IdleMovement {
     sink: Sink,
 }
 impl IdleMovement {
-    /// The shuffle has a random of its own (`ShufflingList.random`), seeded from the
-    /// mob's id as `RandomSupport.generateUniqueSeed` spreads its counter: near seeds
-    /// would give mobs that spawn together the same first draws.
-    pub fn new(mob: u32, behaviours: impl IntoIterator<Item = (IdleBehaviour, i32)>) -> Self {
+    /// The shuffle has a random of its own (`ShufflingList.random`).
+    pub fn new(behaviours: impl IntoIterator<Item = (IdleBehaviour, i32)>) -> Self {
         Self {
             entries: behaviours
                 .into_iter()
@@ -93,7 +91,7 @@ impl IdleMovement {
                     walking: false,
                 })
                 .collect(),
-            random: LegacyRandom::new(i64::from(mob).wrapping_mul(1_181_783_497_276_652_981)),
+            random: crate::random_source::create(),
             label: "Stroll",
             active: |_| true,
             waits_for_walk: false,
@@ -133,9 +131,7 @@ impl IdleMovement {
             .entries
             .iter_mut()
             .position(|e| match &mut e.behaviour {
-                IdleBehaviour::Stroll(..) => {
-                    !walking && !crate::mobs::riders::mob_controlled(m, cx.w)
-                }
+                IdleBehaviour::Stroll(..) => !walking,
                 IdleBehaviour::StrollToHome(_) => home_within(m, 100.0).is_some(),
                 IdleBehaviour::StrollAroundHome(_) => home_within(m, 5.0).is_some(),
                 IdleBehaviour::Walk(goal) => !walking && goal.can_use(m, cx),
@@ -250,9 +246,6 @@ impl Goal for IdleMovement {
         let walks = match self.running {
             Running::Pause => false,
             Running::Stroll => {
-                if crate::mobs::riders::mob_controlled(m, cx.w) {
-                    self.walk = None;
-                }
                 self.sink.tick(m, cx, &mut self.walk);
                 self.walk.is_some()
             }
@@ -274,10 +267,12 @@ impl Goal for IdleMovement {
         if let Some(goal) = self.walking_goal() {
             goal.tick(m, cx);
         }
-        if self.running != Running::Pause && !self.waits_for_walk && !self.paused(m) {
-            if let Some(i) = self.run_one(m, cx) {
-                self.set_off(i, m, cx);
-            }
+        if self.running != Running::Pause
+            && !self.waits_for_walk
+            && !self.paused(m)
+            && let Some(i) = self.run_one(m, cx)
+        {
+            self.set_off(i, m, cx);
         }
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {

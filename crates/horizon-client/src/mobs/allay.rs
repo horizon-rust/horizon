@@ -258,14 +258,11 @@ pub fn register(m: &mut Mob) {
     let to_look_target = super::piglin::WalkToLookTarget::new(1.0, false).within(6.0);
     g.add(
         4,
-        IdleMovement::new(
-            m.id,
-            [
-                (IdleBehaviour::fly(1.0), 2),
-                (IdleBehaviour::Walk(Box::new(to_look_target)), 2),
-                (IdleBehaviour::DoNothing, 1),
-            ],
-        )
+        IdleMovement::new([
+            (IdleBehaviour::fly(1.0), 2),
+            (IdleBehaviour::Walk(Box::new(to_look_target)), 2),
+            (IdleBehaviour::DoNothing, 1),
+        ])
         .named("RandomStroll"),
     );
     g.add(5, LookAtPlayer::new(6.0));

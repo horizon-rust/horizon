@@ -72,20 +72,17 @@ pub fn register(m: &mut Mob) {
     g.add(4, Idle(BabyFollowAdult::default()));
     g.add(
         5,
-        IdleMovement::new(
-            m.id,
-            [
-                (IdleBehaviour::stroll(1.0), 1),
-                (
-                    IdleBehaviour::Walk(Box::new(WalkToLookTarget {
-                        speed: 1.0,
-                        target_block: None,
-                    })),
-                    1,
-                ),
-                (IdleBehaviour::DoNothing, 1),
-            ],
-        )
+        IdleMovement::new([
+            (IdleBehaviour::stroll(1.0), 1),
+            (
+                IdleBehaviour::Walk(Box::new(WalkToLookTarget {
+                    speed: 1.0,
+                    target_block: None,
+                })),
+                1,
+            ),
+            (IdleBehaviour::DoNothing, 1),
+        ])
         .waiting_for_walk()
         .while_in(idle),
     );
