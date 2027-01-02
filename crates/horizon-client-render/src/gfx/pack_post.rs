@@ -537,7 +537,7 @@ struct Pass {
     no_depth_write: Option<Slot<wgpu::RenderPipeline>>,
     text_offset: Option<Slot<wgpu::RenderPipeline>>,
     /// Optional `[depth_prepass, early_depth_shaded]` pipeline pair for opaque terrain programs
-    /// with `Statement::Kill` on Apple tiled GPUs. Both slots must be filled before use; if
+    /// with `Statement::Kill`. Both slots must be filled before use; if
     /// either is refused by the driver, `draw_terrain_part` falls back to `self.pipeline`.
     depth_prepass: Option<[Slot<wgpu::RenderPipeline>; 2]>,
     layout: wgpu::BindGroupLayout,
@@ -809,6 +809,9 @@ pub struct PackPost {
     /// Cached label for the shared solid+cutout render pass when `terrain` and `terrain_cutout`
     /// both exist (`solid` or `solid+cutout`), avoiding a per-frame allocation.
     shared_terrain_label: Option<String>,
+    /// Whether terrain with a `Pass::depth_prepass` takes it this frame, by measured GPU time.
+    /// `None` on Apple's tiled GPUs: always.
+    prepass_tune: Option<super::tune::Tune>,
     /// What draws translucent terrain (`gbuffers_water` or its fallback), after `deferred`.
     water: Option<Pass>,
     /// What draws the sky (`gbuffers_skybasic` or its fallback), before terrain, and its vertices.
@@ -989,6 +992,11 @@ pub struct PackPost {
     /// Copies the picture `final` drew at the world's size onto the window: no flip, it is
     /// already in the screen's rows.
     upscale: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    /// The same for a picture smaller than the window, as sharp as `sharpness` asks.
+    enlarge: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    /// The Upscaling Sharpness setting, 0..=1 (`set_sharpness`), and its uniform.
+    sharpness: f32,
+    sharpness_buffer: wgpu::Buffer,
     /// The picture `final` draws while the world's size is not the window's.
     final_target: Option<FinalTarget>,
     /// Frames in a row given up for want of video memory (`targets.rs`).
@@ -1077,6 +1085,15 @@ impl PackPost {
     #[cfg(test)]
     pub(super) fn recorded_mipmaps(&self) -> &[(String, usize)] {
         &self.recorded_mipmaps
+    }
+
+    /// The Upscaling Sharpness setting, 0..=1: how crisp a picture smaller than the window is
+    /// enlarged. At 0 it is stretched smoothly.
+    pub fn set_sharpness(&mut self, queue: &wgpu::Queue, sharpness: f32) {
+        if sharpness != self.sharpness {
+            self.sharpness = sharpness;
+            queue.write_buffer(&self.sharpness_buffer, 0, bytemuck::bytes_of(&sharpness));
+        }
     }
 
     /// The shared atlas's normal and specular paged maps (`paged_maps.rs`), which the programs
@@ -1350,6 +1367,12 @@ impl PackPost {
                 c.portal_groups.clear();
             }
         }
+    }
+
+    /// Whether a picture smaller than the window is enlarged at the Upscaling Sharpness: only
+    /// `final`'s is, a pack without one has colortex0 copied.
+    pub(super) fn enlarges(&self) -> bool {
+        self.passes.iter().any(|p| p.group == Group::Final)
     }
 
     /// Fixed pack requirements, independent of this frame's entities and cache key.

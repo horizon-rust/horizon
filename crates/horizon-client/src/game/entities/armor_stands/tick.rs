@@ -612,6 +612,15 @@ impl Game<'_> {
         let id = self.armor_stands[i].id;
         let saved = ["minecraft:on_fire", "minecraft:in_fire"]
             .map(|damage| self.saved_refuses_damage(id, damage, false));
+        let a = &self.armor_stands[i];
+        // Burning as the tick's block effects begin (after `baseTick`'s countdown).
+        let was_on_fire = a.fire_ticks > 1;
+        let near_campfire =
+            a.lit_campfires(&self.world, self.res.facts(), &self.pack.assets.registry) > 0;
+        // `LivingEntity.isInvulnerableTo`: Frost Walker boots refuse a campfire.
+        let refuses_campfire = near_campfire
+            && (self.saved_refuses_damage(id, "minecraft:campfire", false)
+                || self.stand_immune_to_damage(i, "minecraft:campfire", None));
         let tags = world_items!(self);
         let registry = &self.pack.assets.registry;
         let block_registries = &self.pack.block_registries;
@@ -621,10 +630,10 @@ impl Game<'_> {
             self.res.facts(),
             registry,
             |world, damage| {
-                let vanilla = if damage == "minecraft:on_fire" {
-                    saved[0]
-                } else {
-                    saved[1]
+                let vanilla = match damage {
+                    "minecraft:on_fire" => saved[0],
+                    "minecraft:campfire" => refuses_campfire,
+                    _ => saved[1],
                 };
                 let source = horizon_client::health::HurtSource {
                     damage_type: damage,
@@ -649,7 +658,7 @@ impl Game<'_> {
         }
         // Thawing and powder snow act on the stand whatever its key: a stand they touched
         // is not at rest.
-        loud |= self.armor_stand_powder_snow_tick(i, freezing_tick);
+        loud |= self.armor_stand_powder_snow_tick(i, freezing_tick, was_on_fire);
         // `LivingEntity.tick`, after `aiStep`: the glide count follows the flag.
         {
             let a = &mut self.armor_stands[i];
@@ -846,7 +855,20 @@ impl Game<'_> {
     /// `TicksFrozen` is its loaded tag's, as its `Air` is. Freeze damage needs
     /// nothing here: `ArmorStand.hurtServer` ignores it. True when the stand was in snow or
     /// frozen, a tick that is not a fixed point (see `stand_rest_key`).
-    fn armor_stand_powder_snow_tick(&mut self, i: usize, freezing_tick: bool) -> bool {
+    ///
+    /// Before that, what puts a fire out (`EXTINGUISH`, then `isInRain`) puts out a burning
+    /// stand, which hisses if it came into the block effects burning (`was_on_fire`).
+    fn armor_stand_powder_snow_tick(
+        &mut self,
+        i: usize,
+        freezing_tick: bool,
+        was_on_fire: bool,
+    ) -> bool {
+        let a = &self.armor_stands[i];
+        let (at, bounds) = (a.position, a.bounds());
+        let wet = a.fire_ticks > 0
+            && !Entity::no_physics(a, a.no_physics)
+            && self.in_rain(at, bounds.max_position().y);
         let facts = self.res.facts();
         let a = &self.armor_stands[i];
         let snow = if Entity::no_physics(a, a.no_physics) {
@@ -856,26 +878,41 @@ impl Game<'_> {
                 &*facts.get(self.world.block(p.x, p.y, p.z)).name == "minecraft:powder_snow"
             })
         };
-        let put_out_by = if a.fire_ticks > 0 && !Entity::no_physics(a, a.no_physics) {
+        let out = if a.fire_ticks > 0 && !Entity::no_physics(a, a.no_physics) {
             let registry = &self.pack.assets.registry;
+            let (world, fluids) = (&self.world, &self.res.motion().fluids);
             let fall = a.enchantment_fall_distance;
-            horizon_client::block_contact::put_out_by(
+            horizon_client::block_contact::put_out_along(
+                |at| a.bounds_at(at),
                 a.previous,
                 a.position,
-                a.bounds(),
-                fall,
-                |p| registry.state(self.world.block(p.x, p.y, p.z)),
+                // A campfire hurts, and so lights, before any of the move's effects run.
+                was_on_fire || a.campfire_lit,
+                |p, start, delta| {
+                    horizon_client::block_contact::flame_at(
+                        world,
+                        facts,
+                        fluids,
+                        Some(registry),
+                        fall,
+                        p,
+                        start,
+                        delta,
+                    )
+                },
             )
         } else {
-            Vec::new()
+            Default::default()
         };
-        if !put_out_by.is_empty() {
-            let at = [a.position.x, a.position.y, a.position.z];
-            self.armor_stands[i].fire_ticks = 0;
-            for pos in put_out_by {
+        if let Some(fire) = wet.then_some(0).or(out.fire) {
+            let id = a.id;
+            self.armor_stands[i].fire_ticks = fire;
+            for pos in out.blocks {
                 self.put_out_by_block(pos);
             }
-            self.extinguish_sound(at);
+            if fire == 0 && was_on_fire && !self.entity_silent(id) {
+                self.extinguish_sound([at.x, at.y, at.z]);
+            }
         }
         let a = &self.armor_stands[i];
         let id = a.id;
@@ -971,9 +1008,17 @@ impl Game<'_> {
     /// `LivingEntity.causeFallDamage` for a stand: a fall that would hurt a living entity
     /// is heard, with the block it lands on, though `ArmorStand.hurtServer` takes none of it.
     fn armor_stand_fall_sounds(&mut self, i: usize, fall: f64) {
-        /// `Attributes.SAFE_FALL_DISTANCE`, which a stand has at its default.
-        const SAFE_FALL_DISTANCE: f64 = 3.0;
         let stand = &self.armor_stands[i];
+        let attribute = |name: &str, default: f64| {
+            let kind = horizon_world::attribute_map::ValueKind::Computed;
+            let catalog = &self.motion.attributes;
+            stand
+                .live
+                .read(catalog, "minecraft:armor_stand", name, kind, Vec::new)
+                .unwrap_or(default)
+        };
+        let safe = attribute("minecraft:safe_fall_distance", 3.0);
+        let multiplier = attribute("minecraft:fall_damage_multiplier", 1.0);
         let (id, at, bounds) = (stand.id, stand.position, stand.bounds());
         let support = stand.support.supporting_block;
         // Only the arguments `fallOn` passes on are wanted: the eggs were seen to above, and a
@@ -982,7 +1027,7 @@ impl Game<'_> {
         else {
             return;
         };
-        let damage = (fall + 1.0e-6 - SAFE_FALL_DISTANCE) * f64::from(modifier);
+        let damage = (fall + 1.0e-6 - safe) * f64::from(modifier) * multiplier;
         if damage < 1.0 || self.entity_silent(id) {
             return;
         }

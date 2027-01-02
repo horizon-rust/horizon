@@ -1445,6 +1445,10 @@ impl Shared {
             e.held_by = by.cloned();
         }
     }
+    /// Every player, in any hub or between two.
+    pub fn roster_players(&self) -> Vec<u128> {
+        self.roster.lock().unwrap().iter().map(|e| e.uuid).collect()
+    }
     pub fn roster_has(&self, conn: u32) -> bool {
         self.roster.lock().unwrap().iter().any(|e| e.conn == conn)
     }
@@ -1955,11 +1959,13 @@ impl Drop for Counted {
                 by.remove(&self.1);
             }
         }
+        // Held over the count, so a connection that comes now waits and takes a new session.
+        let mut session = self.0.session.lock().unwrap_or_else(|e| e.into_inner());
         // The integrated server's own player is a connection too, not counted here.
         if self.0.connections.fetch_sub(1, Ordering::AcqRel) == 1
             && self.0.config.singleplayer_profile.is_none()
         {
-            *self.0.session.lock().unwrap() = None;
+            *session = None;
         }
     }
 }

@@ -47,11 +47,10 @@ impl Game<'_> {
         }
     }
     fn run_function_by_id(&mut self, id: &str, args: Option<&Tag>, source: Source) {
-        self.exec.commands = 0;
         if let Some(f) = self.fns.store.functions.get(id).cloned() {
             // `ServerFunctionManager.execute` logs a function that failed to
             // instantiate or run; its lines' own failures stay silent.
-            if let Err(e) = self.run_function(&f, args, source) {
+            if let Err(e) = self.with_command_frame(|game| game.run_function(&f, args, source)) {
                 log::warn!(
                     "Horizon: failed to run function {id}: {}",
                     e.message.plain()
@@ -84,7 +83,12 @@ impl Game<'_> {
             .permission
             .replace(horizon_client::command::vanilla::GAMEMASTERS);
         let callback = self.exec.callback.take();
-        let result = self.run_function(&function, None, source);
+        // A command that grants it has its own execution; a grant outside of one starts a new one.
+        let result = if self.exec.commands == 0 {
+            self.with_command_frame(|game| game.run_function(&function, None, source))
+        } else {
+            self.run_function(&function, None, source)
+        };
         self.exec.callback = callback;
         self.fns.permission = permission;
         if let Err(error) = result {
@@ -144,7 +148,7 @@ impl Game<'_> {
         // the `inline(never)`s in `commands`), and only a release build shows it.
         const FUNCTION_CALL_STACK_BYTES: usize = 16 * 1024;
         const MAX_FUNCTION_DEPTH: usize =
-            horizon_guest_stack::GUEST_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
+            horizon_guest_stack::SERVER_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
         if self.exec.functions.len() >= MAX_FUNCTION_DEPTH {
             return Ok(Outcome::NoReturn);
         }
@@ -153,6 +157,7 @@ impl Game<'_> {
         let outer = self.exec.returned.take();
         // A pick made for the command that called the function is not the pick of its lines' selectors.
         let pins = std::mem::take(&mut self.exec.pins);
+        let reach = self.exec.reach.take();
         // Its lines' own `store`s are called as they run, wherever its caller's results go.
         let held = self.exec.held_stores.take();
         let elsewhere = std::mem::take(&mut self.exec.stores_elsewhere);
@@ -179,23 +184,20 @@ impl Game<'_> {
                     }
                 },
             };
+            let pending = self.level_teleports.len();
             let _ = self.execute_line(line, inner);
+            self.finish_function_guest_travel(pending);
             if self.exec.returned.is_some() {
                 break;
             }
-            if self.exec.commands
-                > self
-                    .ui
-                    .rules
-                    .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
-                    .max(1) as u32
-            {
+            if self.exec.commands > self.command_limit() {
                 break;
             }
         }
         self.ui.registries.permission = level;
         let returned = std::mem::replace(&mut self.exec.returned, outer);
         self.exec.pins = pins;
+        self.exec.reach = reach;
         self.exec.held_stores = held;
         self.exec.stores_elsewhere = elsewhere;
         self.exec.functions.pop();
@@ -453,11 +455,7 @@ impl Game<'_> {
         if name.starts_with('#') || self.fns.store.functions.get(name)?.is_macro() {
             return None;
         }
-        let limit = self
-            .ui
-            .rules
-            .int_at(horizon_client::gamerules::vanilla::MAX_COMMAND_SEQUENCE_LENGTH)
-            .max(1) as u32;
+        let limit = self.command_limit();
         if sources.len() > limit.saturating_sub(self.exec.commands) as usize {
             return None;
         }

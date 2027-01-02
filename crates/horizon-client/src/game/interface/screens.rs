@@ -29,13 +29,21 @@ impl Screen {
 }
 
 impl Game<'_> {
-    /// A press on a screen that `takes_presses`, to that screen.
-    pub(super) fn screen_press(&mut self, event: &winit::event::KeyEvent) {
+    /// `screen_press` on a key's fields, for a press no window event
+    /// carries (the touch aux grid's synthetic keys).
+    pub(in crate::game) fn screen_press_code(
+        &mut self,
+        key: winit::keyboard::KeyCode,
+        logical_key: &winit::keyboard::Key,
+        text: Option<&str>,
+    ) {
+        let shortcut =
+            self.edit_shortcut_key(logical_key, winit::keyboard::PhysicalKey::Code(key), true);
         match self.screen {
-            Screen::Social => self.social_key(event),
-            Screen::CommandBlock => self.command_block_key(event),
-            Screen::DebugOptions => self.debug_options_key(event),
-            Screen::BlockEditor => self.block_editor_key(event),
+            Screen::Social => self.social_key_code(key, shortcut, text),
+            Screen::CommandBlock => self.command_block_key_code(key, shortcut, text),
+            Screen::DebugOptions => self.debug_options_key_code(key, logical_key, text),
+            Screen::BlockEditor => self.block_editor_key_code(key, shortcut, text),
             _ => {}
         }
     }
@@ -86,7 +94,8 @@ impl Screen {
             | Self::CommandBlock
             | Self::BlockEditor
             | Self::DebugOptions
-            | Self::HudEditor => true,
+            | Self::HudEditor
+            | Self::TouchEditor => true,
         }
     }
     /// `Screen.isAllowedInPortal`: `LocalPlayer.handlePortalTransitionEffect`
@@ -123,6 +132,7 @@ impl Screen {
             | Self::Mod
             // The HUD editor shows the HUD it moves.
             | Self::HudEditor
+            | Self::TouchEditor
             | Self::Overlay(_) => false,
             // WinScreen.extractBackground: the poem fills the screen with the End portal, the
             // credits alone blur. Game::menu_blur knows which one rolls.
@@ -1257,6 +1267,7 @@ mod tests {
             Screen::BlockEditor,
             Screen::DebugOptions,
             Screen::HudEditor,
+            Screen::TouchEditor,
         ] {
             assert!(screen.is_pause_screen(), "{}", screen.id());
         }

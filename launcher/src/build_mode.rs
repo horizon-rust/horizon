@@ -251,7 +251,7 @@ impl Pal {
 pub(super) struct RouteFacts {
     glyph: &'static str,
     color: Hsla,
-    headline: SharedString,
+    pub(super) headline: SharedString,
     reason: String,
 }
 
@@ -1276,6 +1276,7 @@ impl Launcher {
                             Kind::Ghost,
                             &t,
                         )
+                        .aria_expanded(self.native_log.inline_open)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.native_log_toggle_inline();
                             cx.notify();
@@ -1498,6 +1499,12 @@ impl Launcher {
                 cx.notify();
             }
         }));
+        let chip = crate::a11y::control(
+            SharedString::from(format!("route-{mod_id}")),
+            chip,
+            gpui::Role::Button,
+            facts.headline.clone(),
+        );
         let mut wrap = div().relative().flex_none().child(chip);
         if open {
             wrap = wrap.child(

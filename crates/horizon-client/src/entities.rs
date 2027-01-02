@@ -174,9 +174,9 @@ mod hanging;
 mod item_entity;
 mod lava_cauldron;
 
-pub use experience_orb::{ORB_QUAD, ORB_QUAD_SCALE};
 #[cfg(test)]
-use experience_orb::{OrbLava, orb_lava_contacts};
+use experience_orb::orb_inside_blocks;
+pub use experience_orb::{ORB_QUAD, ORB_QUAD_SCALE};
 pub use hanging::dye_index;
 use item_entity::ItemWater;
 #[cfg(test)]
@@ -443,6 +443,9 @@ pub struct ExperienceOrb {
     pub fire_ticks: i32,
     /// `Entity.fallDistance` (`fall_distance` in its save).
     pub fall_distance: f64,
+    /// `Entity.stuckSpeedMultiplier`: set after a move by the cobweb or powder snow
+    /// the orb is in, scales (and stops) the next one.
+    pub stuck: Vec3,
     /// What `entity_size` answered for its standing pose and vanilla size (`EntityEvent.Size`):
     /// `dims` and `bounds` use it while it holds.
     pub size_answer: Option<crate::pose::SizeAnswer>,
@@ -459,11 +462,13 @@ pub struct OrbMove {
     /// `EntityFluidInteraction` at the start of the tick.
     pub in_water: bool,
     pub in_lava: bool,
-    /// A bubble column the orb is inside reset its fall before the drop
-    /// (`Entity.onInsideBubbleColumn`).
+    /// A bubble column, cobweb or powder snow the orb is inside reset its fall before
+    /// the drop (`Entity.onInsideBubbleColumn`, `Entity.makeStuckInBlock`).
     pub reset_fall: bool,
-    /// `LavaCauldronBlock.entityInside` queued `CLEAR_FREEZE`.
+    /// A lava cauldron or a fire block queued `CLEAR_FREEZE`.
     pub clear_freeze: bool,
+    /// `Entity.isOnFire` before the block effects, which the extinguish sound compares.
+    pub was_on_fire: bool,
 }
 
 /// `Entity.moveTowardsClosestSpace` from the middle of an entity's box
@@ -726,6 +731,8 @@ pub struct ArmorStand {
     /// `Entity.stuckSpeedMultiplier`: set by a cobweb or powder snow the stand is in
     /// ([`ArmorStand::stick_in_blocks`]), it scales the next move once and stops it.
     pub stuck: Vec3,
+    /// A lit campfire set it alight this tick (`Entity.igniteForTicks`, which clears the freeze).
+    pub campfire_lit: bool,
     /// Last equipment seen by `collectEquipmentChanges`; not saved to NBT.
     pub enchantment_equipment: horizon_items::equipment::Equipment,
     /// What Soul Speed in each slot adds to its `movement_efficiency` while it is active there

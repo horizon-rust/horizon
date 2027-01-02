@@ -189,6 +189,10 @@ impl Game<'_> {
         }
         self.settle_title_toasts();
         self.answer_graphics_api();
+        #[cfg(target_os = "ios")]
+        if let (Some(_), Some(window)) = (&self.title, &self.window) {
+            super::touch_input::inset_title(window);
+        }
         if let Some(title) = &mut self.title {
             title.mods = self.settings.mods.installed.len();
             if self.focused && title.take_onboarding_prompt() {
@@ -739,6 +743,7 @@ impl Game<'_> {
             Screen::BlockEditor => self.draw_block_editor(batch),
             Screen::DebugOptions => self.draw_debug_options(batch),
             Screen::HudEditor => self.draw_hud_editor(batch),
+            Screen::TouchEditor => self.draw_touch_editor(batch),
             Screen::Inventory => {
                 let from = batch.vertices.len();
                 self.draw_inventory(batch);

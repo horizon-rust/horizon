@@ -321,7 +321,8 @@ impl HudRenderer {
             None,
         );
         }
-        let capacity = 1 << 16;
+        // Enough for the in-game HUD; `reserve_vertices` grows it for a busier screen.
+        let capacity = 1 << 13;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("HUD vertices"),
             size: capacity * std::mem::size_of::<HudVertex>() as u64,
@@ -336,6 +337,7 @@ impl HudRenderer {
             dynamic_missing_group: None,
             atlas_texture: None,
             sprite_animations: Vec::new(),
+            changed_sprites: Vec::new(),
             gpu_animator: None,
             animate_scratch: animate::AnimateScratch::default(),
             pipeline,

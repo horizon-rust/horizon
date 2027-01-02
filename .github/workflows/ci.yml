@@ -304,6 +304,20 @@ jobs:
           else
             python3 tools/check_security_review.py --all
           fi
+      # The GPU chunk loader's .spv files come from the sources beside them: compile them again with the pinned
+      # glslc when they, a source or the tool changed (the Python tests only compare recorded hashes).
+      - name: Compiled GPU shaders are what their sources give
+        if: steps.queued.outputs.tested != 'true'
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before || '' }}
+        run: |
+          if [ -n "${BASE//0/}" ] && git diff --quiet "$BASE" HEAD -- 'crates/*.spv' 'crates/*.comp' 'crates/*.glsl' \
+              'crates/*/spv/sources.txt' tools/gpu_shaders.py tools/ci/fetch_glslc.py .github/workflows/ci.yml; then
+            echo "No shader changed."
+            exit 0
+          fi
+          python3 tools/ci/fetch_glslc.py "$RUNNER_TEMP/glslc"
+          PATH="$RUNNER_TEMP/glslc/bin:$PATH" python3 tools/gpu_shaders.py --rebuild
       # One module per process, on every core: in one process the suite took ~2 minutes.
       - name: Test offline research tooling
         if: steps.queued.outputs.tested != 'true'
@@ -498,6 +512,8 @@ jobs:
         run: >-
           tools/ci/install_rust.sh libasound2-dev libudev-dev cmake
           libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
+      - name: Install the SDK's WebAssembly target
+        run: rustup target add wasm32-unknown-unknown --toolchain "${{ steps.rust.outputs.version }}"
       - name: Mount the build folder
         if: startsWith(runner.name, 'blacksmith-')
         uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
@@ -515,6 +531,12 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
           RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.version }}
         run: python3 tools/prebuilt_game.py check-staged
+      - name: Build and archive the SDK API source
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.version }}
+        run: |
+          python3 tools/sdk_api_source.py build "$RUNNER_TEMP/api-source"
+          python3 tools/sdk_api_source.py archive "$RUNNER_TEMP/api-source" "$RUNNER_TEMP/api-source.tar.xz"
       - name: Load probe
         if: always()
         continue-on-error: true
