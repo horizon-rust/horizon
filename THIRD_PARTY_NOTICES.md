@@ -79,6 +79,12 @@ The native renderer uses Horizon's own block-sprite arrays, pose and light packi
 development-only oracle calls the unchanged helper from the player's local artifact. No
 original classes, game shaders, textures or prepared resources are distributed here.
 
+## wgpu-core
+
+`third_party/wgpu-core` is [wgpu-core](https://github.com/gfx-rs/wgpu) 31.0.1 by the gfx-rs
+developers, without changes. It is licensed under MIT or Apache-2.0; both licenses are in that
+folder (`LICENSE.MIT`, `LICENSE.APACHE`).
+
 ## wgpu-hal
 
 `third_party/wgpu-hal` is [wgpu-hal](https://github.com/gfx-rs/wgpu) 31.0.1 by the gfx-rs
