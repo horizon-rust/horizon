@@ -176,7 +176,8 @@ impl Weather {
             mapped_at_creation: false,
         })
     }
-    /// `buffer` with room for `len` of `T`, or `None` without the memory for it (#13624).
+    /// `buffer` with room for `len` of `T`, or `None` without the memory for it (#13624). It is
+    /// kept after a scaled screenshot, so it is checked inside one too.
     fn room<T>(
         device: &wgpu::Device,
         buffer: &mut wgpu::Buffer,
@@ -186,7 +187,8 @@ impl Weather {
         if len > *capacity {
             let more = len.next_power_of_two();
             let kind = super::frame_targets::Kind::Buffers;
-            *buffer = super::frame_targets::made(device, kind, || Self::buffer::<T>(device, more))?;
+            *buffer =
+                super::frame_targets::checked(device, kind, || Self::buffer::<T>(device, more))?;
             *capacity = more;
         }
         Some(())
