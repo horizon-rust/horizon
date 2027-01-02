@@ -333,6 +333,7 @@ pub(super) fn submit_quads(
             translucent,
             oit: false,
             entity_sprite: None,
+            dynamic: None,
         });
     }
 }

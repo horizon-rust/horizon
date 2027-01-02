@@ -274,6 +274,15 @@ fn split(hand: &[Vertex], items: &[(u32, i32)]) -> Split {
     out
 }
 
+/// Whether a shader pack's `gbuffers_hand` can draw `hand`: it binds the atlas for all of it, so
+/// a hand holding a quad of a standalone texture is Horizon's own to draw.
+pub(in crate::gfx) fn takes(hand: &[Vertex]) -> bool {
+    !hand
+        .iter()
+        .step_by(4)
+        .any(|corner| super::is_dynamic_overlay(corner.layer))
+}
+
 /// A held item's quad drawn from a translucent sheet (`item_render`: its overlay layer).
 fn translucent_quad(quad: &[Vertex]) -> bool {
     matches!(
@@ -324,6 +333,25 @@ mod tests {
     /// The arm, then an item whose middle quad is translucent, then a second item: the opaque
     /// quads keep their order first, the translucent one comes after them, and each run keeps
     /// its item's id.
+    /// A hand with a quad of a standalone texture isn't the pack's to draw.
+    #[test]
+    fn a_hand_holding_a_standalone_texture_is_not_the_packs() {
+        let quad = |layer: u32| {
+            [Vertex {
+                layer,
+                ..bytemuck::Zeroable::zeroed()
+            }; 4]
+        };
+        let atlas = quad(0);
+        assert!(takes(&atlas));
+        for dynamic in [
+            crate::gfx::DYNAMIC_OPAQUE_OVERLAY,
+            crate::gfx::DYNAMIC_TRANSLUCENT_OVERLAY,
+        ] {
+            assert!(!takes(&[atlas, quad(dynamic)].concat()));
+        }
+    }
+
     #[test]
     fn translucent_quads_go_after_the_opaque_ones() {
         let quad = |layer: u32, tag: f32| {

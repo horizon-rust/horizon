@@ -159,6 +159,7 @@ impl Renderer {
             .buffer(encoder, &self.globals, 0, bytemuck::bytes_of(&globals));
         let pack_post = !frame.title && self.pack_post.as_ref().is_some_and(|p| p.1.is_some());
         let pack_draws_hand = pack_post
+            && pack_hand::takes(frame.hand)
             && self
                 .pack_post
                 .as_ref()

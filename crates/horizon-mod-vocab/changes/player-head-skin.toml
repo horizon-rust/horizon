@@ -1,0 +1,3 @@
+ids = ["method:Hooks::player_head_skin"]
+why = "A client mod can change the skin a player head is drawn with, as an item and as a placed block, by the head's profile (#31828)."
+migrate = "Additive. Implement Hooks::player_head_skin and set event.texture to a 64x64 dynamic texture; without a listener nothing changes."

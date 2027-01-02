@@ -508,7 +508,7 @@ fn draw_now(
         && let Some(bounds) = bounds
         && quads
             .iter()
-            .all(|q| q.gui_glint_uv.is_some() && q.foil == Foil::None)
+            .all(|q| q.gui_glint_uv.is_some() && q.foil == Foil::None && q.dynamic.is_none())
     {
         let faces = quads.iter().map(|q| {
             let [a, r, g, b] = q.color.to_be_bytes();
@@ -583,7 +583,8 @@ fn draw_quads_with(
     let inside = |v: &Point| v.p.x >= left && v.p.x <= right && v.p.y >= top && v.p.y <= bottom;
     for face in depth::sort(quads) {
         let q = &quads[face.quad];
-        let apply_cit = cit.is_some() && !q.nested;
+        // The CIT layers mask with the atlas, which a standalone texture isn't in.
+        let apply_cit = cit.is_some() && !q.nested && q.dynamic.is_none();
         points.clear();
         points.extend(face.corners.iter().map(|v| Point {
             p: v.pos.truncate(),
@@ -626,7 +627,11 @@ fn draw_quads_with(
                     );
                 }
             } else {
+                let base = batch.vertices.len();
                 emit(batch, &fan, |_| color, None);
+                if let Some((handle, _)) = q.dynamic {
+                    batch.blend_since(base, crate::hud::Blend::DynamicTexture(handle));
+                }
             }
             if q.foil != Foil::None {
                 emit(batch, &fan, |_| color, glint);
@@ -809,6 +814,7 @@ mod tests {
             translucent: false,
             oit: false,
             entity_sprite: None,
+            dynamic: None,
         }
     }
 

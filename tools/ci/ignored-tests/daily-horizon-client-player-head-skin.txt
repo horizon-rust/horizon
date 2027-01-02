@@ -1,0 +1,2 @@
+# Boots a client Game with prepared resources.
+horizon-client game::native_hooks::player_head_skin::tests::a_mods_texture_is_what_its_heads_are_drawn_with lib daily resources

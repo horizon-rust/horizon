@@ -800,6 +800,7 @@ fn cutout_item_quads_carry_opaque_vertex_alpha_translucent_ones_keep_the_tints()
         translucent,
         oit: false,
         entity_sprite: None,
+        dynamic: None,
     };
     let mut out = Vec::new();
     let mut sink = WorldSink {

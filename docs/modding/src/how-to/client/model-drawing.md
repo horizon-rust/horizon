@@ -716,6 +716,24 @@ fn item_look(&self, host: &dyn ClientHost, event: &mut ItemLookEvent<'_>) {
 a model with a dye tint. Only the picture changes. Worn armour layers aren't drawn from an item model, so they
 are not covered.
 
+## The skin of a player head
+
+`player_head_skin` changes the skin a player head is drawn with, as an item and as a placed block. It is
+given the profile the head carries, so a mod can pick heads by name, id or `textures` value, and answers
+with a 64x64 dynamic texture of its own:
+
+```rust,ignore
+fn player_head_skin(&self, _: &dyn ClientHost, event: &mut PlayerHeadSkinEvent<'_>) {
+    if event.profile.name == "Notch" {
+        *event.texture = Some(Identifier::parse("example:skins/notch").unwrap());
+    }
+}
+```
+
+Only the picture changes. Two heads with the same profile are drawn alike. The hook runs each time a
+head is drawn, so cache your answer. A head given a skin draws no resource-pack (CIT) enchantment
+glint wherever it is drawn: the glint is masked with the block atlas, which your texture is not in.
+
 ## Unlit drawing
 
 `BlockEntityDrawContext::unlit(true)` makes what is drawn next full bright with no directional

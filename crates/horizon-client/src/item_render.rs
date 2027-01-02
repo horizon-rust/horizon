@@ -102,6 +102,9 @@ pub struct ItemQuad {
     /// The origin in the atlas of the entity image a special model's quad samples (its
     /// render type's texture, `core/entity`'s `Sampler0`); `None` for a baked item quad.
     pub entity_sprite: Option<[f32; 2]>,
+    /// The standalone dynamic texture the quad samples whole, in place of the atlas, and
+    /// whether its pixels are all opaque or clear.
+    pub dynamic: Option<(u32, bool)>,
 }
 /// `TextureTransform.setupGlintTexturing`'s inputs.
 #[derive(Clone, Copy, Debug, PartialEq)]

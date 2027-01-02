@@ -984,9 +984,14 @@ impl Game<'_> {
             return None;
         };
         let skin = skull.skin.as_ref()?;
+        // `player_head_skin` is asked about the profile, which says more than the skin does:
+        // two heads that draw alike on their own may not once a mod has answered.
+        let asked = mod_api::__private::listened(mod_api::HookId::PlayerHeadSkin)
+            .then_some(skull.profile.as_ref())
+            .flatten();
         Some(std::hash::BuildHasher::hash_one(
             &horizon_client::fast_hash::FxBuild::default(),
-            skin,
+            (skin, asked),
         ))
     }
     /// `SkullBlockRenderer.getPlayerSkin`: the skin sprite of the profile of
@@ -998,6 +1003,14 @@ impl Game<'_> {
             return None;
         };
         let skin = skull.skin.as_ref()?;
+        if mod_api::__private::listened(mod_api::HookId::PlayerHeadSkin)
+            && let Some(profile) = &skull.profile
+        {
+            let profile = self.skin_profiles.borrow_mut().head_profile_nbt(profile);
+            if let Some(sprite) = self.head_skin_override(&profile) {
+                return Some(sprite);
+            }
+        }
         // PlayerSkin.Patch: a `texture` override replaces the profile's skin.
         if let Some(texture) = &skin.texture
             && let Some(sprite) =

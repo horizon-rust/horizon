@@ -95,6 +95,21 @@ impl ItemSink for OitEntity<'_> {
     }
 }
 
+/// Names the standalone texture, if any, the quads passed on sample.
+struct DynamicSkin<'a>(&'a mut dyn ItemSink, Option<(u32, bool)>);
+impl ItemSink for DynamicSkin<'_> {
+    fn quad(&mut self, quad: ItemQuad) {
+        self.0.quad(match self.1 {
+            Some(skin) => ItemQuad {
+                dynamic: Some(skin),
+                entity_sprite: None,
+                ..quad
+            },
+            None => quad,
+        });
+    }
+}
+
 /// A pose override for a named part (`setupAnim`).
 type Adjust<'a> = &'a dyn Fn(&str, &mut [f32; 9]);
 fn none(_: &str, _: &mut [f32; 9]) {}
@@ -156,6 +171,7 @@ fn draw(
             translucent: false,
             oit: false,
             entity_sprite: Some([sprite.u0, sprite.v0]),
+            dynamic: None,
         });
     }
     for (child_name, child) in &part.children {
@@ -571,7 +587,22 @@ pub(super) fn submit(
                 .flatten()
                 .unwrap_or_else(|| "entity/player/slim/steve".to_owned());
             // `PlayerHeadSpecialRenderer`: the skin's `entityTranslucent` render type.
-            if let (Some(p), Some(r)) = (renderer.part("player"), sprites.get(&skin).copied()) {
+            // A mod's skin is a standalone texture, not a sprite of the atlas.
+            let dynamic = crate::hud::dynamic_textures::dynamic_skin(&skin);
+            let rect = if dynamic.is_some() {
+                Some(Rect {
+                    u0: 0.0,
+                    v0: 0.0,
+                    u1: 1.0,
+                    v1: 1.0,
+                    w: 64,
+                    h: 64,
+                })
+            } else {
+                sprites.get(&skin).copied()
+            };
+            if let (Some(p), Some(r)) = (renderer.part("player"), rect) {
+                let mut sink = DynamicSkin(sink, dynamic);
                 draw(
                     p,
                     "root",
@@ -580,7 +611,7 @@ pub(super) fn submit(
                     r,
                     white,
                     Foil::None,
-                    &mut OitEntity(sink),
+                    &mut OitEntity(&mut sink),
                 );
             }
         }

@@ -2375,6 +2375,9 @@ impl Renderer {
             ],
             frame.hand,
         );
+        self.entity_dynamic.first_quad =
+            world_quads - dynamic_opaque_quads - dynamic_translucent_quads;
+        self.entity_dynamic.first_translucent_quad = world_quads - dynamic_translucent_quads;
         let gpu_occluding = gpu_frame && self.gpu_culling.as_ref().is_some_and(|g| g.occluding());
         let camera_water = &self.draws[solid_draws as usize..section_draws];
         let gpu_translucent = gpu_occluding

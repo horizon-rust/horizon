@@ -390,6 +390,14 @@ impl BlockEntityRenderer {
                 .clone(),
             None => SkinLook::default(),
         };
+        // A mod's standalone texture is bound for the frame's own quads, not for instances.
+        let dynamic = look
+            .0
+            .as_deref()
+            .and_then(crate::hud::dynamic_textures::dynamic_skin);
+        if dynamic.is_some() {
+            return None;
+        }
         let key = (state, look.clone());
         let (first, count) = match kept.meshes.get(&key) {
             Some(mesh) => *mesh,
