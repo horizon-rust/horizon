@@ -258,8 +258,10 @@ impl Game<'_> {
         }
         let atp = [at.x, at.y, at.z];
         // Projectile.onHit: the landing is heard, as the shooter's, even in
-        // the turn of the player it hit.
-        self.projectile_landed_by(p.id, p.owner, p.guest, atp);
+        // the turn of the player it hit. `killFromHeight` bursts without it.
+        if !p.was_height_removed() {
+            self.projectile_landed_by(p.id, p.owner, p.guest, atp);
+        }
         // Both fireballs keep the `fireball` damage kind. The scoped
         // projectile attack carries their actual class.
         let source_kind = self.projectile_damage_kind(p);
