@@ -869,35 +869,14 @@ pub fn install_datapack(
         SourceId::Horizon => super::horizon::fetch_datapack(project, folder, progress),
         _ => {
             let versions = source.versions(project)?;
-            let version = pick(Kind::DataPack, &versions, everything).ok_or_else(|| {
-                format!(
-                    "{} has no data pack for {}{}.",
-                    project.title,
-                    super::GAME,
-                    if everything {
-                        " or any other version"
-                    } else {
-                        ""
-                    }
-                )
-            })?;
-            // A combined version may list the mod jar first (primary) with
-            // the data-pack zip beside it: only the zip installs as a data
-            // pack. A version with no zip keeps the old pick (and its error).
-            let file = version
-                .files
-                .iter()
-                .find(|f| f.primary && f.name.ends_with(".zip"))
-                .or_else(|| version.files.iter().find(|f| f.name.ends_with(".zip")))
-                .or_else(|| version.file())
-                .expect("pick keeps versions with a file");
+            let (version, file) = super::datapack::file(project, &versions, everything)?;
             source
                 .fetch(file, folder, progress)
                 .map(|zip| (zip, version.number.clone()))
         }
     };
     fetched.and_then(|(zip, number)| {
-        let coverage = crate::datapacks::coverage(&zip)?;
+        let coverage = crate::datapacks::Listing::read(&zip)?.coverage();
         if coverage.read.is_empty() {
             return Err(crate::i18n::trf(
                 "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.",

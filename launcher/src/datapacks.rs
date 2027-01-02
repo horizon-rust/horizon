@@ -5,12 +5,19 @@
 //! opens or on `/reload`, so adding one is copying it in.
 use crate::packs::{entry, plain};
 use crate::worlds::{self, WorldLock};
+use horizon_platform::version::DATA_PACK_FORMAT;
 use horizon_platform::world::nbt::{self, Limits, Tag};
+use horizon_platform::world::{datapack_files, pack_format};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SETTINGS: &str = "datapacks.json";
+/// A `pack.mcmeta` is a few lines; some carry long notes.
+const MAX_META: u64 = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataPack {
@@ -101,7 +108,7 @@ pub fn list(world: &Path) -> Vec<DataPack> {
                 return None;
             }
             let meta: serde_json::Value =
-                serde_json::from_slice(&entry(&path, "pack.mcmeta")?).ok()?;
+                pack_format::first_json(&entry(&path, "pack.mcmeta")?).ok()?;
             Some(DataPack {
                 enabled: !off.contains(&format!("file/{file}")),
                 description: plain(&meta["pack"]["description"]),
@@ -114,7 +121,8 @@ pub fn list(world: &Path) -> Vec<DataPack> {
     packs
 }
 
-/// Whether a zip is a data pack: a `pack.mcmeta` and a `data/` folder.
+/// Whether a zip is a data pack: a `pack.mcmeta` and a `data/` folder, its own or in an overlay
+/// this game lays over it.
 fn check(file: &Path) -> Result<(), String> {
     let name = file
         .file_name()
@@ -130,7 +138,7 @@ fn check(file: &Path) -> Result<(), String> {
         .file_names()
         .collect::<Result<_, _>>()
         .map_err(|e| format!("{name} has an entry whose name can't be read: {e}"))?;
-    if !names.iter().any(|n| n.starts_with("data/")) {
+    if !names.iter().any(|n| n.starts_with("data/")) && Listing::read(file)?.data().is_empty() {
         return Err(format!(
             "{name} has no data folder: it is a resource pack, not a data pack."
         ));
@@ -289,55 +297,6 @@ pub fn remove(world: &Path, pack: &DataPack) -> Result<(), String> {
     forget(world, &pack.file, lock)
 }
 
-/// What of a data pack the game reads today (`DataStore::load`, `worldgen_overrides`):
-/// `data/<namespace>/<kind>/`. A tag is `<registry> tag`; worldgen is `worldgen` for the folders
-/// in `WORLDGEN_READ` and `worldgen <folder>` for the rest.
-pub const READ: [&str; 25] = [
-    "function",
-    "function tag",
-    "predicate",
-    "item_modifier",
-    "recipe",
-    "recipe_filter",
-    "loot_table",
-    "advancement",
-    "villager_trade",
-    "trade_set",
-    "damage_type",
-    "dimension",
-    "dimension_type",
-    "structure",
-    "worldgen",
-    "item tag",
-    "block tag",
-    "fluid tag",
-    "enchantment tag",
-    "instrument tag",
-    "entity_type tag",
-    "damage_type tag",
-    "dialog tag",
-    "biome tag",
-    "dialog",
-];
-
-/// The `worldgen/` folders the chunk generator reads (`overrides::KINDS`).
-const WORLDGEN_READ: [&str; 14] = [
-    "biome",
-    "block_state_provider",
-    "carver",
-    "feature",
-    "density_function",
-    "material_condition",
-    "material_rule",
-    "noise",
-    "noise_settings",
-    "placed_feature",
-    "processor_list",
-    "structure",
-    "structure_set",
-    "template_pool",
-];
-
 /// A data pack's files by kind (`function`, `worldgen`, `item tag`...), with how many each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Coverage {
@@ -413,35 +372,125 @@ fn counts(list: &[(String, usize)]) -> String {
         .join(", ")
 }
 
-/// Counts a data pack zip's files by kind, and splits them into what the game reads and what
-/// it doesn't yet.
-pub fn coverage(file: &Path) -> Result<Coverage, String> {
-    let archive = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let zip = horizon_port_pack::zip_intake::open(archive)
-        .map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
-    let names: Vec<_> = zip
-        .file_names()
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("{}: {e}", file.display()))?;
-    for name in names.iter().filter(|n| !n.ends_with('/')) {
-        let parts: Vec<&str> = name.split('/').collect();
-        let kind = match parts.as_slice() {
-            ["data", _, "tags", "worldgen", registry, _, ..] => format!("{registry} tag"),
-            ["data", _, "tags", tag, _, ..] => format!("{tag} tag"),
-            ["data", _, "worldgen", folder, _, ..] if WORLDGEN_READ.contains(folder) => {
-                "worldgen".to_string()
-            }
-            ["data", _, "worldgen", folder, _, ..] => format!("worldgen {folder}"),
-            ["data", _, kind, _, ..] => kind.to_string(),
-            _ => continue,
-        };
-        *kinds.entry(kind).or_default() += 1;
+/// The folder's name since 1.21 (and 26.3, for `worldgen`), when `folder` is an older one:
+/// neither vanilla nor Horizon reads it.
+fn renamed(folder: &str) -> Option<String> {
+    match folder {
+        "worldgen/configured_carver" => return Some("worldgen/carver".into()),
+        "worldgen/configured_feature" => return Some("worldgen/feature".into()),
+        _ => {}
     }
-    let (read, unread) = kinds
-        .into_iter()
-        .partition(|(k, _)| READ.contains(&k.as_str()));
-    Ok(Coverage { read, unread })
+    let name = folder.strip_prefix("tags/").unwrap_or(folder);
+    PLURAL
+        .contains(&name)
+        .then(|| folder[..folder.len() - 1].to_owned())
+}
+
+/// What a data pack zip says of itself: its `pack.mcmeta` and the names of its files. Kept by the
+/// mod browser, so what Horizon reads of a pack is judged again without its zip.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Listing {
+    meta: Option<serde_json::Value>,
+    files: Vec<String>,
+}
+
+impl Listing {
+    pub fn read(file: &Path) -> Result<Listing, String> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+        let archive = fs::File::open(file).map_err(|e| at(&e))?;
+        let mut zip = horizon_port_pack::zip_intake::open(archive).map_err(|e| at(&e))?;
+        let files = zip
+            .file_names()
+            .map(|name| name.map(|name| name.to_string()))
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(|e| at(&e))?;
+        let mut meta = Vec::new();
+        if let Ok(entry) = zip.by_name("pack.mcmeta") {
+            entry
+                .take(MAX_META)
+                .read_to_end(&mut meta)
+                .map_err(|e| at(&e))?;
+        }
+        Ok(Listing {
+            meta: pack_format::first_json(&meta).ok(),
+            files: files.into_iter().filter(|n| !n.ends_with('/')).collect(),
+        })
+    }
+
+    /// The overlay folders this game lays over the pack. An error is a `pack.mcmeta` that makes
+    /// the game drop the pack.
+    fn overlays(&self) -> Result<Vec<String>, String> {
+        let meta = self.meta.as_ref().ok_or("pack.mcmeta does not parse")?;
+        // The outer shapes the game's text component codec takes. What an object holds isn't checked.
+        match &meta["pack"]["description"] {
+            serde_json::Value::String(_) | serde_json::Value::Object(_) => {}
+            serde_json::Value::Array(parts) if !parts.is_empty() => {}
+            _ => return Err("pack.mcmeta has no valid pack description".into()),
+        }
+        pack_format::overlays_for(meta, DATA_PACK_FORMAT)
+    }
+
+    /// Whether the game takes the pack, and if so how the formats it declares compare with this
+    /// game's: `Less` is older, None is none that's valid.
+    pub fn compatibility(&self) -> Result<Option<Ordering>, String> {
+        self.overlays()?;
+        let meta = self.meta.as_ref().unwrap_or(&serde_json::Value::Null);
+        Ok(pack_format::declared_range_from(meta, DATA_PACK_FORMAT))
+    }
+
+    /// The files under `data/`, the pack's own and those of the overlays that apply. An overlay's
+    /// file replaces the pack's own of the same name: one file.
+    fn data(&self) -> BTreeSet<&str> {
+        let overlays = self.overlays().unwrap_or_default();
+        self.files
+            .iter()
+            .flat_map(|name| {
+                // An overlay may itself be called `data`, so a name can be read both ways.
+                let laid = overlays
+                    .iter()
+                    .filter_map(|o| name.strip_prefix(o.as_str())?.strip_prefix('/'));
+                std::iter::once(name.as_str()).chain(laid)
+            })
+            .filter(|name| name.starts_with("data/"))
+            .collect()
+    }
+
+    /// The pack's files by kind, its overlays' included, split into what the game reads and what
+    /// it doesn't yet. Files that vanilla passes over too don't count: those in no registry
+    /// folder, and an older game's folder beside the one this game reads.
+    pub fn coverage(&self) -> Coverage {
+        let mut folders = BTreeMap::<&str, usize>::new();
+        for folder in self.data().into_iter().filter_map(datapack_files::folder) {
+            *folders.entry(folder).or_default() += 1;
+        }
+        let (mut read, mut unread) = (BTreeMap::new(), BTreeMap::new());
+        for (folder, n) in &folders {
+            let reads = datapack_files::reads(folder);
+            if !reads && renamed(folder).is_some_and(|now| folders.contains_key(now.as_str())) {
+                continue;
+            }
+            let kinds = if reads { &mut read } else { &mut unread };
+            *kinds.entry(kind(folder, reads)).or_default() += n;
+        }
+        Coverage {
+            read: read.into_iter().collect(),
+            unread: unread.into_iter().collect(),
+        }
+    }
+}
+
+/// How the lists name a registry folder: `function`, `biome tag`, `worldgen` for all the chunk
+/// generator reads and `worldgen <folder>` for what it doesn't.
+fn kind(folder: &str, reads: bool) -> String {
+    if let Some(registry) = folder.strip_prefix("tags/") {
+        let name = registry.strip_prefix("worldgen/").unwrap_or(registry);
+        return format!("{name} tag");
+    }
+    match folder.strip_prefix("worldgen/") {
+        Some(_) if reads => "worldgen".into(),
+        Some(name) => format!("worldgen {name}"),
+        None => folder.into(),
+    }
 }
 
 #[cfg(test)]

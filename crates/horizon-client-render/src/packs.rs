@@ -173,6 +173,8 @@ fn build(v: &serde_json::Value, parent: &Style, out: &mut Text) -> Style {
     }
 }
 
+pub(crate) use horizon_world::pack_format::first_json;
+pub use horizon_world::pack_format::{overlays_for, validate_pack_range};
 include!("packs/format.rs");
 
 impl Pack {
@@ -209,19 +211,6 @@ fn read_meta(source: &Source) -> Option<serde_json::Value> {
 /// serde_json rejects it.
 pub(crate) fn parse_meta(bytes: &[u8]) -> Option<serde_json::Value> {
     first_json(bytes).ok()
-}
-/// The first JSON value of a `.mcmeta` file, as `ResourceMetadata.fromJsonStream` reads it:
-/// Gson's `TypeAdapter.read` stops after the value, so text after it (packs leave `//` notes
-/// there) is never read, and a UTF-8 byte order mark is skipped.
-pub(crate) fn first_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    match serde_json::Deserializer::from_slice(bytes)
-        .into_iter()
-        .next()
-    {
-        Some(value) => value,
-        None => Err(serde::de::Error::custom("empty metadata")),
-    }
 }
 /// A pack's Polytone config entries (`assets/<namespace>/polytone/config_entries/<name>.json`,
 /// in the pack's base, not its overlays) with the player's choices applied.

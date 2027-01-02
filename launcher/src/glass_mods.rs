@@ -496,12 +496,14 @@ impl Launcher {
                 let support = m.support(&p);
                 let tone = match support {
                     Support::Works => ui::live(),
-                    Support::Partial(_) => ui::warn(),
+                    Support::Loads => ui::warn(),
+                    Support::Partial(_) => ui::danger(),
                     Support::No(_) => white(0.4),
                 };
+                // The button says it is being checked: no verdict before there is one.
                 ui::text(13., FontWeight::MEDIUM, ink::FULL)
                     .text_color(tone)
-                    .child(tr(support.label()))
+                    .when(!checking, |d| d.child(tr(support.label())))
             };
             let mut summary_line = match p.built_for() {
                 Some(target) => format!("{target} · {}", p.summary),
@@ -715,8 +717,10 @@ impl Launcher {
             by.push(p.license.clone());
         }
         let (tone, reason) = match &support {
+            _ if checking => (white(0.55), support.reason()),
             Support::Works => (ui::live(), None),
-            Support::Partial(_) => (ui::warn(), support.reason()),
+            Support::Loads => (ui::warn(), support.reason()),
+            Support::Partial(_) => (ui::danger(), support.reason()),
             Support::No(_) => (white(0.55), support.reason()),
         };
         let about = m.about(&p).map(|about| about.lines.join(" · "));
