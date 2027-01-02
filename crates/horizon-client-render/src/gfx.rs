@@ -2018,6 +2018,7 @@ impl Renderer {
                     &mut target,
                     offscreen,
                     api,
+                    settings.prefer_dxgi_present,
                     request.needs(layers, settings.ray_tracing, settings.terrain_pipeline),
                 )
                 .await?

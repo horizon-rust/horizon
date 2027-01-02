@@ -28,7 +28,7 @@ fn the_projection_center_follows_the_view_bob() {
 #[test]
 fn indirect_draws_are_validated_only_in_debug_builds_and_on_directx_12() {
     let validated = |backends| {
-        super::instance_descriptor(backends, None, false, wgpu::Dx12Compiler::Fxc)
+        super::instance_descriptor(backends, None, false, wgpu::Dx12Compiler::Fxc, false, true)
             .flags
             .contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
     };

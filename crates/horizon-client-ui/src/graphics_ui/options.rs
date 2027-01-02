@@ -400,7 +400,7 @@ impl H {
             H::RayTracing => labelled("Ray Tracing", g.ray_tracing.label()),
             // A press across the row, as Calibrate...: the list it opens shows the pick.
             H::ShaderPacks => Text::literal(lang::get("Shader Packs...")),
-            H::GraphicsApi => labelled("Graphics API", g.api.label()),
+            H::GraphicsApi => labelled("Graphics API", RendererChoice::from_graphics(g).label()),
             H::TerrainPipeline => labelled(
                 "Terrain Pipeline",
                 match displayed_pipeline(g.terrain_pipeline) {
@@ -551,8 +551,12 @@ impl H {
             H::ShadowCache => g.shadow_cache = !g.shadow_cache,
             H::RayTracing => g.ray_tracing = step(&RayTracingMode::ALL, g.ray_tracing, back),
             H::GraphicsApi => {
-                let next = step(GraphicsApi::choices(), g.api, back);
-                set_graphics_api(s, next);
+                let next = step(
+                    RendererChoice::choices(),
+                    RendererChoice::from_graphics(g),
+                    back,
+                );
+                set_graphics_api_choice(s, next);
             }
             H::TerrainPipeline => {
                 let mesh_offered = crate::graphics::mesh_pipeline_offer().reason().is_none();
@@ -617,7 +621,80 @@ pub(super) fn set_hdr(g: &mut crate::graphics::Graphics, hdr: HdrMode) {
 }
 
 pub(super) fn set_graphics_api(s: &mut Settings, api: GraphicsApi) {
+    set_graphics_api_choice(s, RendererChoice::from_api(api));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RendererChoice {
+    Auto,
+    Vulkan,
+    VulkanDxgi,
+    Dx12,
+    OpenGl,
+}
+
+impl RendererChoice {
+    fn choices() -> &'static [Self] {
+        const WINDOWS: [RendererChoice; 5] = [
+            RendererChoice::Auto,
+            RendererChoice::Vulkan,
+            RendererChoice::VulkanDxgi,
+            RendererChoice::Dx12,
+            RendererChoice::OpenGl,
+        ];
+        const LINUX: [RendererChoice; 3] = [
+            RendererChoice::Auto,
+            RendererChoice::Vulkan,
+            RendererChoice::OpenGl,
+        ];
+        const MACOS: [RendererChoice; 1] = [RendererChoice::Auto];
+        if cfg!(windows) {
+            &WINDOWS
+        } else if cfg!(target_vendor = "apple") {
+            &MACOS
+        } else {
+            &LINUX
+        }
+    }
+
+    fn from_graphics(g: &crate::graphics::Graphics) -> Self {
+        if cfg!(windows) && g.api == GraphicsApi::Vulkan && g.prefer_dxgi_present {
+            Self::VulkanDxgi
+        } else {
+            Self::from_api(g.api)
+        }
+    }
+
+    fn from_api(api: GraphicsApi) -> Self {
+        match api {
+            GraphicsApi::Auto => Self::Auto,
+            GraphicsApi::Vulkan => Self::Vulkan,
+            GraphicsApi::Dx12 => Self::Dx12,
+            GraphicsApi::OpenGl => Self::OpenGl,
+        }
+    }
+
+    fn api(self) -> GraphicsApi {
+        match self {
+            Self::Auto => GraphicsApi::Auto,
+            Self::Vulkan | Self::VulkanDxgi => GraphicsApi::Vulkan,
+            Self::Dx12 => GraphicsApi::Dx12,
+            Self::OpenGl => GraphicsApi::OpenGl,
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::VulkanDxgi => lang::get_or("horizon.graphics.api.vulkan_dxgi", "Vulkan (DXGI)"),
+            _ => self.api().label().to_owned(),
+        }
+    }
+}
+
+fn set_graphics_api_choice(s: &mut Settings, choice: RendererChoice) {
+    let api = choice.api();
     s.horizon.api = api;
+    s.horizon.prefer_dxgi_present = choice == RendererChoice::VulkanDxgi;
     s.horizon.clear_api_holds();
     s.file.set_name(
         "preferredGraphicsBackend",
@@ -627,4 +704,35 @@ pub(super) fn set_graphics_api(s: &mut Settings, api: GraphicsApi) {
             _ => "default",
         },
     );
+    s.file.set(
+        "preferDXGIPresent",
+        crate::options_file::V::Bool(s.horizon.prefer_dxgi_present),
+    );
+}
+
+#[cfg(test)]
+mod dxgi_tests {
+    use super::*;
+
+    #[test]
+    fn vulkan_dxgi_is_a_windows_only_renderer_choice() {
+        assert_eq!(
+            RendererChoice::choices().contains(&RendererChoice::VulkanDxgi),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn renderer_choice_persists_dxgi_and_clears_it_for_other_apis() {
+        let mut s = Settings::default();
+        set_graphics_api_choice(&mut s, RendererChoice::VulkanDxgi);
+        assert_eq!(s.horizon.api, GraphicsApi::Vulkan);
+        assert!(s.horizon.prefer_dxgi_present);
+        assert!(s.file.bool("preferDXGIPresent"));
+
+        set_graphics_api_choice(&mut s, RendererChoice::OpenGl);
+        assert_eq!(s.horizon.api, GraphicsApi::OpenGl);
+        assert!(!s.horizon.prefer_dxgi_present);
+        assert!(!s.file.bool("preferDXGIPresent"));
+    }
 }

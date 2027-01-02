@@ -177,6 +177,7 @@ mod tests {
             &mut target,
             true,
             GraphicsApi::Auto,
+            false,
             needs,
         ))
         .unwrap();

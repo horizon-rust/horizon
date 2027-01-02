@@ -610,6 +610,30 @@ fn options_txt_carries_the_graphics_api_and_the_launchers_graphics_file_wins_at_
     let updated = s.with_option("preferredGraphicsBackend", "vulkan").unwrap();
     assert_eq!(updated.horizon.api, GraphicsApi::Vulkan);
 
+    let with_dxgi = Settings::parse(&format!(
+        "version:{version}\npreferredGraphicsBackend:vulkan\npreferDXGIPresent:true\n"
+    ));
+    assert!(with_dxgi.horizon.prefer_dxgi_present);
+    assert!(
+        Settings::parse(&with_dxgi.serialize())
+            .horizon
+            .prefer_dxgi_present
+    );
+    assert!(
+        !with_dxgi
+            .with_option("preferredGraphicsBackend", "opengl")
+            .unwrap()
+            .horizon
+            .prefer_dxgi_present
+    );
+    assert!(
+        !with_dxgi
+            .with_option("preferDXGIPresent", "false")
+            .unwrap()
+            .horizon
+            .prefer_dxgi_present
+    );
+
     // At startup the launcher's `graphicsApi` picks the API; `auto` leaves it to options.txt.
     let dir = std::env::temp_dir().join(format!("horizon-graphics-api-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -617,7 +641,7 @@ fn options_txt_carries_the_graphics_api_and_the_launchers_graphics_file_wins_at_
     let options = dir.join("options.txt");
     fs::write(
         &options,
-        format!("version:{version}\npreferredGraphicsBackend:opengl\n"),
+        format!("version:{version}\npreferredGraphicsBackend:opengl\npreferDXGIPresent:true\n"),
     )
     .unwrap();
     fs::write(
@@ -627,6 +651,7 @@ fn options_txt_carries_the_graphics_api_and_the_launchers_graphics_file_wins_at_
     .unwrap();
     let loaded = Settings::load(&options);
     assert_eq!(loaded.horizon.api, GraphicsApi::OpenGl);
+    assert!(loaded.horizon.prefer_dxgi_present);
     assert_eq!(loaded.horizon.effective_api(), GraphicsApi::OpenGl);
     assert_eq!(loaded.startup_api, GraphicsApi::OpenGl);
     fs::write(dir.join(crate::graphics::FILE), "graphicsApi:vulkan\n").unwrap();

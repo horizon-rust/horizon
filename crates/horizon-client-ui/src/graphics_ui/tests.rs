@@ -810,6 +810,11 @@ fn set_key_runs_the_graphics_screen_side_effects() {
     assert!(s.horizon.watchdog_driver.is_none());
     assert_eq!(s.file.name("preferredGraphicsBackend"), "vulkan");
 
+    s.horizon.prefer_dxgi_present = true;
+    set_key(&mut s, "presentMode", "immediate").unwrap();
+    assert_eq!(s.horizon.present_mode, PresentMode::Immediate);
+    assert!(s.horizon.prefer_dxgi_present);
+
     // Unknown keys, invalid values, and internal hold keys are rejected.
     assert!(set_key(&mut s, "notAKey", "true").is_err());
     assert!(set_key(&mut s, "fog", "maybe").is_err());

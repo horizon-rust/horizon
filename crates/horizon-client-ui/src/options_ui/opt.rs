@@ -1167,6 +1167,7 @@ impl Opt {
                     (at + 1) % count
                 }];
                 s.horizon.api = api;
+                s.horizon.prefer_dxgi_present = false;
                 s.horizon.clear_api_holds();
                 s.file.set_name(
                     "preferredGraphicsBackend",
@@ -1176,6 +1177,8 @@ impl Opt {
                         _ => "default",
                     },
                 );
+                s.file
+                    .set("preferDXGIPresent", crate::options_file::V::Bool(false));
             }
             Opt::SmoothLighting => s.smooth_lighting = !s.smooth_lighting,
             Opt::Clouds => {
