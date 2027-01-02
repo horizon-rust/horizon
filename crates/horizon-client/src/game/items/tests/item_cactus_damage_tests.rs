@@ -37,17 +37,17 @@ fn a_cactus_hurts_an_item_a_point_a_tick_and_posts_entity_damage_for_each_hit() 
         .default_state("minecraft:cactus")
         .unwrap();
     game.world.set(10, 70, 8, cactus).unwrap();
-    // The item's own box sits inside the cactus block, as `/summon` drops one
-    // there: it has no physics and slides out over the next few ticks.
+    // The item's box is against the cactus's side, in the cactus's block. One stuck in
+    // the cactus would take nothing (`Entity.isAffectedByBlocks`: `noPhysics`).
     game.spawn_item(
         ItemStack::new("minecraft:stone", 1),
-        [10.5, 70.0, 8.5],
+        [11.07, 70.0, 8.5],
         [0.0, 0.0, 0.0],
         0,
     );
     game.ticked_entities_through = u32::MAX;
     capture();
-    // One tick inside the cactus: a point off its 5 health, and the hit is
+    // One tick against the cactus: a point off its 5 health, and the hit is
     // heard at the item's own position, with no source entity (a cactus is
     // not one: `damageSources().cactus()` names none).
     game.tick_items();
@@ -137,7 +137,7 @@ fn an_item_expiring_in_a_cactus_is_hurt_before_it_despawns() {
     game.world.set(10, 70, 8, cactus).unwrap();
     game.spawn_item(
         ItemStack::new("minecraft:stone", 1),
-        [10.5, 70.0, 8.5],
+        [11.07, 70.0, 8.5],
         [0.0, 0.0, 0.0],
         0,
     );
@@ -149,4 +149,42 @@ fn an_item_expiring_in_a_cactus_is_hurt_before_it_despawns() {
     let events = take_events();
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].0, "minecraft:entity_damage");
+}
+
+/// `ItemEntity.tick` moves a resting item only when `(tickCount + getId()) % 4 == 0`; until then
+/// `applyEffectsFromBlocksForLastMovements` takes it through its last move again. The healths are
+/// the 26.4.1 server's for four ids in a row (`items landing past blocks`).
+#[test]
+#[ignore = "daily"]
+fn an_item_that_lands_past_cactuses_is_hurt_until_it_next_moves() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 70.0, 8.5)).unwrap());
+    game.update_chunk_tickets();
+    let registry = &game.pack.assets.registry;
+    let stone = registry.default_state("minecraft:stone").unwrap();
+    let cactus = registry.default_state("minecraft:cactus").unwrap();
+    for z in 4..8 {
+        game.world.set(11, 69, z, stone).unwrap();
+        game.world.set(10, 71, z, cactus).unwrap();
+        game.world.set(10, 72, z, cactus).unwrap();
+        let at = [11.07, 73.2, f64::from(z) + 0.5];
+        game.spawn_item(
+            ItemStack::new("minecraft:stone", 64),
+            at,
+            [0.0, -4.0, 0.0],
+            0,
+        );
+    }
+    for (rests, item) in (0..).zip(game.dropped.iter_mut()) {
+        item.id = rests;
+        // Its first tick lands it, and it moves again after resting for `rests` ticks.
+        item.ticks = 6 - 2 * rests;
+    }
+    game.ticked_entities_through = u32::MAX;
+    for _ in 0..5 {
+        game.tick_items();
+    }
+    let left: Vec<_> = game.dropped.iter().map(|i| (i.id, i.health)).collect();
+    assert_eq!(left, [(0, 3), (1, 1)]);
 }

@@ -286,7 +286,7 @@ impl FluidInteractionWorld for EntityFluidWorld<'_> {
         Ok(Some(self.bounds.deflate(Vec3::new(0.001, 0.001, 0.001))))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
-        Ok(self.world.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.world.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>, Error> {
         let layout = self.world.layout();
@@ -337,7 +337,7 @@ impl FluidInteractionWorld for EntityFluidWorld<'_> {
                     0.0023333333333333335
                 }
             }
-            _ => 0.0,
+            fluid => fluid.mod_flow_scale(),
         })
     }
 }
@@ -520,6 +520,7 @@ mod tests {
             stuck: Vec3::ZERO,
             was_touching_water: false,
             size_answer: None,
+            last_move: None,
         };
         let mut still = item.clone();
         assert!(still.tick(
@@ -605,6 +606,7 @@ mod tests {
         }
         let at = Vec3::new(20.5, 4.0, 20.5);
         let orb = ExperienceOrb {
+            stuck: horizon_core::geometry::Vec3::ZERO,
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
@@ -712,6 +714,7 @@ mod tests {
         }
         let at = Vec3::new(20.5, 4.6, 20.5);
         let mut orb = ExperienceOrb {
+            stuck: horizon_core::geometry::Vec3::ZERO,
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],

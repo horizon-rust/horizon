@@ -4,7 +4,10 @@ use super::*;
 pub(super) struct DecodedNoiseSettings {
     pub(super) settings: Settings,
     pub(super) router: RouterSamplers,
+    pub(super) external_density: bool,
     pub(super) debug_density: Vec<(String, Arc<dyn DensitySampler>)>,
+    /// The density functions template pools' `corner_constraint`s name, by their JSON.
+    pub(super) corner_densities: BTreeMap<String, Arc<dyn DensitySampler>>,
     pub(super) aquifer: Option<[Arc<dyn DensitySampler>; 6]>,
     pub(super) rule: MaterialRule,
     pub(super) spawn_target: Vec<SpawnTargetPoint>,
@@ -139,6 +142,15 @@ impl GeneratorData {
                 Ok((label.to_owned(), id))
             })
             .collect::<Result<Vec<_>, GeneratorError>>()?;
+        let corner_densities = data
+            .corner_constraint_functions()
+            .into_iter()
+            .filter_map(|function| {
+                // One that can't be read leaves its constraint unchecked.
+                let id = densities.decode_functions(&[&function]).ok()?[0];
+                Some((function, id))
+            })
+            .collect::<Vec<_>>();
         let aquifers = settings_json
             .get("aquifers")
             .filter(|v| !v.is_null())
@@ -158,6 +170,10 @@ impl GeneratorData {
             .into_iter()
             .map(|(label, id)| Ok((label, library.function_sampler(id)?)))
             .collect::<Result<Vec<_>, GeneratorError>>()?;
+        let corner_densities = corner_densities
+            .into_iter()
+            .map(|(function, id)| Ok((function, library.function_sampler(id)?)))
+            .collect::<Result<BTreeMap<_, _>, GeneratorError>>()?;
         let aquifer = aquifers
             .map(|config| library.compile_aquifer(config))
             .transpose()?
@@ -187,10 +203,14 @@ impl GeneratorData {
                 .collect::<Result<_, GeneratorError>>()?,
             _ => Vec::new(),
         };
+        // All roots, including the selected material rule, debug functions
+        // and spawn targets, have now gone through the same compiler.
         Ok(DecodedNoiseSettings {
+            external_density: library.has_external_inputs(),
             settings,
             router,
             debug_density,
+            corner_densities,
             aquifer,
             rule,
             spawn_target,

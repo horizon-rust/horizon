@@ -87,18 +87,10 @@ impl Game<'_> {
         // as a magma cube's froglight, and experience) before
         // `eatEntity` removes it: a removed mob never reaches the
         // next tick's deaths, so it dies here first.
-        if let Some(m) = self
-            .mobs
-            .iter()
-            .find(|m| m.id == target && !m.alive() && !m.removed)
-            .cloned()
+        if self.mob_dies_now(target)
+            && let Some(m) = self.mobs.iter_mut().find(|m| m.id == target)
         {
-            if self.died.insert(target) {
-                self.mob_died(&m);
-            }
-            if let Some(m) = self.mobs.iter_mut().find(|m| m.id == target) {
-                m.removed = true;
-            }
+            m.removed = true;
         }
     }
 
@@ -420,14 +412,9 @@ impl Game<'_> {
         // that landed.
         if let Some(m) = self.mobs.iter_mut().find(|m| m.id == cube) {
             let pitch = (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0;
-            let at = m.center();
             if !m.silent {
-                self.handle_mob_events(vec![MobEvent::Sound(
-                    "entity.slime.attack",
-                    at,
-                    1.0,
-                    pitch,
-                )])?;
+                let strike = m.played_sound("entity.slime.attack", 1.0, pitch);
+                self.handle_mob_events(vec![strike])?;
             }
         }
         Ok(())

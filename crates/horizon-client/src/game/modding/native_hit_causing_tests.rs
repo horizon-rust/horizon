@@ -159,6 +159,7 @@ fn cloud(game: &mut Game<'_>, owner: Option<u32>, victim: Victim) {
         AT,
         &Text::literal("cloud"),
         (Some(Who::Player), owner),
+        None,
     );
 }
 
@@ -230,6 +231,7 @@ fn a_potion_nobody_threw_is_still_what_hurts_the_host() {
         game.player.as_mut().unwrap().invulnerable = false;
         let attack = Attack {
             projectile: Some(POTION),
+            projectile_is_potion: true,
             ..Default::default()
         };
         let nobody = game.potion_owner(None, None);

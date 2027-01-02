@@ -871,6 +871,25 @@ fn delete_words_removes_the_word_before_the_end() {
     assert!(!delete_words(&mut v, 1));
     assert_eq!(v, "stone");
 }
+/// `GuiGraphicsExtractor.tooltip` with `linesBeforeExtraSpace` 0: 10 from each line to the next,
+/// and a height of 28 for three, which the bottom of the screen shows (240 - 28 - 3).
+#[test]
+fn a_widgets_tooltip_spaces_its_lines_evenly() {
+    let atlas = crate::hud::test_atlas();
+    let lines = vec![Text::literal("line"); 3];
+    let line_tops = |cursor| {
+        let mut batch = HudBatch::scratch([320, 240]);
+        tooltip(&mut batch, &atlas, &lines, cursor);
+        let a_line = batch.vertices.len() / 3;
+        assert!(a_line > 0);
+        [0, 1, 2].map(|i| batch.vertices[i * a_line].pos[1])
+    };
+    let [first, second, third] = line_tops((10.0, 100.0));
+    assert_eq!([second - first, third - second], [10.0, 10.0]);
+    let [lowest, ..] = line_tops((10.0, 239.0));
+    assert_eq!(lowest - first, 209.0 - 88.0);
+}
+
 #[test]
 fn a_keyboard_focused_tooltip_uses_vanillas_widget_edges() {
     let screen = (320, 240);
@@ -986,6 +1005,57 @@ fn nine_slice_metadata_reads_resolved_resource_names_without_files() {
     };
     assert_eq!((frame.width, frame.border), (40, [6; 4]));
 }
+#[test]
+fn layered_metadata_overrides_the_base_directory() {
+    // As packs::resources builds it: the index holds the base's files and the
+    // pack's overrides, so a pack's .mcmeta wins over vanilla's (Faithful's
+    // tooltip/frame border 12, vanilla's 10) and base-only sprites remain.
+    let root = std::env::temp_dir().join(format!("horizon-ui-meta-layered-{}", std::process::id()));
+    let sprites = root.join("assets/minecraft/textures/gui/sprites");
+    std::fs::create_dir_all(sprites.join("tooltip")).unwrap();
+    std::fs::create_dir_all(sprites.join("widget")).unwrap();
+    std::fs::write(
+        sprites.join("tooltip/frame.png.mcmeta"),
+        r#"{"gui":{"scaling":{"type":"nine_slice","width":100,"height":100,"border":10,"stretch_inner":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sprites.join("widget/button.png.mcmeta"),
+        r#"{"gui":{"scaling":{"type":"nine_slice","width":20,"height":12,"border":3}}}"#,
+    )
+    .unwrap();
+    let base = ResourceSource::directory(root.clone());
+    let mut index: std::collections::BTreeMap<String, Resource> = base
+        .list("")
+        .into_iter()
+        .map(|name| (name.clone(), Resource::file(base.clone(), name)))
+        .collect();
+    index.insert(
+        "assets/minecraft/textures/gui/sprites/tooltip/frame.png.mcmeta".to_owned(),
+        Resource::bytes(
+            br#"{"gui":{"scaling":{"type":"nine_slice","width":100,"height":100,"border":12,"stretch_inner":true}}}"#
+                .to_vec(),
+        ),
+    );
+    let layered = ResourceSource::layered(index, base);
+    let metadata = read_metadata(&layered);
+    std::fs::remove_dir_all(&root).unwrap();
+    let Some(Scaling::NineSlice(frame)) = metadata.0.get("gui/sprites/tooltip/frame") else {
+        panic!("the frame keeps its nine-slice metadata");
+    };
+    assert_eq!(
+        (frame.width, frame.height, frame.border),
+        (100, 100, [12; 4])
+    );
+    let Some(Scaling::NineSlice(button)) = metadata.0.get("gui/sprites/widget/button") else {
+        panic!("the base-only button keeps its nine-slice metadata");
+    };
+    assert_eq!(
+        (button.width, button.height, button.border),
+        (20, 12, [3; 4])
+    );
+}
+
 /// A tooltip style names its sprites as `TooltipRenderUtil` does, in the GUI atlas's names;
 /// the box draws the background, then the frame, 12 pixels out from the contents, each
 /// stretched when it has no `gui.scaling` (`GuiMetadataSection.DEFAULT`), and nothing

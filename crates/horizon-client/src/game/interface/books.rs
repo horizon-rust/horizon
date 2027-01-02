@@ -29,10 +29,7 @@ use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 use horizon_world::{level::flags as level_flags, registry::BlockStateId};
 use mod_api::client::widgets::byte_index;
-use winit::{
-    event::{ElementState, KeyEvent},
-    keyboard::{KeyCode, PhysicalKey},
-};
+use winit::keyboard::KeyCode;
 
 const BLACK: u32 = 0xFF00_0000;
 const PAGE_CHARS: usize = 1024;
@@ -304,7 +301,7 @@ impl Game<'_> {
             stack
         };
         if self.lan_acting.is_some() {
-            if written {
+            if written && stack.data().is_some_and(|d| d.written.is_some()) {
                 let hand = i32::from(self.hand == Hand::Off);
                 self.guest_packets
                     .push(C::OpenBook(play::OpenBook { hand }));
@@ -456,14 +453,16 @@ impl Game<'_> {
         }
     }
     /// The screen a book in hand opens: `BookEditScreen` for a book and
-    /// quill, `BookViewScreen` for a written book.
+    /// quill, `BookViewScreen` for a written book, each only with its content
+    /// component: a written book has none by default.
     fn book_screen(&self, stack: &ItemStack) -> Option<BookScreen> {
         Some(match &*stack.item {
             "minecraft:writable_book" => {
-                let mut pages = stack
-                    .data()
-                    .map(|d| d.writable_pages.clone())
-                    .unwrap_or_default();
+                let data = stack.data();
+                if data.is_some_and(|d| d.other("!minecraft:writable_book_content").is_some()) {
+                    return None;
+                }
+                let mut pages = data.map(|d| d.writable_pages.clone()).unwrap_or_default();
                 if pages.is_empty() {
                     pages.push(String::new());
                 }
@@ -479,7 +478,7 @@ impl Game<'_> {
                     page_edit,
                 }
             }
-            "minecraft:written_book" => BookScreen::View {
+            "minecraft:written_book" if stack.data()?.written.is_some() => BookScreen::View {
                 pages: view_pages(stack.data()),
                 page: 0,
                 lectern: None,
@@ -677,25 +676,6 @@ impl Game<'_> {
                 .update_connection(conn, |g| g.menu_sent[menu_slot] = None);
         }
     }
-    pub(super) fn book_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        if let Some(shortcut) = self.edit_shortcut(event) {
-            self.book_shortcut(shortcut);
-            return;
-        }
-        let key = match event.physical_key {
-            PhysicalKey::Code(k) => Some(k),
-            _ => None,
-        };
-        let text = event
-            .text
-            .as_deref()
-            .filter(|_| self.types_text())
-            .and_then(|text| self.editor_text_pre(text));
-        self.book_input(key, text.as_deref());
-    }
     /// A key and the text it typed in the open book (the keyboard, or a
     /// controller's on-screen keyboard).
     pub(super) fn book_input(&mut self, key: Option<KeyCode>, text: Option<&str>) {
@@ -852,7 +832,10 @@ impl Game<'_> {
         }
     }
     /// Ctrl+A/C/V/X: the title box while signing, else the page.
-    pub(super) fn book_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+    pub(in crate::game) fn book_shortcut(
+        &mut self,
+        shortcut: horizon_client::clipboard::EditShortcut,
+    ) {
         // Cut and Paste change text: gated like typing. Copy and Select All stay.
         if matches!(
             shortcut,
@@ -1178,13 +1161,15 @@ impl Game<'_> {
     pub(super) fn tick_lecterns(&mut self) {
         self.follow_lectern();
         let mut done = Vec::new();
-        for (key, left) in &mut self.lectern_pulses {
+        for (key, left) in &mut self.block_activity.lectern_pulses {
             *left -= 1;
             if *left <= 0 {
                 done.push(*key);
             }
         }
-        self.lectern_pulses.retain(|(_, left)| *left > 0);
+        self.block_activity
+            .lectern_pulses
+            .retain(|(_, left)| *left > 0);
         for key in done {
             self.set_lectern_powered(key, false);
         }
@@ -1203,7 +1188,7 @@ impl Game<'_> {
     ) -> horizon_client::Result<BlockStateId> {
         if !game_master
             || !block_entity_item::carries_book(stack)
-            || &*self.res.facts().get(state).name != "minecraft:lectern"
+            || !is_lectern(&self.res.facts().get(state).name)
         {
             return Ok(state);
         }
@@ -1218,13 +1203,8 @@ impl Game<'_> {
     /// `LecternBlock.useItemOn`: a book goes onto an empty lectern.
     pub(super) fn use_lectern(&mut self, pos: [i32; 3], held: Option<&ItemStack>) -> bool {
         let key = (pos[0], pos[1], pos[2]);
-        if &*self
-            .res
-            .facts()
-            .get(self.world.block(pos[0], pos[1], pos[2]))
-            .name
-            != "minecraft:lectern"
-        {
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        if !is_lectern(&self.res.facts().get(state).name) {
             return false;
         }
         let has_book = matches!(self.world.block_entities.get(&key), Some(BlockEntity::Lectern(l)) if l.book.is_some());
@@ -1527,7 +1507,7 @@ impl Game<'_> {
             self.with_level(|b, level, ticks| {
                 b.schedule_tick(level, ticks, BlockPos::new(key.0, key.1, key.2), 2)
             });
-            self.lectern_pulses.push((key, 2));
+            self.block_activity.lectern_pulses.push((key, 2));
             self.level_event_at(1043, [key.0, key.1, key.2], 0);
             self.container_changed(key);
             if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
@@ -2072,6 +2052,10 @@ impl Game<'_> {
         }
     }
 }
+/// A lectern, or a content block templated on it.
+pub(super) fn is_lectern(name: &str) -> bool {
+    horizon_client::block_entity_types::factory_acts_as(name) == "minecraft:lectern"
+}
 /// `LecternBlock.getAnalogOutputSignal` and
 /// `LecternBlockEntity.getRedstoneSignal`: the state's `has_book` gates the
 /// answer, and an entity with no book reads 14 (a page count of 0 is a page
@@ -2083,7 +2067,7 @@ pub(super) fn lectern_signal(
     pos: BlockPos,
 ) -> Option<i32> {
     let s = registry.state(state)?;
-    if s.name != "minecraft:lectern" {
+    if !is_lectern(&s.name) {
         return None;
     }
     if s.properties.get("has_book").is_none_or(|v| v != "true") {
@@ -2281,7 +2265,7 @@ mod lectern_signal_tests {
         item_data::WrittenBook,
         items::ItemStack,
     };
-    use horizon_core::position::BlockPos;
+    use horizon_core::{nbt::Tag, position::BlockPos};
     use horizon_world::level::LevelAccess;
     use horizon_world::registry::BlockStateId;
 
@@ -2397,6 +2381,26 @@ mod lectern_signal_tests {
             "page 0"
         );
         assert_eq!(signal(&mut game, true, Some(written), 1), 15, "last page");
+    }
+
+    /// `Player.openItemGui` asks for the content component; only the book and
+    /// quill has one by default.
+    #[test]
+    #[ignore = "daily"]
+    fn a_book_without_its_content_opens_no_screen() {
+        let mut resources = None;
+        let game = server_game(&mut resources);
+        let mut written = ItemStack::new("minecraft:written_book", 1);
+        assert!(game.book_screen(&written).is_none());
+        written.data_mut().written = Some(WrittenBook::default());
+        assert!(game.book_screen(&written).is_some());
+        let mut writable = ItemStack::new("minecraft:writable_book", 1);
+        assert!(game.book_screen(&writable).is_some());
+        writable.data_mut().set_other(
+            "!minecraft:writable_book_content",
+            Some(Tag::compound(Vec::<(&str, Tag)>::new())),
+        );
+        assert!(game.book_screen(&writable).is_none());
     }
 }
 impl BookScreen {

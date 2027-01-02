@@ -40,8 +40,8 @@ pub fn after_hurt(m: &mut Mob, source: &Damage) {
     }
 }
 
-/// A zombie conversion's level event (`ConversionTracker`, `Zombie.freezingTracker`): 1040,
-/// 1041 and 1058 draw the pitch `(a - b) * 0.2 + 1`, 1056 and 1057 `a * 0.1 + 0.9`, all at
+/// A zombie's or skeleton's conversion level event (`ConversionTracker`, `Zombie.freezingTracker`):
+/// 1040, 1041, 1048 and 1058 draw the pitch `(a - b) * 0.2 + 1`, 1056 and 1057 `a * 0.1 + 0.9`, all at
 /// volume 2. The client draws it from its own random (`LevelEventHandler.levelEvent`), so
 /// nothing comes from the mob's.
 fn conversion_sound(m: &Mob, sound: &'static str, one_draw: bool) -> MobEvent {
@@ -353,7 +353,8 @@ pub fn drowned_travel(
 ) -> bool {
     // isUnderWater: the eye is in water (26.4 reads the fluid state this
     // tick updated, where 26.3 lagged a tick in `wasEyeInWater`).
-    if !(m.fluids.eye_in_water && m.fluids.in_water && drowned_wants_to_swim(m, w)) {
+    let eyes_under = m.fluids.eye_in_water || m.fluids.eye_in_modded;
+    if !(eyes_under && m.moves_as_in_water() && drowned_wants_to_swim(m, w)) {
         return false;
     }
     m.move_relative(0.01, input);
@@ -821,16 +822,10 @@ fn skeleton_freezing(m: &mut Mob, cx: &mut Cx) {
             // ConversionTracker.doConversion: convertTo(STRAY,
             // ConversionParams.single(this, true, true)).
             convert(m, "minecraft:stray", cx);
-            // levelEvent 1048: the conversion sound at the stray, unless it
-            // is silent.
+            // levelEvent 1048, unless the stray is silent.
             if !m.silent {
-                let pitch = (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0;
-                cx.events.push(MobEvent::Sound(
-                    "entity.skeleton.converted_to_stray",
-                    m.center(),
-                    2.0,
-                    pitch,
-                ));
+                let sound = "entity.skeleton.converted_to_stray";
+                cx.events.push(conversion_sound(m, sound, false));
             }
         }
     } else {

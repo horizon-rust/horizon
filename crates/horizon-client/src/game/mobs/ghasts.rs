@@ -241,7 +241,7 @@ impl Game<'_> {
         horizon_client::entities::ObstacleGrid::with_roots(boxes, roots)
     }
     /// `HappyGhast.mobInteract`. Returns whether the click was used.
-    pub(super) fn interact_happy_ghast(&mut self, index: usize, item: &str) -> bool {
+    pub(super) fn interact_happy_ghast(&mut self, index: usize) -> bool {
         let m = &self.mobs[index];
         if !m.alive() || Some(m.id) == self.riding {
             return false;
@@ -250,26 +250,14 @@ impl Game<'_> {
             // Animal.mobInteract: food grows it up.
             return false;
         }
-        let at = m.center();
         let sneaking = self.keys.held(Action::Sneak);
         let harnessed = m.extra.body_id().is_some();
         // Equippable.equipOnInteract: a harness goes on a bare adult.
-        if item.ends_with("_harness") && item.starts_with("minecraft:") && !harnessed {
-            let held = self.held().cloned().map(|mut stack| {
-                stack.count = 1;
-                stack
-            });
-            self.mobs[index].extra.set_body_stack(held);
-            horizon_client::mobs::finalize::guarantee_equipped_drop(
-                &mut self.mobs[index],
-                horizon_items::equipment::BODY,
-            );
-            self.audio
-                .play("minecraft:entity.happy_ghast.equip", Some(at), 1.0, 1.0);
-            self.consume_held_for_transfer();
-            let id = self.mobs[index].id;
-            let pos = self.mobs[index].position;
-            self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
+        if !harnessed
+            && let Some(stack) = self.held()
+            && self.equips_on_click(m, stack, "body")
+        {
+            self.equip_mount_body(index, stack.clone());
             return true;
         }
         // Entity.interact: shears take the harness off again
@@ -279,13 +267,10 @@ impl Game<'_> {
             && !sneaking
             && self.mount_passenger_count(m.id) == 0
             && let Some(harness) = m.extra.body_stack()
+            && let Some(sound) = horizon_client::item_sync::sheared_from(harness, "body")
             && !self.kept_on(harness)
         {
-            self.shear_equipment(
-                index,
-                horizon_items::equipment::BODY,
-                "minecraft:entity.happy_ghast.unequip",
-            );
+            self.shear_equipment(index, horizon_items::equipment::BODY, sound.as_deref());
             return true;
         }
         if harnessed && !sneaking {
@@ -294,7 +279,8 @@ impl Game<'_> {
             let id = self.mobs[index].id;
             let species = self.mobs[index].species();
             if self.mount_passenger_count(id) >= Self::mount_capacity(species) {
-                return false;
+                // `SUCCESS` even when `startRiding` finds no seat.
+                return true;
             }
             if !self.native_may_board(id) {
                 return true;

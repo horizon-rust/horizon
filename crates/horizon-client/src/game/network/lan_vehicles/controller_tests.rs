@@ -645,6 +645,150 @@ fn a_cloud_follows_a_guest_driven_boat_only_when_it_ticks() {
     assert_eq!(game.breath_clouds[0].at, seat);
 }
 
+/// `ServerExplosion.hurtEntities`: the push of a boat a player drives goes to that player's
+/// client, which moves the boat; an empty boat takes its push here. The driver, a passenger, gets
+/// none of their own (`Entity.isPushedByExplosions`).
+#[test]
+#[ignore = "daily"]
+fn a_blast_sends_a_driven_boats_push_to_its_driver() {
+    use horizon_protocol::packets::play::Clientbound as C;
+    let root = movement_resource_root();
+    crate::game::resource_load::integrated_test_game!(
+        game,
+        root,
+        std::env::temp_dir().join(format!("horizon-boat-blast-{}", std::process::id()))
+    );
+    game.build_registries();
+    game.set_allow_commands(true);
+    forceload_stone_floor(&mut game);
+    for z in ["4.5", "10.5"] {
+        // Invulnerable: this near, the blast would break them.
+        assert!(game.run_command(&format!("summon oak_boat 4.5 200 {z} {{Invulnerable:1b}}")));
+    }
+    let boat = game.boats[0].id;
+    host_vehicle_game(&mut game, "boat-blast-test", 2);
+    let (mut driver, sent) = guest_with_packets(2, 21);
+    (driver.vehicle, driver.vehicle_order) = (Some(boat), 1);
+    game.lan.as_mut().unwrap().hub.guests.push(driver);
+    while sent.try_recv().is_ok() {}
+
+    game.explode(None, [4.5, 200.0, 7.5], 2.0, Default::default())
+        .unwrap();
+
+    let speeds: Vec<_> = game.boats.iter().map(|b| b.velocity.z).collect();
+    assert_eq!(speeds[0], 0.0, "the server leaves the driven boat alone");
+    assert!(speeds[1] > 0.1, "{speeds:?}");
+    let pushes: Vec<_> = sent
+        .try_iter()
+        .filter_map(|out| match out {
+            horizon_client::lan::Out::Packet(body) => {
+                let mut r = horizon_protocol::buf::Reader::new(&body);
+                let id = r.varint().unwrap();
+                match C::decode(id, r.rest()) {
+                    Ok(C::AddEntityMotion(p)) => Some((p.id, p.impulse[2])),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    // Both boats stand three blocks from the blast: the same push the other way.
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    let (pushed, push) = pushes[0];
+    assert_eq!(pushed, boat as i32);
+    assert!((push + speeds[1]).abs() < 0.001, "{push} {speeds:?}");
+}
+
+/// `AbstractBoat` seats a player a third of its height up (`getPassengerAttachmentPoint`), less
+/// that player's own attachment, also when the packet comes outside the guest's turn.
+#[test]
+#[ignore = "daily"]
+fn a_guest_sits_in_the_boat_it_steers_at_its_own_scale() {
+    let root = movement_resource_root();
+    crate::game::resource_load::integrated_test_game!(
+        game,
+        root,
+        std::env::temp_dir().join(format!("horizon-boat-scale-{}", std::process::id()))
+    );
+    game.build_registries();
+    game.set_allow_commands(true);
+    forceload_origin(&mut game, Chunk::empty(0, 0));
+    host_vehicle_game(&mut game, "boat-scale-test", 2);
+    let start = Vec3::new(3.5, 205.5, 4.5);
+    let boat = crate::game::boats::Boat::new(7, "oak".into(), start, 0.0);
+    game.boats.push(boat);
+    let mut driver = guest(2, 21);
+    (driver.vehicle, driver.vehicle_order) = (Some(7), 1);
+    driver.vehicle_good = Some(start.components());
+    game.lan.as_mut().unwrap().hub.guests.push(driver);
+    for (scale, below) in [(1.0, 0.6), (2.0, 1.2)] {
+        game.as_guest(2, |game| game.player.as_mut().unwrap().scale = scale)
+            .unwrap();
+        let packet = play::MoveVehicleRequest {
+            position: [3.5, 205.375, 4.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+        };
+        tick_then_move(&mut game, 2, &packet);
+        let y = game.lan.as_ref().unwrap().hub.guest(2).unwrap().position[1];
+        assert!(
+            (y - (205.375 + 0.1875 - below)).abs() < 1e-6,
+            "{scale}: {y}"
+        );
+    }
+}
+
+/// The move of a guest's last packet presses what it passed once.
+#[test]
+#[ignore = "daily"]
+fn a_guest_boat_without_a_new_packet_passes_nothing() {
+    let root = movement_resource_root();
+    crate::game::resource_load::integrated_test_game!(
+        game,
+        root,
+        std::env::temp_dir().join(format!("horizon-boat-wire-{}", std::process::id()))
+    );
+    game.build_registries();
+    game.set_allow_commands(true);
+    forceload_stone_floor(&mut game);
+    assert!(game.run_command("summon oak_boat 4.5 200 4.5"));
+    let boat = game.boats[0].id;
+    host_vehicle_game(&mut game, "boat-wire-test", 2);
+    let mut driver = guest(2, 21);
+    (driver.vehicle, driver.vehicle_order) = (Some(boat), 1);
+    game.lan.as_mut().unwrap().hub.guests.push(driver);
+    game.settings.simulation_distance = 4;
+    game.update_chunk_tickets();
+    let registry = &game.pack.assets.registry;
+    let wire = registry.default_state("minecraft:tripwire").unwrap();
+    let pressed = |game: &Game| {
+        let state = game.world.block(7, 200, 4);
+        game.pack.assets.registry.state(state).unwrap().properties["powered"] == "true"
+    };
+
+    game.world.set(7, 200, 4, wire).unwrap();
+    tick_then_move(
+        &mut game,
+        2,
+        &play::MoveVehicleRequest {
+            position: [10.5, 200.0, 4.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+        },
+    );
+    game.tick_boats();
+    game.tick_entity_contacts().unwrap();
+    assert!(pressed(&game));
+
+    game.world.set(7, 200, 4, wire).unwrap();
+    game.ticks += 1;
+    game.tick_boats();
+    game.tick_entity_contacts().unwrap();
+    assert!(!pressed(&game));
+}
+
 /// AbstractBoat.tick runs the block passes on both sides of a ride. Only
 /// the authority counts the drop there. The server checks its guest's
 /// packets before it knows which blocks the boat crossed.

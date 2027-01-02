@@ -3,9 +3,10 @@
 //! drive the game through the same paths a controller does: the left stick (`pad_move_axes`),
 //! the view turn (`input_look`) and the bound actions (`pad_action`), so every mapping and
 //! rule the pad follows holds for touch too. Out of play (title, menus, inventories) a finger is
-//! the mouse: it moves the pointer and holds the left button.
+//! the mouse: tapping clicks, dragging horizontally drags (sliders), and dragging vertically
+//! scrolls lists naturally in non-inventory menus (following iMC-Horizon's `Gesture` split).
 //!
-//! In play, with the upstream touch layout (`horizon_client_render::touch::layout`, crosshair scheme):
+//! In play, with the upstream touch layout (`horizon_client_ui::touch::layout`, crosshair scheme):
 //! a finger on the joystick's side (the left, or the right for left-handed players) is a joystick
 //! from where it lands; anywhere else it drags the view, a quick tap there uses (places, opens)
 //! and a still hold attacks (mines). The layout's buttons jump, sneak (a toggle), sprint, attack, use, open the inventory, chat, pause
@@ -21,7 +22,7 @@
 #![cfg(target_os = "ios")]
 
 use super::*;
-use horizon_client_render::touch::{self, aim, holds::Holds, layout};
+use horizon_client_ui::touch::{self, aim, holds::Holds, layout};
 use layout::Control;
 use std::cell::RefCell;
 use winit::dpi::PhysicalPosition;
@@ -45,8 +46,13 @@ const READ_EACH_TICK: [&str; 2] = ["key.jump", "key.sprint"];
 #[derive(Clone, Copy)]
 enum Role {
     /// Out of play: the mouse pointer. The left button goes down once the finger moves (a
-    /// drag) or lifts (a tap), so a second finger landing first can make it a scroll instead.
+    /// horizontal drag, or any drag on screens expecting 2D drags) or lifts (a tap), so a
+    /// second finger landing first can make it a two-finger scroll and a vertical drag in
+    /// menus can scroll naturally without pressing the item under the finger.
     Pointer { start: [f32; 2], pressed: bool },
+    /// Out of play: one finger dragging vertically scrolls the menu under `anchor` without
+    /// pressing the left mouse button (adapted from `Hocine123321/iMC-Horizon`).
+    SingleScroll { anchor: [f32; 2], last_y: f32 },
     /// Out of play: two fingers dragging scroll what's under them, as a mouse wheel.
     Scroll,
     /// The joystick, from where the finger landed (pixels).
@@ -122,7 +128,7 @@ impl MenuButton {
     }
 }
 
-/// The touch layout the launcher's editor writes (`horizon_client_render::touch::layout::Settings`
+/// The touch layout the launcher's editor writes (`horizon_client_ui::touch::layout::Settings`
 /// as JSON): one for every instance, in the app's Documents. The game runs in the instance's
 /// folder (`--game-dir`), so the path isn't relative to it.
 fn layout_file() -> std::path::PathBuf {
@@ -176,6 +182,21 @@ fn binding(control: Control) -> Option<&'static str> {
     })
 }
 
+/// Whether `control` is on the screen in the player's layout.
+pub(super) fn control_visible(control: Control) -> bool {
+    with(|s| s.settings.as_ref().is_some_and(|s| s.visible(control)))
+}
+
+/// Keeps the title screens' corner texts off the screen's round corners: at the edge of what iOS
+/// calls safe.
+pub(super) fn inset_title(window: &winit::window::Window) {
+    use winit::platform::ios::WindowExtIOS;
+    let whole = window.outer_size().width.max(1);
+    // Sideways, iOS keeps both sides equally clear.
+    let side = whole.saturating_sub(window.safe_area_size().width) as f32 / 2.0;
+    horizon_client::title::set_side_inset(side / whole as f32);
+}
+
 impl Game<'_> {
     fn touch_surface(&self) -> Option<[f32; 2]> {
         let r = self.renderer.as_ref()?;
@@ -193,6 +214,20 @@ impl Game<'_> {
     /// vanilla's. Otherwise sneaking is held, and the Sneak button holds it from tap to tap.
     fn touch_sneak_toggles(&self) -> bool {
         self.settings.controller.toggle_sneak || self.settings.toggle_crouch
+    }
+
+    /// Whether a lone vertical drag should scroll like a mouse wheel instead of
+    /// pressing and dragging. Excluded on screens where vertical drags move items,
+    /// widgets, or 2D canvases.
+    fn touch_single_finger_scroll(&self) -> bool {
+        !matches!(
+            self.screen,
+            Screen::Inventory
+                | Screen::Creative
+                | Screen::Advancements
+                | Screen::HudEditor
+                | Screen::Mod
+        )
     }
 
     /// The inventory is open (survival's, a container's or creative's), with nothing over it:
@@ -351,6 +386,9 @@ impl Game<'_> {
             return;
         };
         self.touch_pointer(event_loop, at, None);
+        // Mark touch wheel events as scroll-only so cycle buttons (Create World,
+        // World Options, dialogs) don't step through values during a swipe.
+        self.pad.menu.step_scroll = true;
         self.handle_window_event(
             event_loop,
             id,
@@ -364,6 +402,7 @@ impl Game<'_> {
             },
             input_trace::InputOrigin::User,
         );
+        self.pad.menu.step_scroll = false;
     }
 
     /// The scrolling fingers' midpoint.
@@ -468,10 +507,12 @@ impl Game<'_> {
                     }
                 });
                 Role::Scroll
-            } else if roles
-                .iter()
-                .any(|r| matches!(r, Role::Pointer { .. } | Role::Scroll))
-            {
+            } else if roles.iter().any(|r| {
+                matches!(
+                    r,
+                    Role::Pointer { .. } | Role::SingleScroll { .. } | Role::Scroll
+                )
+            }) {
                 Role::Ignored
             } else {
                 self.touch_pointer(event_loop, at, None);
@@ -551,21 +592,55 @@ impl Game<'_> {
                 start,
                 pressed: false,
             } => {
-                if (at[0] - start[0]).hypot(at[1] - start[1]) / size[1] > STILL {
-                    // A drag: the button goes down where the finger landed.
-                    self.touch_pointer(event_loop, start, Some(true));
-                    self.touch_pointer(event_loop, at, None);
-                    with(|s| {
-                        if let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id) {
-                            f.1 = Role::Pointer {
-                                start,
-                                pressed: true,
-                            };
-                        }
-                    });
+                let (dx, dy) = (at[0] - start[0], at[1] - start[1]);
+                if dx.hypot(dy) / size[1] > STILL {
+                    if self.touch_single_finger_scroll() && dy.abs() > dx.abs() {
+                        // Vertical drag in a menu: scroll naturally from where the finger
+                        // landed without pressing the item under it.
+                        with(|s| {
+                            if let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id) {
+                                f.1 = Role::SingleScroll {
+                                    anchor: start,
+                                    last_y: at[1],
+                                };
+                            }
+                        });
+                        self.touch_wheel(event_loop, start, dy);
+                    } else {
+                        // Horizontal drag (sliders) or a screen expecting 2D drags:
+                        // the button goes down where the finger landed.
+                        self.touch_pointer(event_loop, start, Some(true));
+                        self.touch_pointer(event_loop, at, None);
+                        with(|s| {
+                            if let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id) {
+                                f.1 = Role::Pointer {
+                                    start,
+                                    pressed: true,
+                                };
+                            }
+                        });
+                    }
                 }
             }
             Role::Pointer { pressed: true, .. } => self.touch_pointer(event_loop, at, None),
+            Role::SingleScroll { anchor, last_y } => {
+                if self.touch_playing() {
+                    with(|s| s.fingers.retain(|f| f.0 != id));
+                    return;
+                }
+                let dy = at[1] - last_y;
+                with(|s| {
+                    if let Some(f) = s.fingers.iter_mut().find(|f| f.0 == id) {
+                        f.1 = Role::SingleScroll {
+                            anchor,
+                            last_y: at[1],
+                        };
+                    }
+                });
+                if dy != 0.0 {
+                    self.touch_wheel(event_loop, anchor, dy);
+                }
+            }
             Role::Scroll => {
                 let (Some(mid), Some(from)) = (Self::touch_scroll_mid(), with(|s| s.scroll_from))
                 else {
@@ -656,7 +731,7 @@ impl Game<'_> {
                     self.touch_act(action, false);
                 }
             }
-            Role::Joystick { .. } | Role::Ignored => {}
+            Role::SingleScroll { .. } | Role::Joystick { .. } | Role::Ignored => {}
         }
     }
 

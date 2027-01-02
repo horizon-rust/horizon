@@ -493,8 +493,10 @@ pub fn push_along(push: Vec3, movement: Vec3) -> Vec3 {
         push
     }
 }
-/// The minecart's passenger attachment minus Player.DEFAULT_VEHICLE_ATTACHMENT.
-pub const SEAT: f64 = PASSENGER_Y - 0.6;
+/// `Entity.positionRider` for a player in a minecart at `at`, whose own vehicle attachment is `below`.
+pub fn player_seat(at: Vec3, below: f64) -> Vec3 {
+    Vec3::new(at.x, at.y + PASSENGER_Y - below, at.z)
+}
 /// The placeholder container key under which an open cart's items live.
 pub const CART_KEY_Y: i32 = horizon_client::lan::menu::VEHICLE_KEY_Y;
 
@@ -1037,7 +1039,18 @@ pub fn furnace_speed(c: &Minecart, base: f64) -> f64 {
         base
     }
 }
-horizon_client::impl_joined!(Minecart);
+impl horizon_client::join_seq::Joined for Minecart {
+    fn join_seq(&self) -> horizon_client::join_seq::JoinSeq {
+        self.join
+    }
+    fn set_join_seq(&mut self, seq: horizon_client::join_seq::JoinSeq) {
+        self.join = seq;
+    }
+    /// Minecarts are found by box through their list's cell grid (`join_seq/grid.rs`).
+    fn grid_point(&self) -> Option<[f64; 3]> {
+        Some([self.position.x, self.position.y, self.position.z])
+    }
+}
 horizon_mod_runtime::impl_attachment_lifetime!(Minecart);
 impl horizon_client::entity_rules::EntityRules for Minecart {
     fn is_no_gravity(&self) -> bool {

@@ -131,6 +131,14 @@ pub fn read_metadata(root: &ResourceSource) -> UiMetadata {
     }
     UiMetadata(map)
 }
+/// The installed nine-slice metadata for `sprite` (width, height, border,
+/// stretch_inner), when its `.png.mcmeta` declares one.
+pub fn installed_nine_slice(sprite: &str) -> Option<(u32, u32, [u32; 4], bool)> {
+    match scaling_metadata(sprite) {
+        Some(Scaling::NineSlice(n)) => Some((n.width, n.height, n.border, n.stretch_inner)),
+        _ => None,
+    }
+}
 /// The sprite's scaling metadata, when its `.png.mcmeta` has any.
 fn scaling_metadata(sprite: &str) -> Option<Scaling> {
     SCALING
@@ -1042,6 +1050,30 @@ pub fn menu_background(
         batch.fill(atlas, x, y, w, h, rgba(0, 0, 0, 160));
     }
 }
+
+/// `LoadingDotsText.get`.
+pub fn loading_dots(millis: u128) -> &'static str {
+    ["O o o", "o O o", "o o O", "o O o"][(millis / 300 % 4) as usize]
+}
+
+/// `LoadingDotsWidget` in the middle of `rect`: the message over the moving dots, 28 tall.
+pub fn loading_dots_widget(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    message: &Text,
+    [x, y, w, h]: [f32; 4],
+    millis: u128,
+) {
+    let mw = atlas.font.width_text(message).ceil();
+    let left = (x + (w - mw) / 2.0).trunc();
+    let top = (y + (h - 28.0) / 2.0).trunc();
+    let centre = left + (mw / 2.0).trunc();
+    batch.text_styled(atlas, message, left, top + 2.0, u32::MAX, true);
+    let dots = loading_dots(millis);
+    let dw = HudBatch::text_width(atlas, dots).ceil();
+    let dots_x = centre - (dw / 2.0).trunc();
+    batch.text(atlas, dots, dots_x, top + 17.0, 0xFF80_8080, true);
+}
 /// Header and footer separators of list screens.
 pub fn separators(
     batch: &mut HudBatch,
@@ -1108,12 +1140,7 @@ fn scroller_height(height: f32, content: f32) -> f32 {
         .min(height - 8.0)
 }
 /// The visible scrollbar thumb, shared by painting and pointer input.
-pub(crate) fn scrollbar_thumb(
-    top: f32,
-    bottom: f32,
-    content: f32,
-    scroll: f32,
-) -> Option<(f32, f32)> {
+pub fn scrollbar_thumb(top: f32, bottom: f32, content: f32, scroll: f32) -> Option<(f32, f32)> {
     let height = bottom - top;
     if content <= height {
         return None;
@@ -1251,7 +1278,7 @@ pub fn tooltip(batch: &mut HudBatch, atlas: &HudAtlas, lines: &[Text], cursor: (
     let mut x = cursor.0 + 12.0;
     let mut y = cursor.1 - 12.0;
     if x + w > batch.width {
-        x = (cursor.0 - 24.0 - w).max(4.0);
+        x = (x - 24.0 - w).max(4.0);
     }
     if y + h + 3.0 > batch.height {
         y = batch.height - h - 3.0;
@@ -1372,17 +1399,14 @@ fn widget_offset(at: i32, edge: i32, height: i32) -> i32 {
     let start = (height - 3) as f32;
     horizon_core::jmath::round_f32(start + distance / height as f32 * (5.0 - start))
 }
+/// `GuiGraphicsExtractor.tooltip` of plain lines (`linesBeforeExtraSpace` 0): 10 a line, less 2.
+/// Only an item's tooltip has 2 more pixels under its first line.
 fn tooltip_size(atlas: &HudAtlas, lines: &[Text]) -> (f32, f32) {
     let w = lines
         .iter()
         .map(|l| atlas.font.width_text(l))
         .fold(0.0, f32::max);
-    let h = if lines.len() == 1 {
-        8.0
-    } else {
-        10.0 * lines.len() as f32
-    };
-    (w, h)
+    (w, 10.0 * lines.len() as f32 - 2.0)
 }
 /// `TooltipRenderUtil.getBackgroundSprite` and `getFrameSprite` of a tooltip style
 /// (`<namespace>:<path>`): `tooltip/<path>_background` and `tooltip/<path>_frame` in the style's
@@ -1450,9 +1474,9 @@ fn tooltip_box(
     crate::widgets::frame_tooltip(lines);
     tooltip_panel(batch, atlas, [x, y, w, h]);
     let mut ly = y;
-    for (i, line) in lines.iter().enumerate() {
+    for line in lines {
         batch.text_styled(atlas, line, x, ly, u32::MAX, true);
-        ly += if i == 0 { 12.0 } else { 10.0 };
+        ly += 10.0;
     }
 }
 

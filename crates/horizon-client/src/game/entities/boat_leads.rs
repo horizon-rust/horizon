@@ -11,7 +11,7 @@
 //! that client's position back (`handleMoveVehicle`), so vanilla never moves
 //! it by the rope either. Here the pull lands on the server's copy and the
 //! rider's client overwrites it the same way (`tick_boats`).
-use super::{Game, boats::Boat};
+use super::{Game, boats::Boat, leads::LeashInteraction};
 use horizon_client::actions::Action;
 use horizon_client::mobs::leash::{self, Holder, HolderState, Pending};
 use horizon_core::geometry::Vec3;
@@ -33,11 +33,7 @@ enum Held {
 }
 
 fn center(b: &Boat) -> Vec3 {
-    Vec3::new(
-        b.position.x,
-        b.position.y + f64::from(HEIGHT) / 2.0,
-        b.position.z,
-    )
+    b.bounds().center()
 }
 /// A boat as a lead's holder (`HolderState`), with its id.
 pub(super) fn boat_state(b: &Boat) -> (u32, HolderState) {
@@ -169,17 +165,7 @@ impl Game<'_> {
                 None => Held::Gone,
             },
             Holder::Knot(pos) => {
-                let name = self
-                    .res
-                    .facts()
-                    .get(self.world.block(pos[0], pos[1], pos[2]));
-                let fence = self
-                    .res
-                    .items()
-                    .block_tags
-                    .get("minecraft:fences")
-                    .is_some_and(|s| s.contains(&*name.name));
-                if fence {
+                if self.is_fence(pos) {
                     Held::At(leash::knot_state(pos), false)
                 } else {
                     Held::Gone
@@ -282,7 +268,7 @@ impl Game<'_> {
             horizon_client::mobs::happy_ghast::notify_leash_holder(m);
         }
         let away = distance(state.center, center(b));
-        if away > leash::SNAP {
+        if away > b.leash_distances.snap {
             let p = state.position;
             self.lead_sound("break", [p.x, p.y, p.z]);
             self.release_boat_leash(b, true);
@@ -291,7 +277,8 @@ impl Game<'_> {
         // `Entity.getKnownMovement` of the boat: its driving player's
         // movement when a player rows it, else its own delta movement.
         let own_known = self.controller_movement(b.id).unwrap_or(b.velocity);
-        if away > leash::ELASTIC - state.width - f64::from(WIDTH)
+        let elastic = b.leash_distances.elastic;
+        if away > elastic - state.width - f64::from(WIDTH)
             && let Some((force, torque)) = leash::elastic_pull(
                 b.position,
                 b.yaw,
@@ -299,6 +286,7 @@ impl Game<'_> {
                 &state,
                 own_known,
                 quad,
+                elastic,
             )
         {
             b.leash_spin += 10.0 * torque;
@@ -357,7 +345,7 @@ impl Game<'_> {
             b.leash = Some(holder);
             b.leash_player = player;
             b.leash_pending = None;
-        } else if b.age > 100 {
+        } else if b.age > 100 && !self.far_leash_waits(b.id) {
             b.leash_pending = None;
             self.drop_lead_item([b.position.x, b.position.y, b.position.z]);
         }
@@ -473,7 +461,7 @@ impl Game<'_> {
     /// whose box centre is `at`.
     fn boat_can_attach(&self, i: usize, at: glam::DVec3) -> bool {
         let c = center(&self.boats[i]);
-        distance(Vec3::new(at.x, at.y, at.z), c) <= leash::SNAP
+        distance(Vec3::new(at.x, at.y, at.z), c) <= self.boats[i].leash_distances.snap
     }
 
     /// The acting player's boats on a lead go to `to` (`Entity.interact` of a
@@ -513,18 +501,18 @@ impl Game<'_> {
     }
 
     /// `Leashable.dropLeash` for each boat in `list`.
-    pub(super) fn drop_boat_leashes(&mut self, list: &[usize]) {
+    pub(super) fn drop_boat_leashes(&mut self, list: &[usize], drop: bool) {
         let ids: Vec<_> = list.iter().map(|&i| self.boats[i].id).collect();
         for id in ids {
             if let Some(i) = self.boats.iter().position(|boat| boat.id == id) {
-                self.release_stored_boat_leash(i, true);
+                self.release_stored_boat_leash(i, drop);
             }
         }
     }
 
-    /// `Entity.interact`'s lead part for the boat at `i`; whether it took
-    /// the click.
-    pub(super) fn interact_boat_leash(&mut self, i: usize) -> bool {
+    /// `Entity.interact`'s lead part for the boat at `i`: the item context when
+    /// it took the click.
+    pub(super) fn interact_boat_leash(&mut self, i: usize) -> Option<LeashInteraction> {
         let item = self.held().map(|s| s.item.to_string());
         let c = center(&self.boats[i]);
         let at = [c.x, c.y, c.z];
@@ -537,7 +525,7 @@ impl Game<'_> {
         {
             self.lead_game_event("minecraft:entity_action", at);
             self.lead_sound("tied", at);
-            return true;
+            return Some(LeashInteraction::WithoutItem);
         }
         // Entity.shearOffAllLeashConnections: its own lead and every one
         // hanging on it.
@@ -556,12 +544,12 @@ impl Game<'_> {
                 for m in held_mobs {
                     self.break_leash(m, true, false);
                 }
-                self.drop_boat_leashes(&held_boats);
+                self.drop_boat_leashes(&held_boats, true);
                 self.lead_game_event("minecraft:shear", at);
                 self.audio
                     .play("minecraft:item.shears.snip", Some(at), 1.0, 1.0);
                 self.damage_held_tool();
-                return true;
+                return Some(LeashInteraction::WithItem);
             }
         }
         if self.boat_led_by_player(i) {
@@ -570,7 +558,7 @@ impl Game<'_> {
             self.release_stored_boat_leash(i, drop);
             self.lead_game_event("minecraft:entity_interact", at);
             self.lead_sound("untied", at);
-            return true;
+            return Some(LeashInteraction::WithoutItem);
         }
         let taken_by_player = self.boats[i].leash == Some(Holder::Player);
         if item.as_deref() == Some("minecraft:lead") && !taken_by_player {
@@ -578,7 +566,7 @@ impl Game<'_> {
             if self.boat_can_attach(i, player) {
                 self.release_stored_boat_leash(i, true);
                 let Some(i) = self.boats.iter().position(|boat| boat.id == id) else {
-                    return true;
+                    return Some(LeashInteraction::WithItem);
                 };
                 let player_uuid = self.acting_player_uuid();
                 self.boats.update(i, |b| {
@@ -588,17 +576,20 @@ impl Game<'_> {
                     b.leash_player = Some(player_uuid);
                 });
                 self.lead_sound("tied", at);
-                // The lead is always used up.
-                if let Some(stack) = self.held_mut().as_mut() {
+                // `Player.interactOn` restores the count of a player with
+                // infinite materials (creative); others spend the lead.
+                if !self.creative
+                    && let Some(stack) = self.held_mut().as_mut()
+                {
                     stack.count -= 1;
                     if stack.count == 0 {
                         *self.held_mut() = None;
                     }
                 }
-                return true;
+                return Some(LeashInteraction::WithItem);
             }
         }
-        false
+        None
     }
 
     /// The leads on boats that hang on a player or a mob, for the entity

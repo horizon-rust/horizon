@@ -205,8 +205,18 @@ fn cross(from: &mut Game<'_>, to: &mut Game<'_>, dx: f64, ids: &[u32]) {
 #[test]
 #[ignore = "daily"]
 fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
+    use horizon_client::mobs::WhoLookup;
     crate::game::region_teleport_tests::on_server_stack(|| {
         region_of_two_far_players(|a, spare, _shared, spares| {
+            // An owner watching the End credits is out of every level.
+            for credits in [true, false] {
+                let hub = &mut a.lan.as_mut().unwrap().hub;
+                hub.update_guest(13, |g| (g.won_game, g.loaded) = (credits, true))
+                    .unwrap();
+                assert_eq!(a.player_in_level([0, 0, 0, 13]), !credits);
+                let seen = a.lan_guest_views().iter().any(|(conn, _)| *conn == 13);
+                assert_eq!(seen, !credits, "credits: {credits}");
+            }
             spares.give(spare);
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.lan.as_ref().unwrap().hub.publish_roster();
@@ -228,6 +238,10 @@ fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
             a.hand_off_strays(None);
             b.run_region_tasks();
             assert_eq!(mob_ids(a), [101, 611, 612, 613]);
+            // The owner is in this level all the same, so the pets do not sit
+            // down as they do for one who is offline.
+            assert!(a.player_in_level([0, 0, 0, 13]));
+            assert!(!a.player_in_level([0, 0, 0, 99]));
 
             let stone = b
                 .pack
@@ -526,6 +540,57 @@ fn entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubl
     });
 }
 
+/// A player's mount and all it rides wait for the player, with the others aboard.
+#[test]
+#[ignore = "daily"]
+fn what_a_players_mount_rides_stays_until_the_player_goes() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let _b = a.region_topology().born.into_iter().next().unwrap().game;
+            let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let at = Vec3::new(FAR + 2.5, 64.0, 5.5);
+            a.spawn_primed_tnt(
+                horizon_core::position::BlockPos::new(at.x as i32, 64, 5),
+                false,
+                None,
+                None,
+            );
+            let tnt = a.tnts.iter().last().unwrap().id;
+            let boat = 710;
+            (a.boats).push(super::boats::Boat::new(boat, "oak".into(), at, 0.0));
+            for (id, vehicle) in [(701, tnt), (702, boat), (703, boat)] {
+                let mut m = Mob::new(id, cow.clone(), at, 0.0);
+                m.extra.mount = Some(vehicle);
+                a.mobs.push(m);
+            }
+            let ride = |a: &mut Game<'_>, conn, mount| {
+                let hub = &mut a.lan.as_mut().unwrap().hub;
+                hub.update_guest(conn, |g| g.vehicle = mount).unwrap();
+            };
+            ride(a, 12, Some(701));
+            a.hand_off_strays(None);
+            assert_eq!(mob_ids(a), [101, 701]);
+            assert_eq!((a.tnts.len(), a.boats.len()), (1, 0));
+            ride(a, 12, None);
+            a.hand_off_strays(None);
+            assert_eq!(mob_ids(a), [101]);
+            assert_eq!(a.tnts.len(), 0);
+
+            (a.boats).push(super::boats::Boat::new(boat, "oak".into(), at, 0.0));
+            for id in [704, 705] {
+                let mut m = Mob::new(id, cow.clone(), at, 0.0);
+                m.extra.mount = Some(boat);
+                a.mobs.push(m);
+            }
+            ride(a, 12, Some(704));
+            a.hand_off_strays(None);
+            assert_eq!(mob_ids(a), [101, 704, 705]);
+            assert_eq!(a.boats.len(), 1);
+        });
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_mob_handed_away_from_its_target_and_lead_holder_asks_for_them_and_lets_go_out_of_reach() {
@@ -620,6 +685,39 @@ fn a_pearl_that_lands_in_another_region_takes_its_thrower_there() {
             let g = b.lan.as_ref().unwrap().hub.guest(12).unwrap();
             assert_eq!(g.position, [to.x, to.y, to.z]);
             assert_eq!(b.lan.as_ref().unwrap().play[&12].portal.cooldown, 10);
+        });
+    });
+}
+
+/// A pearl that waits at a gateway's exit goes to the new region with its UUID, which names it on the scoreboard.
+#[test]
+#[ignore = "daily"]
+fn a_pearl_waiting_at_a_gateway_keeps_its_uuid_in_a_new_region() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            use horizon_client::projectiles::{Projectile, ProjectileKind};
+            let uuids = [(711, 4.5, [1, 2, 3, 4]), (712, FAR + 4.5, [5, 6, 7, 8])];
+            for (id, x, uuid) in uuids {
+                let at = Vec3::new(x, 66.0, 4.5);
+                let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, None);
+                pearl.id = id;
+                a.persist.uuids.insert(id, uuid);
+                a.end
+                    .travel
+                    .arrivals
+                    .push(crate::game::end::GatewayArrival::pearl_for_test(
+                        pearl,
+                        [90_000, 70, 5],
+                    ));
+            }
+
+            let b = a.region_topology().born.into_iter().next().unwrap().game;
+
+            assert_eq!(a.waiting_pearl_ids().collect::<Vec<_>>(), [711]);
+            assert_eq!(a.persist.uuids.get(&711), Some(&[1, 2, 3, 4]));
+            assert_eq!(b.waiting_pearl_ids().collect::<Vec<_>>(), [712]);
+            assert_eq!(b.persist.uuids.get(&712), Some(&[5, 6, 7, 8]));
         });
     });
 }

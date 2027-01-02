@@ -97,6 +97,8 @@ pub fn split_child(parent: &mut Mob, child: &mut Mob, index: u32) {
     if parent.species() == Species::SulfurCube {
         super::sulfur_cube::set_size(child, parent.extra.size / 2, true);
         super::finalize::set_baby(child, true);
+        // convertCommon: `Bucketable.setFromBucket(fromBucket())`.
+        child.extra.scratch[3] = parent.extra.scratch[3];
     } else {
         set_size(child, parent.extra.size / 2);
     }
@@ -175,7 +177,7 @@ pub fn move_control(m: &mut Mob, events: &mut Vec<MobEvent>) {
             // `AbstractCubeMob`: `playSound(getJumpSound(), …)`, which a
             // silent cube does not make; the pitch draw above still happens.
             if !m.silent {
-                events.push(MobEvent::Sound(jump, m.center(), vol, pitch));
+                events.push(m.played_sound(jump, vol, pitch));
             }
         } else {
             m.ai.xxa = 0.0;
@@ -276,7 +278,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         // `AbstractCubeMob`: `playSound(getSquishSound(), …)`, silent or not
         // the draw above happens first.
         if !m.silent {
-            events.push(MobEvent::Sound(squish, m.center(), vol, pitch));
+            events.push(m.played_sound(squish, vol, pitch));
         }
         m.anim.v[TARGET_SQUISH] = -0.5;
     } else if !m.on_ground && was {
@@ -692,6 +694,7 @@ mod golem_touch_tests {
                 sleep_timer: 0,
                 passenger: false,
                 riding_vehicle: None,
+                vehicle_attachment: 0.6,
                 vehicle: None,
             });
             let mut slime = Mob::new(
@@ -810,7 +813,8 @@ mod silent_sound_tests {
     use std::sync::Arc;
 
     /// `CubeMobMoveControl.tick` plays the jump through `Entity.playSound`
-    /// (#20950): a silent slime still hops, but makes no jump sound.
+    /// (#20950): at the feet, and a silent slime still hops, but makes no
+    /// jump sound.
     #[test]
     fn a_silent_slime_jumps_without_the_jump_sound() {
         for silent in [false, true] {
@@ -827,11 +831,15 @@ mod silent_sound_tests {
             m.ai.mov.speed_modifier = 1.0;
             let mut events = Vec::new();
             move_control(&mut m, &mut events);
-            let jump = events
+            let heard: Vec<_> = events
                 .iter()
-                .filter(|e| matches!(e, MobEvent::Sound("entity.slime.jump", ..)))
-                .count();
-            assert_eq!(jump, usize::from(!silent), "silent: {silent}");
+                .filter_map(|e| match e {
+                    MobEvent::Sound("entity.slime.jump", at, ..) => Some(*at),
+                    _ => None,
+                })
+                .collect();
+            let feet = [[0.5, 64.0, 0.5]];
+            assert_eq!(heard, feet[usize::from(silent)..], "silent: {silent}");
             assert!(
                 m.ai.jump,
                 "the hop itself happens either way, silent: {silent}"

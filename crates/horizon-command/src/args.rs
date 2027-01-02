@@ -317,6 +317,29 @@ pub fn slot_range_ids(name: &str) -> Option<Vec<i32>> {
     }
 }
 
+/// One past the last slot id a `SlotRanges` name reaches (`horse.14`).
+pub const SLOT_IDS_END: i32 = 515;
+/// The single-slot name that reaches slot `id`, the inverse of [`slot_range_ids`]. Where names
+/// share an id, such as `hotbar.0` and `container.0`, it is the one an entity of any kind takes.
+pub fn slot_id_name(id: i32) -> Option<String> {
+    Some(match id {
+        0..54 => format!("container.{id}"),
+        98 => "weapon.mainhand".to_owned(),
+        99 => "weapon.offhand".to_owned(),
+        100 => "armor.feet".to_owned(),
+        101 => "armor.legs".to_owned(),
+        102 => "armor.chest".to_owned(),
+        103 => "armor.head".to_owned(),
+        105 => "armor.body".to_owned(),
+        106 => "saddle".to_owned(),
+        200..227 => format!("enderchest.{}", id - 200),
+        300..308 => format!("mob.inventory.{}", id - 300),
+        499 => "horse.chest".to_owned(),
+        500..515 => format!("horse.{}", id - 500),
+        _ => return None,
+    })
+}
+
 pub fn integer(min: i32) -> ArgType {
     ArgType::Integer { min, max: i32::MAX }
 }
@@ -1048,7 +1071,7 @@ fn suggest_coordinates(
 
 pub const OPERATIONS: [&str; 9] = ["=", "+=", "-=", "*=", "/=", "%=", "<", ">", "><"];
 /// NbtPathArgument.parse (validation; the path is kept as text).
-fn parse_nbt_path(reader: &mut Reader) -> CmdResult<()> {
+pub(super) fn parse_nbt_path(reader: &mut Reader) -> CmdResult<()> {
     let invalid = |r: &Reader| CommandError::tr_at("arguments.nbtpath.node.invalid", &[], r);
     let object_node = |reader: &mut Reader, name: &str| -> CmdResult<()> {
         if name.is_empty() {
@@ -2196,12 +2219,12 @@ impl ArgType {
                 }
             }
             ArgType::ResourceOrId(registry) => {
-                super::codec::resource_or_id(reader, reg, registry)?;
-                Arg::Resource(reader.string[start..reader.cursor].to_owned())
+                let id = super::codec::resource_or_id(reader, reg, registry)?;
+                Arg::Resource(id.unwrap_or_else(|| reader.string[start..reader.cursor].to_owned()))
             }
             ArgType::ServerLootTable => {
-                super::codec::resource_or_id_syntax(reader)?;
-                Arg::Resource(reader.string[start..reader.cursor].to_owned())
+                let id = super::codec::resource_or_id_syntax(reader)?;
+                Arg::Resource(id.unwrap_or_else(|| reader.string[start..reader.cursor].to_owned()))
             }
             ArgType::NbtPath => {
                 parse_nbt_path(reader)?;

@@ -512,6 +512,9 @@ impl Game<'_> {
             if still_loading && !left_world && !timed_out {
                 return;
             }
+            if timed_out && still_loading && !left_world {
+                self.native_shaders.overlay_timed_out = true;
+            }
             reload.waiting_for_shaders = None;
             reload.overlay.finish(now);
             return;
@@ -675,9 +678,9 @@ impl Game<'_> {
         self.tick_scratch.dripleaf_sections.clear();
         self.end.gateway_sections.clear();
         self.forget_stand_rests();
-        // Each level keeps its own portal answers: the parked ones are stale too.
+        // Each level keeps its own section answers: the parked ones are stale too.
         for level in self.levels.parked.values_mut() {
-            level.portals.invalidate_sections();
+            level.invalidate_sections();
         }
         self.options.resources = root.clone();
         self.mods.root_feature_flags = root_feature_flags;

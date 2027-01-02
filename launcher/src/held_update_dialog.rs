@@ -221,18 +221,14 @@ impl Launcher {
         self.check_held();
     }
 
-    /// The question, when the selected instance has one and nothing else is under way.
-    pub(crate) fn held_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let opened = self.held.open.clone();
-        let w = self.held_now()?.clone();
-        let opened = opened.as_deref() == Some(w.id.as_str()) && !self.held.checking;
-        let again = self.held_again(&w).cloned();
-        let failed = again.as_ref().and_then(|again| again.failed.clone());
-        let asks = (matches!(w.state, State::Ask(_)) || again.is_some()) && self.page == Page::Play;
+    /// Whether the held-update dialog is currently shown over the window.
+    pub(crate) fn held_dialog_open(&self) -> bool {
+        let Some(w) = self.held_now() else {
+            return false;
+        };
+        let opened = self.held.open.as_deref() == Some(w.id.as_str()) && !self.held.checking;
+        let again = self.held_again(w).is_some();
+        let asks = (matches!(w.state, State::Ask(_)) || again) && self.page == Page::Play;
         let busy = self.held.busy.is_some();
         let elsewhere = self.held_waits_for_game(&w.id)
             || self.pending_consent.is_some()
@@ -240,9 +236,21 @@ impl Launcher {
             || self.welcoming()
             || self.asking_consent()
             || self.asking_owner();
-        if !(opened || asks || busy) || elsewhere {
+        (opened || asks || busy) && !elsewhere && (again || !matches!(w.state, State::Advanced(_)))
+    }
+
+    /// The question, when the selected instance has one and nothing else is under way.
+    pub(crate) fn held_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !self.held_dialog_open() {
             return None;
         }
+        let w = self.held_now()?.clone();
+        let again = self.held_again(&w).cloned();
+        let failed = again.as_ref().and_then(|again| again.failed.clone());
         if !self.held.focus.contains_focused(window, cx) {
             window.focus(&self.held.focus, cx);
         }
@@ -274,6 +282,7 @@ impl Launcher {
             c.mods.trials.is_empty()
                 && c.mods.unfit.is_empty()
                 && c.worlds.is_empty()
+                && c.mods.earlier_releases().next().is_none()
                 && !c.mods.unchanged().any(|m| m.untested)
         });
         let (stay_kind, update_kind) = match safe {
@@ -336,12 +345,30 @@ impl Launcher {
                     .iter()
                     .filter(|m| check.mods.untested(m))
                     .map(left)
-                    .chain(check.mods.unchanged().filter(|m| m.untested).map(file)),
+                    .chain(
+                        check
+                            .mods
+                            .unchanged()
+                            .filter(|m| m.untested && m.earlier_game.is_none())
+                            .map(file),
+                    ),
                 &t,
             ));
             body = body.children(rows(
                 tr("Fits this game"),
-                check.mods.unchanged().filter(|m| !m.untested).map(file),
+                check
+                    .mods
+                    .unchanged()
+                    .filter(|m| !m.untested && m.earlier_game.is_none())
+                    .map(file),
+                &t,
+            ));
+            body = body.children(rows(
+                tr("Kept from an earlier Minecraft release"),
+                check.mods.earlier_releases().map(|(m, game)| {
+                    let note = trf("Made for Minecraft {game}", &[("game", game)]);
+                    (m.name.clone(), format!("{} · {note}", m.version))
+                }),
                 &t,
             ));
         }
@@ -630,6 +657,7 @@ impl Launcher {
                 version: "1.0.0".into(),
                 patch,
                 untested,
+                earlier_game: None,
             })
             .into(),
             fitting: vec![

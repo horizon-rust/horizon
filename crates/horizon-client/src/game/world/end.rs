@@ -2,6 +2,7 @@
 //! gateway travel, the obsidian arrival platform, the exit portal and the End
 //! sky. The dragon fight itself lives in game/mobs/dragon.rs: the podium is
 //! inactive until the dragon dies.
+use super::initial_spawn::{SpawnChunkFailed, SpawnWait};
 use super::{Dim, Game};
 use horizon_client::{
     Result,
@@ -80,8 +81,16 @@ impl GatewayArrival {
 #[cfg(test)]
 impl GatewayArrival {
     pub(super) fn live_for_test(id: u32, exit: [i32; 3]) -> Self {
+        Self::for_test(Arriving::Live(id), exit)
+    }
+
+    pub(super) fn pearl_for_test(pearl: Projectile, exit: [i32; 3]) -> Self {
+        Self::for_test(Arriving::Pearl(Box::new(pearl)), exit)
+    }
+
+    fn for_test(traveller: Arriving, exit: [i32; 3]) -> Self {
         Self {
-            traveller: Arriving::Live(id),
+            traveller,
             job: GatewayJob::Known { exit, exact: true },
             target: Vec3::new(
                 f64::from(exit[0]) + 0.5,
@@ -232,13 +241,8 @@ pub(super) fn end_arrival_transition(
                     } else {
                         "minecraft:air"
                     };
-                    if &*game.block_name(p) != name {
-                        // Portal arrivals rebuild the platform with drops enabled.
-                        game.with_level(|b, level, ticks| {
-                            b.destroy_block(level, ticks, BlockPos::new(p[0], p[1], p[2]), true);
-                        });
-                        game.set_state_named(p, name, &[])?;
-                    }
+                    // Portal arrivals rebuild the platform with drops enabled.
+                    game.drop_previous_and_set(p, name)?;
                 }
             }
         }
@@ -261,7 +265,9 @@ pub(super) fn end_arrival_transition(
         .respawn_config
         .filter(|c| own_point && c.dim == game.dim)
     {
-        if let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)? {
+        if !game.respawn_point_fails(c)
+            && let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)?
+        {
             return Ok(Some(EndArrival {
                 at,
                 yaw: Some(yaw),
@@ -289,10 +295,11 @@ pub(super) fn end_arrival_transition(
     if let Some(world) = game.level.world_spawn.filter(|w| w[0] == x && w[2] == z) {
         return Ok(match game.search_spawn(world, finder) {
             Ok(at) => Some(arrival(at)),
-            Err(chunk) => {
+            Err(SpawnWait::Loading(chunk)) => {
                 game.spawn_wait.push((game.dim, chunk));
                 None
             }
+            Err(SpawnWait::Failed(chunk)) => return Err(SpawnChunkFailed(chunk).into()),
         });
     }
     let y = game.land_column(x, z).map_or(target.y, f64::from);
@@ -495,8 +502,25 @@ impl EndState {
     pub(super) fn eye_positions(&self) -> impl Iterator<Item = (u32, [f64; 3])> {
         self.eyes.iter().map(|e| (e.id, e.position.to_array()))
     }
+    /// The pearls that wait at a gateway's exit and entered it in the chunks `owns_chunk` names.
+    pub(super) fn waiting_pearls_in(
+        &self,
+        owns_chunk: impl Fn((i32, i32)) -> bool,
+    ) -> impl Iterator<Item = u32> {
+        self.travel
+            .arrivals
+            .iter()
+            .filter_map(move |arrival| match &arrival.traveller {
+                Arriving::Pearl(p) => owns_chunk((
+                    (p.position.x.floor() as i32) >> 4,
+                    (p.position.z.floor() as i32) >> 4,
+                ))
+                .then_some(p.id),
+                Arriving::Live(_) => None,
+            })
+    }
     /// Moves gateway travel, exit search, ticket and pending-gateway state owned by a lent
-    /// region into `dest`.
+    /// region into `dest`. `moved_ids` holds its `waiting_pearls_in` too.
     pub(super) fn lend_region_state(
         &mut self,
         dest: &mut Self,
@@ -505,19 +529,11 @@ impl EndState {
     ) {
         let mut kept_arrivals = Vec::with_capacity(self.travel.arrivals.len());
         for arrival in std::mem::take(&mut self.travel.arrivals) {
-            let moves = match &arrival.traveller {
-                Arriving::Live(id) => moved_ids.contains(id),
-                Arriving::Pearl(p) => owns_chunk((
-                    (p.position.x.floor() as i32) >> 4,
-                    (p.position.z.floor() as i32) >> 4,
-                )),
+            let id = match &arrival.traveller {
+                Arriving::Live(id) => *id,
+                Arriving::Pearl(p) => p.id,
             };
-            if moves {
-                if let Arriving::Pearl(p) = &arrival.traveller
-                    && let Some(t) = self.travel.travellers.remove(&p.id)
-                {
-                    dest.travel.travellers.insert(p.id, t);
-                }
+            if moved_ids.contains(&id) {
                 dest.travel.arrivals.push(arrival);
             } else {
                 kept_arrivals.push(arrival);
@@ -1284,10 +1300,24 @@ impl Game<'_> {
         Ok(())
     }
 
-    /// EndPodiumFeature(active).place at `origin` (the portal level).
+    /// `EndPodiumFeature.dropPreviousAndSetBlock`: another block at `pos` is
+    /// destroyed with its drops before `name` takes its place.
+    fn drop_previous_and_set(&mut self, pos: [i32; 3], name: &str) -> Result<()> {
+        if &*self.block_name(pos) != name {
+            self.with_level(|b, level, ticks| {
+                b.destroy_block(level, ticks, BlockPos::new(pos[0], pos[1], pos[2]), true);
+            });
+            self.set_state_named(pos, name, &[])?;
+        }
+        Ok(())
+    }
+
+    /// EndPodiumFeature(active).place at `origin` (the portal level). The active
+    /// one drops what it replaces with end stone, air or portal; bedrock never does.
     pub(super) fn place_podium(&mut self, origin: [i32; 3], active: bool) -> Result<()> {
-        for y in origin[1] - 1..=origin[1] + 32 {
-            for z in origin[2] - 4..=origin[2] + 4 {
+        // BlockPos.betweenClosed: x fastest, then y, then z.
+        for z in origin[2] - 4..=origin[2] + 4 {
+            for y in origin[1] - 1..=origin[1] + 32 {
                 for x in origin[0] - 4..=origin[0] + 4 {
                     let d =
                         (x - origin[0]).pow(2) + (y - origin[1]).pow(2) + (z - origin[2]).pow(2);
@@ -1311,7 +1341,11 @@ impl Game<'_> {
                     } else {
                         "minecraft:air"
                     };
-                    self.set_state_named([x, y, z], name, &[])?;
+                    if active && name != "minecraft:bedrock" {
+                        self.drop_previous_and_set([x, y, z], name)?;
+                    } else {
+                        self.set_state_named([x, y, z], name, &[])?;
+                    }
                 }
             }
         }
@@ -1325,9 +1359,9 @@ impl Game<'_> {
         let registry = &self.pack.assets.registry.clone();
         for (facing, d) in [
             ("north", [0, -1]),
+            ("east", [1, 0]),
             ("south", [0, 1]),
             ("west", [-1, 0]),
-            ("east", [1, 0]),
         ] {
             let Some(default) = registry.default_state("minecraft:wall_torch") else {
                 continue;
@@ -2411,6 +2445,15 @@ impl Game<'_> {
         }
     }
 
+    /// The pearls that wait at a gateway's exit: in no list of the level, but not destroyed.
+    pub(in crate::game) fn waiting_pearl_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.end
+            .travel
+            .arrivals
+            .iter()
+            .filter_map(GatewayArrival::pearl_id)
+    }
+
     /// The entities that reached a gateway's exit: they land where the
     /// gateway leads, once its chunks have loaded.
     pub(super) fn resolve_end_gateway_arrivals(&mut self) -> Result<()> {
@@ -2474,6 +2517,9 @@ impl Game<'_> {
             Arriving::Pearl(mut pearl) => {
                 horizon_client::end_gateway::place_pearl(&mut pearl, at);
                 // ThrownEnderpearl.teleport: placePortalTicket where it came out.
+                // That ticket makes the chunk tick, so the pearl falls; the travel's own
+                // entry keeps the chunk loaded until streaming has read the ticket.
+                self.place_portal_ticket(key);
                 self.end.travel.tickets.retain(|(c, _)| *c != key);
                 self.end.travel.tickets.push((key, PORTAL_TICKET));
                 self.add_projectile(*pearl);

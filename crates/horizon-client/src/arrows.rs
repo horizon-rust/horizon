@@ -7,7 +7,7 @@
 use crate::entity_rules::EntityRules;
 use crate::{
     blocks::BlockFacts,
-    collisions::SceneCollisions,
+    collisions::{PowderSnowSubject, SceneCollisions},
     mobs::Who,
     motion::{FluidResources, WATER},
     projectiles::{Hit, Projectile, ProjectileKind},
@@ -518,6 +518,10 @@ pub struct ArrowScene<'a> {
 pub trait OwnerLookup {
     /// A loaded entity other than a player has this UUID.
     fn non_player_entity(&self, uuid: [i32; 4]) -> bool;
+    /// `Projectile.mayInteract` at `pos` of a player's shot; true for any other.
+    fn player_shot_may_interact(&self, _shot: &Projectile, _pos: BlockPos) -> bool {
+        true
+    }
 }
 impl OwnerLookup for () {
     fn non_player_entity(&self, _: [i32; 4]) -> bool {
@@ -584,14 +588,17 @@ impl ArrowScene<'_> {
         from: Vec3,
         to: Vec3,
         ignored: Option<BlockPos>,
+        fall_distance: f64,
     ) -> Option<(Vec3, BlockPos, [i32; 3])> {
+        // CollisionContext.of(arrow): scaffolding is open from below, and powder
+        // snow stops an arrow that fell far.
+        let subject = Some(PowderSnowSubject::falling(fall_distance));
         let mut scene = SceneCollisions {
             world: self.world,
             binding: self.collision,
-            subject: None,
+            subject,
         };
-        // CollisionContext.of(arrow): scaffolding is open from below.
-        let context = horizon_world::collision_context::CollisionContext::position(from.y);
+        let context = SceneCollisions::subject_context(subject, from.y);
         let hit = horizon_core::geometry::traverse_blocks(from, to, 1024, |p: BlockPos| {
             if Some(p) == ignored {
                 return None;
@@ -617,8 +624,9 @@ impl ArrowScene<'_> {
         from: Vec3,
         to: Vec3,
         ignored: Option<BlockPos>,
+        fall_distance: f64,
     ) -> (Option<(Vec3, BlockPos, [i32; 3])>, bool) {
-        let hit = self.clip(from, to, ignored);
+        let hit = self.clip(from, to, ignored, fall_distance);
         let end = hit.map_or(to, |h| h.0);
         match self
             .border
@@ -687,30 +695,34 @@ pub fn clip_block_stop(
     from: Vec3,
     movement: Vec3,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
-    let (location, block, normal) = clip_block_hit(world, facts, collision, from, movement)?;
+    let (location, block, normal) = clip_block_hit(world, facts, collision, from, movement, 0.0)?;
     Some((back_off(location, movement), block, normal))
 }
 /// The clip of `clip_block_stop` before the back-off: the hit location (what a
-/// `BlockHitResult` carries), the block and the normal of the face.
+/// `BlockHitResult` carries), the block and the normal of the face, for a
+/// projectile that has fallen `fall_distance`.
 pub fn clip_block_hit(
     world: &World,
     facts: &BlockFacts,
     collision: &BlockCollisionRegistry,
     from: Vec3,
     movement: Vec3,
+    fall_distance: f64,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
     let to = Vec3::new(
         from.x + movement.x,
         from.y + movement.y,
         from.z + movement.z,
     );
+    // CollisionContext.of(projectile): scaffolding is open from below, and powder
+    // snow stops a projectile that fell far.
+    let subject = Some(PowderSnowSubject::falling(fall_distance));
     let mut scene = SceneCollisions {
         world,
         binding: collision,
-        subject: None,
+        subject,
     };
-    // CollisionContext.of(projectile): scaffolding is open from below.
-    let context = horizon_world::collision_context::CollisionContext::position(from.y);
+    let context = SceneCollisions::subject_context(subject, from.y);
     let hit = horizon_core::geometry::traverse_blocks(from, to, 1024, |p: BlockPos| {
         let state = world.block(p.x, p.y, p.z);
         if facts.is_air(state) {
@@ -755,25 +767,6 @@ fn bounds(at: Vec3) -> Aabb {
 /// The bounding box of an arrow, or a thrown trident, at `at`.
 pub fn arrow_bounds(at: Vec3) -> Aabb {
     bounds(at)
-}
-/// The blocks an arrow that moved from `from` to `to` was inside
-/// (`Entity.checkInsideBlocks`: the sweep of its box, 16 steps at most), for
-/// the blocks that react to it (`entityInside`).
-pub fn blocks_inside(from: Vec3, to: Vec3) -> Vec<BlockPos> {
-    let deflated = bounds(to).deflate(Vec3::new(
-        f64::from(1.0e-5f32),
-        f64::from(1.0e-5f32),
-        f64::from(1.0e-5f32),
-    ));
-    let mut inside = Vec::new();
-    let _ = sweep_intersected_blocks(from, to, deflated, 1_000_000, |p, iteration| {
-        if iteration >= 16 {
-            return false;
-        }
-        inside.push(p);
-        true
-    });
-    inside
 }
 /// `Projectile.lerpRotation`.
 pub fn lerp_rotation(mut old: f32, new: f32) -> f32 {
@@ -1066,7 +1059,7 @@ impl Ticker<'_, '_, '_> {
             self.st.in_ground_time += 1;
             if !self.st.removed {
                 let at = self.position();
-                self.apply_effects_from_blocks(at, at);
+                let _ = self.apply_effects_from_blocks(at, at);
             }
             if !self.client {
                 // `AbstractArrow.tick`'s stuck branch sets the shared fire
@@ -1148,7 +1141,7 @@ impl Ticker<'_, '_, '_> {
             }
         } else {
             self.p.position = end;
-            self.apply_effects_from_blocks(original, end);
+            let _ = self.apply_effects_from_blocks(original, end);
             if physics {
                 self.st.canceled_impact_inside = true;
             }
@@ -1266,7 +1259,9 @@ impl Ticker<'_, '_, '_> {
             .st
             .canceled_impact_inside
             .then(|| self.block_position());
-        let (block, border_hit) = self.scene.clip_including_border(from, to, ignored);
+        let (block, border_hit) =
+            self.scene
+                .clip_including_border(from, to, ignored, self.st.fall_distance);
         let end = block.map_or(to, |b| b.0);
         // findHitEntities: ProjectileUtil.computeMargin and the search box.
         let margin = f64::from(((self.p.age as i32 - 2) as f32 / 20.0).clamp(0.0, 0.3));
@@ -1302,7 +1297,7 @@ impl Ticker<'_, '_, '_> {
         }
         let next = best.map_or(end, |b| b.1);
         self.p.position = next;
-        self.apply_effects_from_blocks(from, next);
+        let put_out_by = self.apply_effects_from_blocks(from, next);
         // The portal it met comes before what it hit, and before this tick's drag and gravity.
         self.left_level =
             !self.st.removed && scene.portals.is_some_and(|leaves| leaves(self.p, from));
@@ -1337,7 +1332,8 @@ impl Ticker<'_, '_, '_> {
             return Hit::None;
         }
         let state = self.scene.block(pos);
-        if self.scene.is_air(state) {
+        // `hitTargetOrDeflectSelf` finds no block where the fire melted the snow.
+        if self.scene.is_air(state) || put_out_by.contains(&pos) && self.melts(pos) {
             return Hit::None;
         }
         if !impact {
@@ -1366,7 +1362,7 @@ impl Ticker<'_, '_, '_> {
         let centre = b.center();
         let towards = self
             .scene
-            .clip(outside, centre, None)
+            .clip(outside, centre, None, self.st.fall_distance)
             .map_or(centre, |h| h.0);
         b.clip(outside, towards).map(|_| outside)
     }
@@ -1523,6 +1519,14 @@ impl Ticker<'_, '_, '_> {
             Some(Who::Player) => true,
         }
     }
+    /// Whether the block that put the arrow out is powder snow, which that melts
+    /// (`PowderSnowBlock.entityInside`).
+    fn melts(&self, pos: BlockPos) -> bool {
+        let scene = self.scene;
+        &*scene.facts.get(scene.block(pos)).name == "minecraft:powder_snow"
+            && scene.mob_griefing
+            && scene.owners.player_shot_may_interact(self.p, pos)
+    }
     /// `onProjectileHit` of the blocks a burning projectile lights.
     fn block_reaction(&self, state: BlockStateId) -> Option<BlockReaction> {
         burning_reaction(self.scene.registry, self.scene.facts, state).filter(|reaction| {
@@ -1537,13 +1541,14 @@ impl Ticker<'_, '_, '_> {
     /// bubble-column pushes and applies the fire effects; the part's contact
     /// fires at the batch that ticks it (Game::sweep_projectile_inside), on
     /// the shared walk, as items' and the other projectiles' do — this own
-    /// walk no longer records it for the drain.
-    fn apply_effects_from_blocks(&mut self, from: Vec3, to: Vec3) {
+    /// walk no longer records it for the drain. Returns the blocks that put it
+    /// out and that it may change.
+    fn apply_effects_from_blocks(&mut self, from: Vec3, to: Vec3) -> Vec<BlockPos> {
         if self.st.removed || self.st.no_physics {
-            return;
+            return Vec::new();
         }
         let scene = self.scene;
-        let (fire_ticks, extinguished, visited_fluids, put_out_by) = scene.apply_block_effects(
+        let (fire_ticks, extinguished, visited_fluids, mut put_out_by) = scene.apply_block_effects(
             from,
             to,
             self.st.fall_distance,
@@ -1557,20 +1562,26 @@ impl Ticker<'_, '_, '_> {
                 if name == "minecraft:honey_block" && self.p.honey_slide([p.x, p.y, p.z]) {
                     self.st.fall_distance = 0.0;
                 }
+                // Entity.makeStuckInBlock forgets the fall.
+                if crate::projectiles::stuck_speed_of(name).is_some() {
+                    self.st.fall_distance = 0.0;
+                }
+                self.st.fall_distance
             },
         );
         self.st.fire_ticks = fire_ticks;
         // `mayInteract` runs mods' griefing hooks: asked only with a block to report.
-        if !self.client && !put_out_by.is_empty() && self.may_interact() {
-            for pos in put_out_by {
-                self.st.events.push(ArrowEvent::Block {
-                    pos,
-                    reaction: BlockReaction::PutOut,
-                    owner: self.p.owner,
-                    guest: self.p.guest,
-                    owner_uuid: self.p.owner_uuid,
-                });
-            }
+        if self.client || !put_out_by.is_empty() && !self.may_interact() {
+            put_out_by.clear();
+        }
+        for &pos in &put_out_by {
+            self.st.events.push(ArrowEvent::Block {
+                pos,
+                reaction: BlockReaction::PutOut,
+                owner: self.p.owner,
+                guest: self.p.guest,
+                owner_uuid: self.p.owner_uuid,
+            });
         }
         // `Entity.applyEffectsFromBlocks`' fall part (26.4): the swept
         // fluids are visited, the movement's dy is added to `fallDistance`
@@ -1602,6 +1613,7 @@ impl Ticker<'_, '_, '_> {
                 pitch,
             });
         }
+        put_out_by
     }
     /// `BubbleColumnBlock.entityInside` with `Projectile`'s pushes.
     fn bubble_column(&mut self, state: BlockStateId, p: BlockPos) {
@@ -1656,7 +1668,7 @@ impl ArrowScene<'_> {
         );
         for x in (low.x - 1) >> 4..=(high.x + 1) >> 4 {
             for z in (low.z - 1) >> 4..=(high.z + 1) >> 4 {
-                if !self.world.chunks.contains_key(&(x, z)) {
+                if self.world.visible_chunk(x, z).is_none() {
                     return false;
                 }
             }
@@ -1680,7 +1692,8 @@ impl ArrowScene<'_> {
     }
     /// `Entity.applyEffectsFromBlocks` for arrows and player-thrown tridents.
     /// The caller handles `isAffectedByBlocks`, initial water/rain clearing and
-    /// `baseTick`. `visit` preserves arrow contact hooks and bubble pushes.
+    /// `baseTick`. `visit` preserves arrow contact hooks and bubble pushes, and
+    /// returns the fall distance a block leaves, which the next block's shape reads.
     /// Returns the fire timer, whether to play the extinguishing sound, the
     /// fluids collided with during the sweep (`visitedFluidDuringMovement`,
     /// for the caller's fall-distance update), and the powder snow and
@@ -1689,9 +1702,9 @@ impl ArrowScene<'_> {
         &self,
         from: Vec3,
         to: Vec3,
-        fall_distance: f64,
+        mut fall_distance: f64,
         mut fire_ticks: i32,
-        mut visit: impl FnMut(BlockStateId, BlockPos, bool),
+        mut visit: impl FnMut(BlockStateId, BlockPos, bool) -> f64,
     ) -> (i32, bool, Vec<FluidKind>, Vec<BlockPos>) {
         let previous_fire = fire_ticks;
         let mut visited = HashSet::new();
@@ -1701,7 +1714,7 @@ impl ArrowScene<'_> {
         let used = self.check_inside_blocks(
             from,
             to,
-            fall_distance,
+            &mut fall_distance,
             &mut visited,
             &mut visited_fluids,
             &mut effects,
@@ -1712,7 +1725,7 @@ impl ArrowScene<'_> {
             self.check_inside_blocks(
                 to,
                 to,
-                fall_distance,
+                &mut fall_distance,
                 &mut visited,
                 &mut visited_fluids,
                 &mut effects,
@@ -1757,12 +1770,12 @@ impl ArrowScene<'_> {
         &self,
         from: Vec3,
         to: Vec3,
-        fall_distance: f64,
+        fall_distance: &mut f64,
         visited: &mut HashSet<BlockPos>,
         visited_fluids: &mut Vec<FluidKind>,
         effects: &mut Collector,
         max_iterations: i32,
-        visit: &mut impl FnMut(BlockStateId, BlockPos, bool),
+        visit: &mut impl FnMut(BlockStateId, BlockPos, bool) -> f64,
     ) -> i32 {
         let deflated = bounds(to).deflate(Vec3::new(
             f64::from(1.0e-5f32),
@@ -1793,7 +1806,7 @@ impl ArrowScene<'_> {
                     match crate::block_contact::entity_inside_shape(
                         &definition.name,
                         &definition.properties,
-                        fall_distance,
+                        *fall_distance,
                         p,
                     ) {
                         crate::block_contact::InsideShape::Full => true,
@@ -1817,7 +1830,7 @@ impl ArrowScene<'_> {
                     Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z)),
                     Vec3::new(f64::from(p.x + 1), f64::from(p.y + 1), f64::from(p.z + 1)),
                 ));
-            visit(state, p, precise);
+            *fall_distance = visit(state, p, precise);
             if matches!(name, "minecraft:fire" | "minecraft:soul_fire") {
                 // BaseFireBlock.entityInside (its inFire hurt does nothing to arrows).
                 effects.apply(Effect::ClearFreeze);
@@ -1986,7 +1999,7 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_> {
         ))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
-        Ok(self.scene.world.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.scene.world.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>, Error> {
         let layout = self.scene.world.layout();
@@ -2023,7 +2036,7 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_> {
         Ok(match fluid {
             FluidKind::Water | FluidKind::FlowingWater => 0.014,
             FluidKind::Lava | FluidKind::FlowingLava => 0.0023333333333333335,
-            _ => 0.0,
+            fluid => fluid.mod_flow_scale(),
         })
     }
 }

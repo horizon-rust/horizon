@@ -201,7 +201,7 @@ impl Counts {
     }
     /// The index of a single element's template among the counted ones.
     fn of(&self, element: &PoolElement) -> Option<usize> {
-        let PoolElement::Single { template, .. } = element else {
+        let PoolElement::Single { template, .. } = element.resolved() else {
             return None;
         };
         self.0.iter().position(|t| Arc::ptr_eq(t, template.arc()))
@@ -230,7 +230,7 @@ pub fn assemble(
         return None;
     }
     let element = pool.random_template(&mut random);
-    if matches!(element.as_ref(), PoolElement::Empty) {
+    if matches!(element.resolved(), PoolElement::Empty) {
         return None;
     }
     let mut first = PoolPiece {
@@ -257,6 +257,9 @@ pub fn assemble(
         None => start[1],
     };
     first.moved(cy - (b.min[1] + first.ground_level_delta));
+    if !first.element.corners_allow(first.bounding_box, context) {
+        return None;
+    }
     let start_box = first.bounding_box;
     let (start_position, start_rotation) = (first.position, first.rotation);
     let counts = Counts::new(limits, resources);
@@ -271,8 +274,13 @@ pub fn assemble(
         }
         if attempts > 0 {
             let element = pool.random_template(&mut random);
+            let bounding_box = element.bounding_box(start_position, start_rotation);
+            if !element.corners_allow(bounding_box, context) {
+                attempts += 1;
+                continue;
+            }
             pieces = vec![PoolPiece {
-                bounding_box: element.bounding_box(start_position, start_rotation),
+                bounding_box,
                 ground_level_delta: element.ground_level_delta(),
                 element,
                 position: start_position,
@@ -794,7 +802,7 @@ impl Assembler<'_> {
             if let Some((need_index, (_, need))) = needed {
                 let need_template = &self.counted.0[need_index];
                 let found = candidates.iter().position(|(e, _)| {
-                    matches!(e.as_ref(), PoolElement::Single { template, .. }
+                    matches!(e.resolved(), PoolElement::Single { template, .. }
                         if Arc::ptr_eq(template.arc(), need_template))
                 });
                 if let Some(i) = found {
@@ -815,7 +823,7 @@ impl Assembler<'_> {
                 }
             };
             let (target, _) = candidates[index].clone();
-            if matches!(target.as_ref(), PoolElement::Empty) {
+            if matches!(target.resolved(), PoolElement::Empty) {
                 return false;
             }
             let counted = self.counted.of(&target);
@@ -882,6 +890,9 @@ impl Assembler<'_> {
                         continue;
                     }
                     if !ignore_bounds && !slot.free.borrow().fits(&target_box) {
+                        continue;
+                    }
+                    if !target.corners_allow(target_box, context) {
                         continue;
                     }
                     let target_ground = if target_rigid {
@@ -1066,6 +1077,7 @@ mod tests {
             waterlogging: None,
             enhanced_terrain: None,
             ground_level: 1,
+            corner_constraint: None,
         });
         let piece = || PoolPiece {
             bounding_box: BoundingBox::new([0; 3], [4; 3]),

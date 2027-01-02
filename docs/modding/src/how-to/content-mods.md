@@ -227,8 +227,21 @@ NeoForge's `IClientFluidTypeExtensions`; the fluid needs no block, and a recipe 
 object makes it exist in the world: `{"world": {}}` adds the block `<id>:<path>`, a copy of `minecraft:water` that flows
 with vanilla's fluid simulation, and the bucket item `<id>:<path>_bucket`, which needs its model as any item does. `world`
 takes `tick_delay` (1 or more, default 5), `drop_off` (1 to 7, default 1), `slope_find_distance` (1 to 4, default 4),
-`source_conversion` (default false) and `bucket` (default true). The fluid is in no vanilla fluid tag, so entities don't
-swim in it or get pushed by it. In the world it draws its `sprite`, a block atlas texture such as `mymod:block/oil`, times
+`source_conversion` (default false) and `bucket` (default true). The fluid is in no vanilla fluid tag and by default does
+nothing to the entities in it. Setting any of these values, NeoForge's `FluidType` properties, makes players and mobs move
+in it as in water, with water's value for each one left out:
+
+| Value | Water's | What it does |
+|---|---|---|
+| `motion_scale` | 0.014 | how hard its current pushes entities, 0 to 1 |
+| `can_push_entity` | true | whether its current pushes them at all |
+| `can_swim` | true | whether they rise and swim in it |
+| `can_drown` | true | whether eyes in it lose air |
+| `can_extinguish` | true | whether it puts out a burning entity |
+| `fall_distance_modifier` | 0 | what the fall distance is multiplied by each tick in it, 0 to 1 (lava's is 0.5) |
+
+So `{"world": {"can_swim": true}}` is a fluid to swim in like water. It still isn't water to the game: checks for water,
+such as a Riptide trident's, don't find it. A fluid a code mod registers takes these values from its file's `world`. In the world it draws its `sprite`, a block atlas texture such as `mymod:block/oil`, times
 its `tint`; with neither it looks like water, and a `tint` alone colours water's textures. A client mod's
 `register_fluid_models` hook collects `mod_api::FluidModel` values with separate flowing and overlay sprites and a
 `tint` (`0xRRGGBB`) that replaces the look's.
@@ -1054,6 +1067,32 @@ only for attributes the template has; one it lacks stops the content root's buil
 ```json
 { "template": "minecraft:zombie", "attributes": { "minecraft:max_health": 40.0, "minecraft:movement_speed": 0.3 } }
 ```
+
+To add a custom raider to particular waves, set `raid_waves` on its entity type.
+This example in `data/guards/horizon/entity_type/sentry.json` adds two sentries to
+the second wave and one to the bonus wave.
+
+```json
+{
+  "template": "minecraft:vindicator",
+  "attributes": { "minecraft:max_health": 40.0 },
+  "raid_waves": { "2": 2, "bonus": 1 }
+}
+```
+
+Only `minecraft:vindicator`, `minecraft:pillager`, `minecraft:evoker`, `minecraft:illusioner`,
+`minecraft:witch` and `minecraft:ravager` templates can declare `raid_waves`. Use one or more
+distinct keys `"1"` through `"7"` or `"bonus"`, each with an integer count from 1 to 16.
+Regular waves stop at 3 on Easy, 5 on Normal and 7 on Hard. Only `"bonus"` applies to the extra
+wave at omen level 2 or higher, even when that wave is number 4 or 6. Omitted waves get no
+additional spawns. Omitting `raid_waves` leaves the type out of wave composition.
+
+After the vanilla group spawns, the server adds these raiders in entity type ID order at
+the wave's spawn point with spawn reason `Event`. They keep their own type, attributes and AI.
+They can lead under their template's rules, count toward the raid bar and victory, and save
+their raid and wave with the mob. Cancelled spawns add no members or health. The existing
+`raid_spawn_wave` listener sees the joined members through `RaidRef`. Use a packer and game
+that support this field, as older API 0.2 readers reject it.
 
 A living type can declare its own box, `width` and `height` in blocks, as NeoForge's
 `EntityType.Builder.sized(width, height)` does. They come together, each finite and above 0, or the content root's

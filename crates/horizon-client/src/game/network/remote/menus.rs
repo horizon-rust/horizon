@@ -583,6 +583,12 @@ impl Game<'_> {
                 self.pvp.editor = None;
                 self.settings.save(&Self::options_path());
             }
+            Screen::TouchEditor => {
+                if self.touch_editor_state.as_ref().is_some_and(|e| e.edited) {
+                    self.save_touch_settings();
+                }
+                self.touch_editor_state = None;
+            }
             Screen::Playing
             | Screen::Chat
             | Screen::Dead
@@ -662,6 +668,12 @@ impl Game<'_> {
         let mut session = horizon_client::merchant::Session::new(Vec::new(), true);
         session.client_side = true;
         self.open_remote_merchant(session, (!title.is_empty()).then_some(text));
+        self.note_server_menu();
+    }
+    /// The server opened a menu: a new screen, unless a mod kept or opened another instead.
+    pub(in crate::game) fn note_server_menu(&mut self) {
+        let redirected = std::mem::take(&mut self.screen_state.inventory_redirected);
+        self.screen_state.menu_opened |= self.screen == Screen::Inventory && !redirected;
     }
     /// ClientboundMerchantOffersPacket.
     pub(super) fn remote_merchant_offers_body(&mut self, p: play::MerchantOffers) {
@@ -886,8 +898,18 @@ impl Game<'_> {
                 return;
             }
         }
+        let was_touch_editor = self.screen == Screen::TouchEditor;
         self.set_screen(Screen::Inventory);
+        if was_touch_editor && self.screen != Screen::TouchEditor {
+            // The container replaced the editor: save an unfinished drag
+            // and drop the editor state (a veto keeps both).
+            if self.touch_editor_state.as_ref().is_some_and(|e| e.edited) {
+                self.save_touch_settings();
+            }
+            self.touch_editor_state = None;
+        }
         self.capture(false);
+        self.note_server_menu();
     }
     /// `ClientPacketListener.handleMountScreenOpen`: a horse's or llama's
     /// inventory, with every chest column the packet supplied. For another
@@ -936,6 +958,7 @@ impl Game<'_> {
             r.craft_result = None;
             r.set_menu_title(None);
         }
+        self.note_server_menu();
     }
 }
 

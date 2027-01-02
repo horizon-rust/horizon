@@ -75,8 +75,11 @@ impl Game<'_> {
             self.target_type(Target::Stand(id))
         } else if self.others.iter().any(|o| o.id == id) {
             self.target_type(Target::Other(id))
+        } else if self.orbs.iter().any(|o| o.id == id) {
+            self.target_type(Target::Orb(id))
         } else {
-            String::new()
+            self.level_entity(id as i32)
+                .map_or_else(String::new, |target| self.target_type(target))
         }
     }
 

@@ -138,6 +138,11 @@ impl Game<'_> {
     pub(super) fn mount_active(&self) -> bool {
         self.screen == Screen::Inventory && self.mount_menu.open.is_some()
     }
+    /// Whether the open mount menu's body slot is a llama's, for its carpet.
+    pub(super) fn mount_wears_carpet(&self) -> bool {
+        let open = self.mount_menu.open.as_ref();
+        open.is_some_and(|open| llama::is_llama(open.species))
+    }
     /// Whether mob `id` is a mount with a horse inventory (`HasCustomInventoryScreen`).
     pub(in crate::game) fn mob_has_mount_menu(&self, id: u32) -> bool {
         self.mount_mob_index(id)
@@ -511,9 +516,8 @@ impl Game<'_> {
     /// `LivingEntity.onEquipItem` for body equipment put on by hand.
     pub(in crate::game) fn equip_mount_body(&mut self, index: usize, mut stack: ItemStack) {
         stack.count = 1;
-        let sound = horizon_client::item_sync::equip_sound(&stack, self.res.items())
-            .unwrap_or_else(|| "minecraft:item.armor.equip_generic".into());
-        let sound = self.mod_equip_sound(&stack, "body", Some(sound));
+        let sound = horizon_client::item_sync::equip_sound(&stack, self.res.items());
+        let sound = self.mod_equip_sound(&stack, "body", sound);
         let m = &mut self.mobs[index];
         m.extra.set_body_stack(Some(stack));
         horizon_client::mobs::finalize::guarantee_equipped_drop(m, horizon_items::equipment::BODY);
@@ -522,8 +526,9 @@ impl Game<'_> {
         if !m.silent
             && let Some(sound) = sound
         {
+            let (seed, source) = (m.random.next_long(), m.sound_source().index());
             self.audio
-                .play_seeded(&sound, Some(feet), 1.0, 1.0, m.random.next_long(), None);
+                .play_seeded(&sound, Some(feet), 1.0, 1.0, seed, Some(source));
         }
         self.consume_held_for_transfer();
         self.mob_equip_event(id, feet, true);

@@ -84,6 +84,7 @@ pub struct VanillaTerrain {
     /// Held by an exploration map's search from its skip check to the reference it adds: two regions that make a
     /// map at once never point both at the same start (`getMaxReferences` is one).
     map_search: std::sync::Mutex<()>,
+    map_warmup: std::sync::OnceLock<Option<std::thread::JoinHandle<()>>>,
     dimension: String,
     /// When the last proto chunk was generated, in milliseconds since
     /// `created`: the ring search waits for a pause in generation.
@@ -100,6 +101,16 @@ pub struct VanillaTerrain {
     scratch_generator: std::sync::Mutex<Option<(i64, OverworldGenerator)>>,
     /// A new world's first chunks, made while the server started.
     ahead: Option<Arc<ahead::Ahead>>,
+}
+
+impl Drop for VanillaTerrain {
+    fn drop(&mut self) {
+        // The worker never owns the terrain. Checking the strong count stops
+        // the scan after the current read, before we release the save.
+        if let Some(Some(worker)) = self.map_warmup.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 /// One 16-high section of a chunk generated on the side by [`VanillaTerrain::generate_scratch`].
@@ -292,6 +303,34 @@ fn add_default_block_entities(kinds: &[Option<&str>], out: &mut Chunk, raw: &mut
     }
 }
 
+/// Whether `saved` was written by a Horizon build of December 2026 that had loaded the chunk
+/// before. Each time it counted the record's sections from the column's floor and wrote them from
+/// the level's, `step` sections above it: the biomes moved up by the difference and the table's
+/// first biome filled the sections below. The block biomes stayed in place (`block`, in a section),
+/// so they contradict that filling, which they never do in a sound record. Only such a record,
+/// whose other sections are the generator's own, moved, is taken for one.
+fn noise_biomes_saved_too_high(
+    saved: &[PalettedContainer],
+    step: usize,
+    block: impl Fn(usize, [i32; 3]) -> u32,
+    generated: impl FnOnce() -> Vec<[u32; 64]>,
+) -> bool {
+    let mut sections = saved.iter().enumerate();
+    if step == 0 || !sections.any(|(i, s)| crate::save::is_only_filled(s, |at| block(i, at))) {
+        return false;
+    }
+    let generated = generated();
+    (1..=saved.len().div_ceil(step)).any(|times| {
+        let (filler, moved) = saved.split_at((times * step).min(saved.len()));
+        filler.iter().all(|section| section.is_uniform(0))
+            && moved.iter().zip(&generated).all(|(section, generated)| {
+                let mut values = [0u32; 64];
+                section.unpack(&mut values);
+                values == *generated
+            })
+    })
+}
+
 impl VanillaTerrain {
     /// Saved quart biomes as the generator's ids, by section; `None` for one it doesn't know.
     /// Saved ids belong to the client's biome table. The generator has its own ordering and
@@ -319,6 +358,16 @@ impl VanillaTerrain {
                 container.unpack(&mut values);
                 std::array::from_fn(|i| by_saved_id.get(&values[i]).copied())
             })
+            .collect()
+    }
+    /// The noise biomes of `chunk`'s own generation, by section, as saved ids.
+    fn generated_noise_biomes(&self, chunk: &ProtoChunk) -> Vec<[u32; 64]> {
+        let id = |id: horizon_world::worldgen::biome::BiomeId| {
+            u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0))
+        };
+        chunk
+            .noise_biome_sections()
+            .map(|section| section.map(id))
             .collect()
     }
     /// Generated native entities use their declared type; undeclared signs
@@ -671,6 +720,7 @@ impl VanillaTerrain {
             referenced: Default::default(),
             saved_checked: Default::default(),
             map_search: Default::default(),
+            map_warmup: Default::default(),
             reference_file: Default::default(),
             saved_references: Default::default(),
             dimension: dimension.to_owned(),
@@ -980,6 +1030,34 @@ impl VanillaTerrain {
     pub fn climate_debug_facts(&self, feet: [i32; 3]) -> Vec<(String, String)> {
         self.generator.debug_climate_facts(feet)
     }
+    /// On a reopened server a rare camp map can probe thousands of old
+    /// records. Warm only the save cache, never starts or map references.
+    pub fn warm_camp_maps(self: &Arc<Self>, save: &Arc<crate::save::SaveDir>, center: ChunkPos) {
+        if save.backend().is_some() || self.flat || self.mod_terrain || self.alias().is_some() {
+            return;
+        }
+        self.map_warmup.get_or_init(|| {
+            let chunks = self.generator.camp_map_candidates(center);
+            if chunks.is_empty() {
+                return None;
+            }
+            let terrain = Arc::downgrade(self);
+            let save = save.clone();
+            horizon_guest_stack::builder()
+                .name("Camp map reads".into())
+                .spawn(move || {
+                    horizon_threads::idle_current();
+                    for chunk in chunks {
+                        if terrain.strong_count() == 0 {
+                            break;
+                        }
+                        save.warm_map_chunk(chunk);
+                    }
+                })
+                .ok()
+        });
+    }
+
     /// `ChunkGenerator.findNearestMapStructure` for an exploration map: with
     /// `skip_known` (`skip_existing_chunks`) the nearest start no map pointed
     /// at yet, which then counts as pointed at (`StructureStart.addReference`,
@@ -1847,7 +1925,18 @@ impl ChunkGenerator for VanillaTerrain {
                 .is_some_and(|extras| extras.root.contains_key(&"blending_data".into()));
         chunk.old_structures = upgraded.then(|| column.structure_refs.clone());
         chunk.terrain.set_below_zero_retrogen(retrogen.clone());
-        if !terrain_pending && let Some(noise_biomes) = noise_biomes {
+        if !terrain_pending
+            && let Some(noise_biomes) = noise_biomes
+            && !noise_biomes_saved_too_high(
+                &noise_biomes,
+                usize::try_from((chunk.terrain.min_y() - column.min_y()) >> 4).unwrap_or(0),
+                |i, [x, y, z]| {
+                    let floor = chunk.terrain.min_y() + i as i32 * 16;
+                    u32::from(column.biome(x, floor + y, z))
+                },
+                || self.generated_noise_biomes(chunk),
+            )
+        {
             let sections = self
                 .generator_biomes(&noise_biomes)
                 .iter()

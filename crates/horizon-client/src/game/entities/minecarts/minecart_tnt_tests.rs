@@ -21,7 +21,7 @@ fn tnt_cart(game: &mut Game<'_>, id: u32, silent: bool) {
     game.carts
         .push(Minecart::new(id, CartKind::Tnt, Vec3::new(0.5, 64.0, 0.5)));
     game.persist.raw.remove(&id);
-    game.lan_entity_events.clear();
+    game.level_outbox.entity_events.clear();
     if silent {
         let (tag, _) = horizon_core::nbt::parse_snbt("{Silent:1b}").unwrap();
         game.persist.raw.insert(id, tag);
@@ -64,7 +64,7 @@ fn a_silent_tnt_cart_primes_without_its_sound() {
             .iter()
             .any(|(id, event)| *id == 42 && *event == 70),
         "a silent cart still broadcasts EntityEvent.TNT_PRIME: {:?}",
-        game.lan_entity_events
+        game.level_outbox.entity_events
     );
     let sounds = game.audio.capture.take().unwrap();
     assert!(sounds.is_empty(), "a silent cart hissed: {sounds:?}");
@@ -417,5 +417,30 @@ fn a_blast_from_an_ownerless_arrow_lit_cart_primes_the_next_cart_as_the_arrow() 
         last_blow(&mut game),
         ("minecraft:player_explosion".to_owned(), 557),
         "the primed neighbour's blast lands as the arrow's"
+    );
+}
+
+/// `MinecartTNT.shouldSourceDestroy` for a projectile's hurt: the fire of the
+/// projectile itself (`Projectile.isOnFire`) counts as fire, so a burning
+/// snowball sets a TNT cart off where a cold one only rocks it.
+#[test]
+fn a_burning_projectile_sets_off_a_tnt_cart() {
+    use horizon_client::projectiles::{Projectile, ProjectileKind};
+    let mut resources = None;
+    let Some(mut game) = server(&mut resources) else {
+        return;
+    };
+    let cold = Projectile::new(ProjectileKind::Snowball, Vec3::new(0.5, 64.5, 0.5), None);
+    tnt_cart(&mut game, 42, true);
+    game.hurt_vehicle(&cold, 42, 0.0);
+    assert_eq!(game.carts[0].fuse, -1, "a cold snowball lit the cart");
+    let mut burning = cold.clone();
+    burning.ignite_for_ticks(160);
+    assert!(burning.on_fire(), "the snowball burns");
+    tnt_cart(&mut game, 42, true);
+    game.hurt_vehicle(&burning, 42, 0.0);
+    assert!(
+        game.carts[0].fuse >= 0,
+        "the burning snowball did not set the cart off"
     );
 }

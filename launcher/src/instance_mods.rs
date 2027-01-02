@@ -20,7 +20,7 @@ use servers_page::Field;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use theme::night;
 
 /// A turned-off jar's suffix, which the loaders don't read.
@@ -50,6 +50,14 @@ pub(super) struct ModRow {
     pub(super) required_by: Vec<String>,
     /// Required dependencies of this mod that are missing or disabled.
     pub(super) missing_deps: Vec<String>,
+    /// A Horizon mod's file as it was when the list was read: its size and time.
+    pub(super) stamp: Option<(u64, SystemTime)>,
+}
+
+/// The size and time of the file at `path`, which tell a replaced file from the one before.
+fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 impl ModRow {
@@ -73,6 +81,22 @@ impl ModRow {
     /// another mod (`native_status::Installed::switch`).
     pub(super) fn has_switch(&self) -> bool {
         self.native.as_ref().is_none_or(|n| n.switch)
+    }
+
+    /// Whether the row says how its mod fits the game.
+    /// Not while it is off: the route kept for it is for when it returns.
+    pub(super) fn shows_route(&self) -> bool {
+        self.on && self.has_switch()
+    }
+
+    /// The native mod the Blocks row's route chip is about, if it has one.
+    fn route_chip_id(&self) -> Option<&str> {
+        self.kind
+            .as_ref()
+            .filter(|(kind, _)| *kind == ModKind::Native)
+            // Its menu can turn the mod off: not from a row that may not switch that id.
+            .filter(|_| self.shows_route())
+            .map(|(_, id)| id.as_str())
     }
 
     /// Its file on disk: a turned-off Java jar is stored with `.disabled`.
@@ -174,8 +198,10 @@ pub(super) struct InstanceMods {
     pub(super) refused: HashMap<String, String>,
     /// Those that can't be compared with it: whether they load, only the game can tell.
     pub(super) unchecked: HashSet<String>,
-    /// The files and the version [`refused`](Self::refused) is about, or is being found out for.
+    /// The folder and the version [`refused`](Self::refused) was last asked about.
     refused_for: Option<(String, String)>,
+    /// The files asked about then, each as it was: a file that changes loses what was said of it.
+    refused_files: HashMap<String, (u64, SystemTime)>,
     refused_check: Option<gpui::Task<()>>,
 }
 
@@ -208,6 +234,37 @@ impl InstanceMods {
                     .child(self.pending_names[i].clone())
             },
         )
+    }
+
+    /// The WebAssembly files to ask about, when the files or the game changed since the last ask.
+    fn begin_wasm_check(&mut self, version: &str) -> Option<Vec<String>> {
+        let about = (self.fingerprint.clone(), version.to_owned());
+        if self.refused_for.as_ref() == Some(&about) {
+            return None;
+        }
+        let same_game = matches!(&self.refused_for, Some((_, asked)) if asked == version);
+        self.refused_for = Some(about);
+        let rows = self
+            .list
+            .iter()
+            .filter(|row| !row.missing && row.native_id().is_none() && row.file.ends_with(".hmod"));
+        let files = rows.clone().map(|row| row.file.clone()).collect();
+        let now = rows
+            .filter_map(|row| Some((row.file.clone(), row.stamp?)))
+            .collect::<HashMap<_, _>>();
+        let before = std::mem::replace(&mut self.refused_files, now);
+        // What was said of a file that is still the same, on the same game, stays up until the
+        // new answer: clearing it would draw the file as ready for a moment.
+        let now = &self.refused_files;
+        let same = |file: &String| {
+            same_game
+                && now
+                    .get(file)
+                    .is_some_and(|stamp| before.get(file) == Some(stamp))
+        };
+        self.refused.retain(|file, _| same(file));
+        self.unchecked.retain(&same);
+        Some(files)
     }
 
     fn invalidate(&mut self) {
@@ -403,6 +460,7 @@ fn read_reporting(
                         kind: None,
                         required_by: Vec::new(),
                         missing_deps: Vec::new(),
+                        stamp: None,
                     }
                 })
             })
@@ -424,6 +482,7 @@ fn read_reporting(
                     }
                 });
                 ModRow {
+                    stamp: stamp(&home.join(&e.file)),
                     file: e.file.clone(),
                     name: e.title.clone(),
                     version: e.number.clone(),
@@ -461,6 +520,7 @@ fn read_reporting(
                     .map(|p| ModKind::of(&p.manifest))
             };
             ModRow {
+                stamp: stamp(&home.join(&native.file)),
                 file: native.file.clone(),
                 name: native.id.clone(),
                 version: native.version.clone(),
@@ -480,6 +540,13 @@ fn read_reporting(
     populate_row_dependencies(home, &mut rows);
     rows.sort_by_key(|r| r.name.to_lowercase());
     Ok(rows)
+}
+
+fn holders(rows: &[ModRow]) -> impl Iterator<Item = &installed::Entry> {
+    rows.iter()
+        .filter(|r| r.on)
+        .filter_map(|r| r.entry.as_ref())
+        .filter(|e| !e.pinned_deps.is_empty())
 }
 
 /// What a Java instance's rows depend on: its manifest and its jars. The
@@ -699,6 +766,11 @@ impl Launcher {
             let _ = this.update(cx, |this, cx| {
                 match list {
                     Ok(list) => {
+                        // A rename outside the launcher leaves mod-browser.json unchanged.
+                        let old = &this.instance_mods;
+                        if java_instance && old.read_once && holders(&old.list).ne(holders(&list)) {
+                            this.mods.request_update_check();
+                        }
                         this.instance_mods
                             .complete_read(&home, &read_fingerprint, list);
                         let ids = this
@@ -732,21 +804,10 @@ impl Launcher {
         let Some(version) = self.selected().cloned() else {
             return;
         };
-        let m = &mut self.instance_mods;
-        let about = (m.fingerprint.clone(), version.clone());
-        if m.refused_for.as_ref() == Some(&about) {
+        let Some(files) = self.instance_mods.begin_wasm_check(&version) else {
             return;
-        }
-        m.refused_for = Some(about);
-        // What was found out is about other files or another game.
-        m.refused.clear();
-        m.unchecked.clear();
-        let files: Vec<String> = m
-            .list
-            .iter()
-            .filter(|row| !row.missing && row.native_id().is_none() && row.file.ends_with(".hmod"))
-            .map(|row| row.file.clone())
-            .collect();
+        };
+        let m = &mut self.instance_mods;
         if files.is_empty() {
             m.refused_check = None;
             return;
@@ -903,6 +964,14 @@ impl Launcher {
         }
     }
 
+    /// Says how a switch went, done or failed, over the page: on it, the line would push the
+    /// list down.
+    pub(super) fn say_switch(&mut self) {
+        if let Some(Ok(said) | Err(said)) = self.mods.message.take() {
+            crate::glass_toast::say(said);
+        }
+    }
+
     pub(super) fn switch_mod(&mut self, row: &ModRow) {
         // A row kept up while the folder is read again may be stale: a registry mod's switch
         // flips what is on disk, which could be the other way from what the row shows. It
@@ -920,9 +989,12 @@ impl Launcher {
                 // install holds across its download: never block the click
                 // handler on it. Try once, like Forget missing does.
                 match horizon_launcher::browser::try_lock_home(&home) {
-                    Some(_lock) => {
-                        self.mods.message = switch_jar(&home, &row.file, !row.on).err().map(Err);
-                    }
+                    Some(_lock) => match &row.entry {
+                        Some(e) => self.mods.switch_java(&home, e, !row.on),
+                        None => {
+                            self.mods.message = switch_jar(&home, &row.file, !row.on).err().map(Err)
+                        }
+                    },
                     None => {
                         self.mods.message =
                             Some(Err(tr("Wait for the current operation to finish.").into()));
@@ -930,7 +1002,9 @@ impl Launcher {
                 }
             }
         }
+        // A failed switch leaves the row as it was: read the message before saying it.
         self.mark_switched(!row.on, |r| r.file == row.file);
+        self.say_switch();
         self.instance_mods.invalidate();
     }
 
@@ -1121,12 +1195,8 @@ impl Launcher {
             night::RADIUS_CONTROL,
         );
         let chip = row
-            .kind
-            .as_ref()
-            .filter(|(kind, _)| *kind == ModKind::Native)
-            // Its menu can turn the mod off: not from a row that may not switch that id.
-            .filter(|_| row.has_switch())
-            .and_then(|(_, id)| native_snapshot.and_then(|snap| self.route_chip_in(id, snap, cx)));
+            .route_chip_id()
+            .and_then(|id| native_snapshot.and_then(|snap| self.route_chip_in(id, snap, cx)));
         let controls = if row.missing {
             // A missing file has nothing to switch: its one action is Remove.
             let doomed = row.clone();
@@ -1176,10 +1246,16 @@ impl Launcher {
                 ),
             }
         };
+        let held = row.entry.as_ref().and_then(|e| self.mods.held_label(e));
+        let version = held.unwrap_or(row.version);
         let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
-            let offer = self.mods.updates.get(&key)?.clone();
+            let offer = self.mods.update_offer(&key)?;
             let (source, id): (SourceId, String) = key;
+            let label = match offer.back {
+                true => offer.label(),
+                false => trf("Update {version}", &[("version", &offer.number)]),
+            };
             let chip = div()
                 .id(SharedString::from(format!("mod-update-{id}")))
                 .flex()
@@ -1194,11 +1270,14 @@ impl Launcher {
                 .child(
                     shell::text(night::CAPTION, c(n.warn))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(match offer.back {
-                            true => offer.label(),
-                            false => trf("Update {version}", &[("version", &offer.number)]),
-                        }),
+                        .child(label.clone()),
                 );
+            let chip = crate::a11y::control(
+                SharedString::from(format!("mod-update-{id}")),
+                crate::keyboard(chip, &t),
+                gpui::Role::Button,
+                label,
+            );
             Some(match busy {
                 true => chip.opacity(theme::DISABLED),
                 false => chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1234,7 +1313,7 @@ impl Launcher {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(row.name.clone()),
                             )
-                            .child(shell::text(night::CAPTION, c(n.muted)).child(row.version)),
+                            .child(shell::text(night::CAPTION, c(n.muted)).child(version)),
                     )
                     .child(
                         shell::text(
@@ -1260,4 +1339,4 @@ impl Launcher {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

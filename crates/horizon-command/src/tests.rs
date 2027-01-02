@@ -1584,6 +1584,9 @@ fn deeply_nested_execute_run_is_rejected_not_overflowed() {
 fn shallow_execute_run_still_parses() {
     assert!(run("execute if entity @s run say hi").is_ok());
     assert!(run("execute as @a at @s run tp @s 0 0 0").is_ok());
+    // A data pack's "all of these nearby" check chains dozens of conditions.
+    let chain = "if entity @s ".repeat(45);
+    assert!(run(&format!("execute {chain}run say hi")).is_ok());
 }
 
 #[test]
@@ -2253,6 +2256,25 @@ fn a_free_identifier_keeps_vanillas_empty_paths_and_rejects_invalid_namespaces()
             dispatcher.parse(&typed, &registries).executable().is_err(),
             "{raw}"
         );
+    }
+}
+
+#[test]
+fn a_loot_table_argument_without_a_namespace_is_a_minecraft_one() {
+    let reg = reg();
+    for ty in [
+        ArgType::ResourceOrId("minecraft:loot_table"),
+        ArgType::ServerLootTable,
+    ] {
+        for (line, value) in [
+            ("chests/x", "minecraft:chests/x"),
+            (":chests/x", "minecraft:chests/x"),
+            ("minecraft:chests/x", "minecraft:chests/x"),
+            ("{pools:[]}", "{pools:[]}"),
+        ] {
+            let parsed = ty.parse(&mut Reader::new(line), &reg);
+            assert_eq!(parsed.unwrap(), Arg::Resource(value.into()), "{line}");
+        }
     }
 }
 

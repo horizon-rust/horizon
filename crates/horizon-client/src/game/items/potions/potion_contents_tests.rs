@@ -158,6 +158,62 @@ fn a_lingering_potion_of_custom_effects_makes_its_cloud() {
     );
 }
 
+#[test]
+#[ignore = "daily"]
+fn water_teleports_an_invulnerable_enderman_only_for_a_creative_thrower() {
+    let mut resources = None;
+    let mut game = player_game(&mut resources);
+    game.player.as_mut().unwrap().entity_id = 41;
+    let owner = PotionOwner {
+        player: true,
+        entity: 41,
+        ..Default::default()
+    };
+    let water = ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:water");
+    let at = Vec3::new(0.0, 64.0, 0.0);
+    // Provide a landing surface below every possible teleport destination.
+    let stone = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap();
+    for x in -2..2 {
+        for z in -2..2 {
+            game.world.chunks.insert(
+                (x, z),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(x, z)),
+            );
+        }
+    }
+    for x in -32..32 {
+        for z in -32..32 {
+            game.world.set(x, 30, z, stone).unwrap();
+        }
+    }
+    let kind = game
+        .res
+        .mob_types()
+        .get("minecraft:enderman")
+        .unwrap()
+        .clone();
+    for (creative, cooldown) in [(false, false), (true, false), (true, true)] {
+        game.creative = creative;
+        let mut mob = Mob::new(42, kind.clone(), at, 0.0);
+        mob.invulnerable_flag = true;
+        if cooldown {
+            mob.invulnerable = 20;
+            mob.last_hurt = 1.0;
+        }
+        game.mobs.push(mob);
+        game.splash(&water, at, Some(at), None, 3, &owner, true, Vec3::ZERO);
+        game.settle_hurt_teleports().unwrap();
+        let mob = game.mobs.pop().unwrap();
+        assert_eq!(mob.health, if creative && !cooldown { 39.0 } else { 40.0 });
+        assert_eq!(mob.position != at, creative, "cooldown {cooldown}");
+    }
+}
+
 /// `AbstractThrownPotion.affectEntitiesAround` with `Axolotl.rehydrate`:
 /// water refills an axolotl's air by 1800 once, not once per copy of the
 /// `#rehydrates_axolotls` check.
@@ -589,4 +645,72 @@ fn a_harming_splash_spares_the_shoulder_parrot_it_just_released() {
         back.health, back.attrs.max_health,
         "the same splash did not also hit the parrot it released"
     );
+}
+
+/// `Consumable.onConsume` runs every `ConsumableListener` the stack carries, whatever the item.
+#[test]
+#[ignore = "daily"]
+fn any_consumed_item_gives_its_potion_and_bad_omen() {
+    let mut resources = None;
+    let mut game = player_game(&mut resources);
+    let seconds = Tag::Float(0.0_f32.to_bits());
+    let instant = Tag::compound([("consume_seconds", seconds)]);
+    let mut stick = with_custom_effects(ItemStack::new("minecraft:stick", 1), &[("speed", 600, 1)]);
+    let data = stick.data_mut();
+    data.set_other("minecraft:consumable", Some(instant));
+    data.ominous_amplifier = Some(2);
+    let slot = game.selected;
+    game.inventory[slot] = Some(stick);
+    let info = game.items().get("minecraft:stick").unwrap().clone();
+    assert!(game.start_eating(&info));
+    assert!(game.inventory[slot].is_none());
+    assert_eq!(game.potions.effects.amplifier("speed"), Some(1));
+    assert_eq!(game.potions.effects.amplifier("bad_omen"), Some(2));
+
+    // A potion and an ominous bottle each give what the other's component holds.
+    let speed = |item: &str| with_custom_effects(ItemStack::new(item, 1), &[("speed", 600, 1)]);
+    let mut potion = speed("minecraft:potion");
+    potion.data_mut().ominous_amplifier = Some(2);
+    for (stack, omen) in [(potion, 2), (speed("minecraft:ominous_bottle"), 0)] {
+        game.potions.effects.list.clear();
+        assert!(game.finish_drinking(slot, &stack));
+        assert_eq!(game.potions.effects.amplifier("speed"), Some(1));
+        assert_eq!(game.potions.effects.amplifier("bad_omen"), Some(omen));
+    }
+
+    game.potions.effects.list.clear();
+    let mut bottle = ItemStack::new("minecraft:ominous_bottle", 1);
+    bottle.data_mut().set_other(
+        "!minecraft:ominous_bottle_amplifier",
+        Some(Tag::compound(Vec::<(&str, Tag)>::new())),
+    );
+    assert!(game.finish_drinking(slot, &bottle));
+    assert_eq!(game.potions.effects.amplifier("bad_omen"), None);
+}
+
+/// A drunk potion leaves its own `use_remainder`.
+#[test]
+#[ignore = "daily"]
+fn a_drunk_potion_leaves_its_own_remainder() {
+    let mut resources = None;
+    let mut game = player_game(&mut resources);
+    let slot = game.selected;
+    let bowl = Tag::compound([("id", Tag::String("minecraft:bowl".into()))]);
+    let none = Tag::compound(Vec::<(&str, Tag)>::new());
+    for (patch, left) in [
+        (None, Some("minecraft:glass_bottle")),
+        (
+            Some(("minecraft:use_remainder", bowl)),
+            Some("minecraft:bowl"),
+        ),
+        (Some(("!minecraft:use_remainder", none)), None),
+    ] {
+        let mut stack = ItemStack::new("minecraft:potion", 1);
+        if let Some((name, value)) = patch {
+            stack.data_mut().set_other(name, Some(value));
+        }
+        game.inventory[slot] = Some(stack.clone());
+        assert!(game.finish_drinking(slot, &stack));
+        assert_eq!(game.inventory[slot].as_ref().map(|s| &*s.item), left);
+    }
 }

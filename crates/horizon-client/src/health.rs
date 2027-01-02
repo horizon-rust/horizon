@@ -33,7 +33,7 @@ mod hit_attempt;
 mod hit_writes;
 mod living_body;
 pub use accepted_hit::AcceptedHit;
-pub use attack::{damage_type, melee, mob_source, source_damage_type};
+pub use attack::{damage_type, direct_entity_source, melee, mob_source, source_damage_type};
 pub use hit_writes::HitWrite;
 use hit_writes::HitWriteQueue;
 pub use living_body::{LiveEntityView, LivingBody, PlayerBody, PlayerHitExtra, SimpleBody};
@@ -674,6 +674,8 @@ pub struct Knock {
 pub struct ArmorWeapon {
     pub stack: crate::items::ItemStack,
     pub enchantments: std::sync::Arc<crate::enchant::Enchantments>,
+    /// The damaged player's level and position for enchantment requirements.
+    pub place: Box<horizon_world::loot::LootPlace>,
     /// The causing and direct entity's type id: one entity swung.
     pub attacker: String,
     /// `DamageSource.isDirect`: the causing entity swung itself.
@@ -760,6 +762,9 @@ pub type Held = [Option<crate::items::ItemStack>; 2];
 pub struct Attack {
     /// The attacking entity's id, 0 for none.
     pub attacker: i32,
+    /// The attacker is a creative player (`DamageSource.isCreativePlayer`): its hits get past a
+    /// victim's `Invulnerable` flag.
+    pub creative_player: bool,
     /// The living cause resolved by the level for an explicit source.
     /// Unlike `player_uuid`, this also identifies guests and non-player mobs.
     pub living_cause: Option<crate::mobs::Who>,
@@ -772,6 +777,8 @@ pub struct Attack {
     pub projectile_is_arrow: bool,
     /// `LargeFireball`, not the small fireball that shares its damage type.
     pub projectile_is_large_fireball: bool,
+    /// Whether that actual projectile extends `AbstractThrownPotion`.
+    pub projectile_is_potion: bool,
     /// An explicit direct entity can be living without being the causing one.
     pub direct_is_living: bool,
     /// An explicitly supplied direct entity, including 0 for no direct entity.
@@ -784,28 +791,39 @@ pub struct Attack {
     pub position: Option<[f64; 3]>,
     /// An arrow's fired-from weapon or a thrown trident's complete stack.
     pub projectile_weapon: Option<crate::items::ItemStack>,
+    /// The item of the projectile's `getWeaponItem`, recorded for every hit: that weapon's, or
+    /// the ball itself (`ThrowableBallProjectile`). None for an egg or a pearl.
+    pub projectile_weapon_item: Option<std::sync::Arc<str>>,
+    /// The projectile's horizontal movement as it hit, the way its hit pushes a player
+    /// (`Projectile.calculateHorizontalHurtKnockbackDirection`). None for a thrown potion or a
+    /// firework rocket, which push away from their position.
+    pub projectile_motion: Option<[f64; 2]>,
     /// The verified causing player's UUID, when the attacker is a player.
     pub player_uuid: Option<[i32; 4]>,
     /// What it holds, or none when it is not known (no native mod listens: the game only
     /// records it then).
     pub held: Held,
     /// The projectile's saved compound (`Entity.saveWithoutId`), only while an advancement
-    /// criterion may test `nbt`: a kill credited later reads its `killing_blow` from it.
+    /// criterion or a loot table may test `nbt`: a kill credited later reads its `killing_blow` from it.
     pub direct_nbt: Option<std::sync::Arc<horizon_core::nbt::Tag>>,
 }
 /// The attack of a hit nobody started: environment damage, falls, a level built outside a hit.
 pub static NO_ATTACK: Attack = Attack {
     attacker: 0,
+    creative_player: false,
     living_cause: None,
     projectile: None,
     projectile_entity: None,
     projectile_is_arrow: false,
     projectile_is_large_fireball: false,
+    projectile_is_potion: false,
     direct_is_living: false,
     direct: None,
     explicit_no_hurt_sound: None,
     position: None,
     projectile_weapon: None,
+    projectile_weapon_item: None,
+    projectile_motion: None,
     player_uuid: None,
     held: [None, None],
     direct_nbt: None,
@@ -1984,6 +2002,7 @@ impl<'a> ArmorWorld for Environment<'a> {
             // `Enchantment.damageContext`: ORIGIN is the victim's (the
             // player's) position.
             origin: Some(self.victim.position),
+            place: Some(&weapon.place),
             ..Default::default()
         };
         Ok(weapon.enchantments.modify_value(
@@ -2538,10 +2557,12 @@ impl PlayerHurtWorld for Environment<'_> {
         Ok(self.rules.difficulty)
     }
     fn weapon_knocks_back_on_zero_hit(&mut self, _: &mut State) -> io::Result<bool> {
-        // The direct entity's weapon (`DamageSource.getWeaponItem`) is not
-        // carried to this boundary with its item tags; only the snowball's
-        // zero-damage hits take that branch in vanilla (see `Blocking`).
-        Ok(false)
+        let damage_type = &self.source.definition().name;
+        Ok(self.level.tags().is_some_and(|items| {
+            self.level
+                .attack()
+                .weapon_knocks_back_on_zero_hit(items, damage_type)
+        }))
     }
 }
 impl ServerPlayerHurtWorld for Environment<'_> {

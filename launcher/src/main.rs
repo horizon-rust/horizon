@@ -422,6 +422,9 @@ struct Launcher {
     /// How the last native build ended ("Your mods are built", or "Up to date").
     native_done: Option<String>,
     native_error: Option<String>,
+    /// The last build ended on Horizon's lists or the mod tools ([`native_mods::Failed::Unfetched`]):
+    /// the next one asks for the lists again.
+    native_unfetched: bool,
     /// The mods that stopped the last build (`native_mods::Failed::Mods`): their rows say Failed,
     /// the others keep their own state.
     native_failed_mods: Vec<String>,
@@ -541,6 +544,8 @@ struct Launcher {
     client_error: Option<String>,
     /// When the running client started, to tell its crash report from older ones.
     client_started: Option<std::time::SystemTime>,
+    /// Its captured log is cut short, so it can't tell which renderer crashed.
+    client_log_incomplete: bool,
     /// The folder the running game keeps its settings in: the game home, or a modpack's.
     client_home: Option<std::path::PathBuf>,
     /// The Horizon version the last game was started as, for the record of a graphics API
@@ -761,7 +766,7 @@ struct Launcher {
     scale: f32,
 }
 
-actions!(horizon_launcher, [Quit, CloseWindow]);
+actions!(horizon_launcher, [Quit, CloseWindow, OpenSettings]);
 
 /// What closing the last window does: stop a start whose game isn't running yet and the servers
 /// this launcher started, send the telemetry, exit. A game that is running keeps running. Cmd+Q
@@ -776,18 +781,20 @@ fn shut_down(cx: &mut App) {
     internet::quit(cx)
 }
 
-/// The macOS shortcuts: Cmd+Q quits, Cmd+W closes the window.
+/// The macOS shortcuts: Cmd+Q quits, Cmd+W closes the window, Cmd+, opens Settings.
 #[cfg(target_os = "macos")]
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
     ]
 }
 
+/// Shortcuts on Linux and Windows: Ctrl+, opens Settings.
 #[cfg(not(target_os = "macos"))]
 fn key_bindings() -> Vec<KeyBinding> {
-    Vec::new()
+    vec![KeyBinding::new("ctrl-,", OpenSettings, None)]
 }
 
 impl Launcher {
@@ -866,12 +873,16 @@ fn page_after_startup(page: Page, data_folder_failed: bool) -> Page {
     }
 }
 
-/// The menu bar on macOS, where "Quit" belongs to the app menu.
+/// The menu bar on macOS, where "Settings" and "Quit" belong to the app menu.
 fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Horizon Launcher".into(),
-            items: vec![MenuItem::action(tr("Quit Horizon Launcher"), Quit)],
+            items: vec![
+                MenuItem::action(tr("Settings"), OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action(tr("Quit Horizon Launcher"), Quit),
+            ],
             disabled: false,
         },
         Menu {
@@ -880,6 +891,61 @@ fn menus() -> Vec<Menu> {
             disabled: false,
         },
     ]
+}
+
+/// macOS 26 (Tahoe) draws SF Symbol icons beside standard menu items; earlier versions keep the
+/// classic icon-free menu bar.
+#[cfg(target_os = "macos")]
+fn shows_menu_icons(major_version: isize) -> bool {
+    major_version >= 26
+}
+
+/// Attaches the system `gearshape` SF Symbol to the app menu's Settings item on macOS 26+.
+/// `gpui-fast` has no menu-item icon field, so we patch the live `NSMenuItem` after `set_menus`.
+/// On macOS 27+, AppKit hides menu-item images by default unless `preferredImageVisibility`
+/// is set to `NSMenuItemImageVisibilityVisible` (1).
+#[cfg(target_os = "macos")]
+fn set_settings_menu_icon() {
+    use objc2::runtime::NSObjectProtocol as _;
+    use objc2::{msg_send, sel, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{NSProcessInfo, NSString};
+
+    let major = NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion;
+    if !shows_menu_icons(major) {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(settings_item) = app
+        .mainMenu()
+        .filter(|bar| bar.numberOfItems() > 0)
+        .and_then(|bar| bar.itemAtIndex(0))
+        .and_then(|app_item| app_item.submenu())
+        .filter(|menu| menu.numberOfItems() > 0)
+        .and_then(|menu| menu.itemAtIndex(0))
+    else {
+        return;
+    };
+    let name = NSString::from_str("gearshape");
+    if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None) {
+        icon.setTemplate(true);
+        settings_item.setImage(Some(&icon));
+        let selector = sel!(setPreferredImageVisibility:);
+        if major >= 27 && settings_item.respondsToSelector(selector) {
+            const NSMENU_ITEM_IMAGE_VISIBILITY_VISIBLE: isize = 1;
+            let _: () = unsafe {
+                msg_send![
+                    &*settings_item,
+                    setPreferredImageVisibility: NSMENU_ITEM_IMAGE_VISIBILITY_VISIBLE
+                ]
+            };
+        }
+    }
 }
 
 mod startup;
@@ -932,8 +998,8 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn cmd_q_quits_and_cmd_w_closes_the_window() {
-        use super::{key_bindings, CloseWindow, Quit};
+    fn cmd_q_quits_cmd_w_closes_and_cmd_comma_opens_settings() {
+        use super::{key_bindings, CloseWindow, OpenSettings, Quit};
         use gpui::{Keymap, Keystroke};
         let keymap = Keymap::new(key_bindings());
         let key = |s: &'static str| [Keystroke::parse(s).unwrap()];
@@ -941,6 +1007,19 @@ mod tests {
         assert!(hit.iter().any(|b| b.action().partial_eq(&Quit)));
         let (hit, _) = keymap.bindings_for_input(&key("cmd-w"), &[]);
         assert!(hit.iter().any(|b| b.action().partial_eq(&CloseWindow)));
+        let (hit, _) = keymap.bindings_for_input(&key("cmd-,"), &[]);
+        assert!(hit.iter().any(|b| b.action().partial_eq(&OpenSettings)));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn ctrl_comma_opens_settings() {
+        use super::{key_bindings, OpenSettings};
+        use gpui::{Keymap, Keystroke};
+        let keymap = Keymap::new(key_bindings());
+        let key = |s: &'static str| [Keystroke::parse(s).unwrap()];
+        let (hit, _) = keymap.bindings_for_input(&key("ctrl-,"), &[]);
+        assert!(hit.iter().any(|b| b.action().partial_eq(&OpenSettings)));
     }
 
     #[test]
@@ -1309,14 +1388,26 @@ mod tests {
         assert!(sign_in_change(&mut shown, failed).is_none());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn the_app_menu_has_quit() {
+    fn menu_icons_only_show_on_macos_26_and_newer() {
+        assert!(!super::shows_menu_icons(15));
+        assert!(super::shows_menu_icons(26));
+        assert!(super::shows_menu_icons(27));
+    }
+
+    #[test]
+    fn the_app_menu_has_settings_and_quit() {
         let menus = super::menus();
         assert_eq!(menus[0].name, "Horizon Launcher");
         assert!(matches!(
             &menus[0].items[0],
-            gpui::MenuItem::Action { name, .. } if name == "Quit Horizon Launcher"
+            gpui::MenuItem::Action { name, .. } if name == "Settings"
         ));
+        assert!(menus[0].items.iter().any(|item| matches!(
+            item,
+            gpui::MenuItem::Action { name, .. } if name == "Quit Horizon Launcher"
+        )));
     }
 
     #[test]

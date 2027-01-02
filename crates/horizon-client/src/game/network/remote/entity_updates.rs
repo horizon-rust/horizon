@@ -12,6 +12,13 @@ pub(in crate::game) struct PendingItem {
 }
 
 impl Game<'_> {
+    pub(in crate::game) fn movement_trig(&self) -> horizon_world::view_direction::MovementTrig {
+        self.player
+            .as_ref()
+            .map(|p| p.movement_trig)
+            .unwrap_or_default()
+    }
+
     pub(super) fn remote_item_data_body(
         &mut self,
         id: i32,
@@ -70,6 +77,8 @@ impl Game<'_> {
             o.velocity
         } else if let Some(c) = self.carts.iter().find(|c| c.id == n) {
             c.velocity
+        } else if let Some(b) = self.boats.iter().find(|b| b.id == n) {
+            b.velocity
         } else if let Some(p) = self.creatures.projectiles.iter().find(|p| p.id == n) {
             p.velocity
         } else if let Some(t) = self.tridents.iter().find(|t| t.id == n) {
@@ -379,6 +388,10 @@ impl Game<'_> {
             }
             None => {
                 let mut player = PlayerMotion::new(self.motion, position)?;
+                if let Some(remote) = &self.remote {
+                    player.movement_trig =
+                        horizon_client::motion::movement_trig(remote.session.server_version());
+                }
                 // The id the server gave, for the hooks the motion fires.
                 player.entity_id = self.own_entity_id();
                 // Player.tick derives noPhysics from the current game mode.

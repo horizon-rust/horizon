@@ -3,7 +3,7 @@
 //! buttons, payment slots, the result slot's `onTake`, villager experience and
 //! level-ups with new offers from the next trade set.
 use super::{
-    Game,
+    Game, Hand,
     stations::{INPUT, Kind, RESULT, Station},
 };
 use horizon_client::mobs::{
@@ -16,7 +16,7 @@ use horizon_client::{
     merchant::{self, MerchantOffer, TradeContext},
     random_sequences::RandomSequences,
     text::Text,
-    widgets::{Cursor, request_cursor},
+    widgets::{Cursor, Narratable, request_cursor},
 };
 
 /// The merchant screen is 100 px wider than the 176-px menus it shares an origin with.
@@ -31,7 +31,7 @@ pub(super) struct MerchantState {
     pub(super) scroll: usize,
     /// The scroller is held by the mouse (`isDragging`).
     pub(super) dragging: bool,
-    /// The offer button that keeps focus after a click (drawn highlighted).
+    /// The offer whose button keeps focus after a click (drawn highlighted), whatever the scroll.
     pub(super) focused: Option<usize>,
     /// The trading mob (its offers and experience are written back on
     /// close) and its custom name.
@@ -94,27 +94,22 @@ pub(super) fn inventory_slot(i: usize) -> (f32, f32) {
 /// `ExplorationMapFunction` in the game world: the nearest structure of the
 /// tag through the generator's `/locate`, a new map centred on it with its
 /// target decoration.
-#[derive(Clone)]
 pub(super) struct GameMaps<'a> {
     pub(super) terrain: Option<std::sync::Arc<horizon_client::vanillagen::VanillaTerrain>>,
     /// Structure tag -> its structures.
     pub(super) structure_tag: &'a dyn Fn(&str) -> Vec<String>,
-    /// Maps made, for the caller to register: (map id, centre x, z, scale, target).
-    pub(super) made: std::cell::RefCell<Vec<(i32, [i32; 3], u8, String)>>,
-    pub(super) next_id: std::cell::Cell<i32>,
-    /// Shared atomic counter across concurrent regions: when present, exploration maps reserve
-    /// globally unique ids atomically so concurrent regions can never alias.
-    pub(super) pool: Option<std::sync::Arc<std::sync::atomic::AtomicI32>>,
+    /// Exploration and hand-out maps on the same click share one allocator.
+    pub(super) made: std::cell::RefCell<Vec<(super::maps::Reservation, [i32; 3], u8)>>,
+    pub(super) reserve: &'a dyn Fn() -> super::maps::Reservation,
 }
 impl merchant::MapMaker for GameMaps<'_> {
     fn with_staged(&self, edit: &mut dyn FnMut(&dyn merchant::MapMaker) -> bool) -> bool {
-        let staged = self.clone();
-        if !edit(&staged) {
-            return false;
+        let mark = self.made.borrow().len();
+        let accepted = edit(self);
+        if !accepted {
+            self.made.borrow_mut().truncate(mark);
         }
-        self.next_id.set(staged.next_id.get());
-        self.made.replace(staged.made.into_inner());
-        true
+        accepted
     }
     fn exploration_map(
         &self,
@@ -139,17 +134,9 @@ impl merchant::MapMaker for GameMaps<'_> {
         else {
             return stack;
         };
-        let id = match &self.pool {
-            Some(pool) => pool.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
-            None => {
-                let id = self.next_id.get();
-                self.next_id.set(id + 1);
-                id
-            }
-        };
-        self.made
-            .borrow_mut()
-            .push((id, at, map.zoom, map.decoration.clone()));
+        let reservation = (self.reserve)();
+        let id = reservation.id;
+        self.made.borrow_mut().push((reservation, at, map.zoom));
         // The trade's own map item (woodland_mansion_map, ...) keeps its id.
         let mut out = stack;
         let d = out.data_mut();
@@ -198,29 +185,36 @@ pub(super) fn read_random_sequences(world_root: &std::path::Path) -> RandomSeque
 /// `SavedDataStorage.saveAndJoin` for `RandomSequences`: written only while dirty, with
 /// whatever it holds then, so the emptied map and the salt a `/random reset *` left reach
 /// the file after a draw, and not without one.
-pub(super) fn write_random_sequences(world_root: &std::path::Path, data: &mut RandomSequences) {
-    let Some(data) = data.take_dirty_nbt() else {
-        return;
+pub(super) fn write_random_sequences(
+    world_root: &std::path::Path,
+    data: &mut RandomSequences,
+) -> horizon_client::Result<()> {
+    let Some(snapshot) = data.take_dirty_nbt() else {
+        return Ok(());
     };
     let tag = horizon_core::nbt::Tag::compound([
-        ("data", data),
+        ("data", snapshot),
         (
             "DataVersion",
             horizon_core::nbt::Tag::Int(horizon_world::WORLD_DATA_VERSION),
         ),
     ]);
-    if let Err(e) = horizon_client::save::write_dat(&random_sequences_file(world_root), tag) {
-        log::warn!("the villager random sequences were not written: {e}");
-    }
+    horizon_client::save::write_dat(&random_sequences_file(world_root), tag)
+        .inspect_err(|_| data.mark_dirty())
 }
 
 impl Game<'_> {
     /// `RandomSequences` as `random_sequences.dat` (not on a server's guest).
     pub(super) fn save_random_sequences(&mut self) {
-        if self.remote.is_none() {
-            write_random_sequences(&self.world_root, &mut self.rand_sequences);
+        if self.remote.is_none()
+            && let Err(error) = write_random_sequences(&self.world_root, &mut self.rand_sequences)
+        {
+            // Like SavedDataStorage.tryWrite, let the rest of the save finish.
+            // The writer keeps the sequences dirty for the next attempt.
+            log::warn!("could not save random_sequences.dat: {error}");
         }
     }
+
     /// `AbstractVillager.addOffersFromTradeSet` with the world's random
     /// sequence of the set, at the merchant's position.
     fn offers_from_set(
@@ -233,15 +227,12 @@ impl Game<'_> {
             return Vec::new();
         };
         let mut random = self.rand_sequences.lend(&sequence, self.level.seed);
-        let next_map = self.peek_map_id();
-        let map_pool = self.map_id_pool();
         let tag = |t: &str| self.structure_tag(t);
         let maps = GameMaps {
             terrain: self.end.locator(),
             structure_tag: &tag,
             made: Default::default(),
-            next_id: std::cell::Cell::new(next_map),
-            pool: map_pool,
+            reserve: &|| self.map_id_pool().reserve(),
         };
         let ctx = TradeContext {
             items: self.items(),
@@ -255,7 +246,6 @@ impl Game<'_> {
             .trades
             .offers_from_set(&ctx, set, &mut random);
         let made = maps.made.into_inner();
-        self.rand_sequences.give_back(sequence, random);
         self.register_exploration_maps(made);
         offers
     }
@@ -353,17 +343,12 @@ impl Game<'_> {
         offers
     }
     /// `Villager.mobInteract` / `WanderingTrader.mobInteract`: shake the
-    /// head without offers, else open the trading screen.
-    pub(super) fn interact_trader(
-        &mut self,
-        index: usize,
-        item: &str,
-    ) -> horizon_client::Result<bool> {
+    /// head without offers, else open the trading screen, whatever the hand holds.
+    pub(super) fn interact_trader(&mut self, index: usize) -> horizon_client::Result<bool> {
         let m = &self.mobs[index];
         let species = m.species();
         if !matches!(species, Species::Villager | Species::WanderingTrader)
             || !m.alive()
-            || item == "minecraft:villager_spawn_egg"
             || self.station.is_some()
             || m.extra.flag2
             || (species == Species::Villager && villager::sleeping(m))
@@ -387,11 +372,18 @@ impl Game<'_> {
                 .professions
                 .state_index(&m.extra.profession)
                 .is_none();
-        self.award_custom_stat("talked_to_villager", 1);
+        // Only the main hand's click counts as talking, or makes a villager without offers shake
+        // its head.
+        let main_hand = self.hand == Hand::Main;
+        if main_hand {
+            self.award_custom_stat("talked_to_villager", 1);
+        }
         if unresolved {
-            let mut events = Vec::new();
-            villager::set_unhappy(&mut self.mobs[index], &mut events);
-            self.handle_mob_events(events)?;
+            if main_hand {
+                let mut events = Vec::new();
+                villager::set_unhappy(&mut self.mobs[index], &mut events);
+                self.handle_mob_events(events)?;
+            }
             return Ok(true);
         }
         let Some(index) = (self.ensure_offers(index)).filter(|i| !self.mobs[*i].removed) else {
@@ -400,7 +392,7 @@ impl Game<'_> {
         let m = &self.mobs[index];
         let trade = m.extra.trade.as_deref().cloned().unwrap_or_default();
         if trade.offers.is_empty() {
-            if species == Species::Villager {
+            if main_hand && species == Species::Villager {
                 let mut events = Vec::new();
                 villager::set_unhappy(&mut self.mobs[index], &mut events);
                 self.handle_mob_events(events)?;
@@ -567,13 +559,10 @@ impl Game<'_> {
         });
     }
     /// `Villager.setTradingPlayer(null)`: retain the current special prices;
-    /// the next opening recalculates them. Return borrowed sequences to the world.
+    /// the next opening recalculates them.
     pub(super) fn merchant_closed(&mut self, state: &mut MerchantState) {
         self.merchant_sync_in(&mut state.session, state.mob);
         let session = &mut state.session;
-        for (id, r) in std::mem::take(&mut session.sequences) {
-            self.rand_sequences.give_back(id, r);
-        }
         let Some(id) = state.mob else { return };
         let professions = self.stations().professions.clone();
         let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) else {
@@ -829,7 +818,7 @@ impl Game<'_> {
             {
                 let index = i + m.scroll;
                 if let Some(m) = self.station.as_mut().and_then(|s| s.merchant.as_mut()) {
-                    m.focused = Some(i);
+                    m.focused = Some(index);
                 }
                 self.audio
                     .play("minecraft:ui.button.click", None, 0.25, 1.0);
@@ -845,18 +834,15 @@ impl Game<'_> {
     /// (`ContainerEventHandler.mouseClicked`).
     pub(super) fn merchant_key(&mut self, key: winit::keyboard::KeyCode) -> bool {
         // 26.4 moved the repeat off Space and Enter onto its own key (R by default).
-        if !self.repeat_recipe_trade(key) {
-            return false;
-        }
+        self.repeat_recipe_trade(key) && self.repeat_trade()
+    }
+    /// `MerchantScreen.tryRepeatTrade`.
+    pub(super) fn repeat_trade(&mut self) -> bool {
         let Some(m) = self.station.as_ref().and_then(|s| s.merchant.as_ref()) else {
             return false;
         };
         // Buttons past the last offer are hidden, and a hidden button is inactive.
-        let Some(index) = m
-            .focused
-            .map(|row| row + m.scroll)
-            .filter(|&index| index < m.session.offers.len())
-        else {
+        let Some(index) = m.focused.filter(|&index| index < m.session.offers.len()) else {
             return false;
         };
         self.audio
@@ -1031,13 +1017,47 @@ impl Game<'_> {
         }
         // Offer buttons.
         let mut tooltip: Option<ItemStack> = None;
+        // `createScrollableLayout`'s `GroupNarration.list`, tab group 3: the offer
+        // under the mouse and its place among them all.
+        let list = horizon_client::widgets::key_of(&"trade offers");
+        horizon_client::widgets::narratable(|| {
+            let (x, y) = (ox + SHIFT + 5.0, oy + 18.0);
+            let hovered = (0..7)
+                .find(|&row| {
+                    horizon_client::ui::hovered(cursor, x, y + 20.0 * row as f32, 88.0, 20.0)
+                })
+                .map(|row| scroll + row)
+                .filter(|&index| index < offers.len());
+            Narratable::container_list(offers.len(), hovered, [x, y, 88.0, 140.0])
+                .key(list)
+                .order(3)
+        });
         for (row, (index, offer)) in offers.iter().enumerate().skip(scroll).take(7).enumerate() {
             let (bx, by) = (ox + SHIFT + 5.0, oy + 18.0 + 20.0 * row as f32);
             let hover = local.0 >= 5.0 + SHIFT
                 && local.0 < 93.0 + SHIFT
                 && local.1 >= 18.0 + 20.0 * row as f32
                 && local.1 < 38.0 + 20.0 * row as f32;
-            let sprite = if hover || focused == Some(row) {
+            horizon_client::widgets::narratable(|| {
+                let rect = [bx, by, 88.0, 20.0];
+                // The tooltips, and the mods' part in them, are for the offer it can speak of.
+                let title = if hover || horizon_client::widgets::narration_focused(rect) {
+                    let lines = |stack: &ItemStack| self.tooltip_from_item(stack);
+                    trade_offer_narration(
+                        (costs[index].count, lines(&costs[index])),
+                        offer.cost_b().map(|b| (b.count, lines(&b))),
+                        (offer.result.count, lines(&offer.result)),
+                        offer.out_of_stock(),
+                        &super::screen_info::tr,
+                    )
+                } else {
+                    String::new()
+                };
+                Narratable::named(title, rect, true)
+                    .without_tooltip()
+                    .child_of(list, index)
+            });
+            let sprite = if hover || focused == Some(row + scroll) {
                 "gui/sprites/widget/button_highlighted"
             } else {
                 "gui/sprites/widget/button"
@@ -1174,6 +1194,36 @@ impl Game<'_> {
     }
 }
 
+/// `TradeOfferButton.createNarrationMessage`: the count and tooltip lines of
+/// each cost and of the result.
+fn trade_offer_narration(
+    cost_a: (u32, Vec<String>),
+    cost_b: Option<(u32, Vec<String>)>,
+    result: (u32, Vec<String>),
+    out_of_stock: bool,
+    tr: super::screen_info::Tr<'_>,
+) -> String {
+    let count_and_item = |(count, lines): (u32, Vec<String>)| {
+        tr(
+            "narration.count_and_item",
+            &[&count.to_string(), &lines.join(" ")],
+        )
+    };
+    let (cost_a, result) = (count_and_item(cost_a), count_and_item(result));
+    let offer = match cost_b.map(count_and_item) {
+        None => tr("narration.trade_offer.one_cost", &[&cost_a, &result]),
+        Some(cost_b) => tr(
+            "narration.trade_offer.two_costs",
+            &[&cost_a, &cost_b, &result],
+        ),
+    };
+    if out_of_stock {
+        tr("narration.trade_offer.out_of_stock", &[&offer])
+    } else {
+        offer
+    }
+}
+
 /// Whether a press at `local` (GUI origin relative) lands on the offer list's
 /// scroller, which only takes it when there are more than 7 offers.
 fn on_scroller(local: (f32, f32), offers: usize) -> bool {
@@ -1230,6 +1280,35 @@ mod random_sequences_save_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trade_offer_says_its_costs_result_and_stock() {
+        let tr = |key: &str, args: &[&str]| format!("{key}({})", args.join(", "));
+        let item = |count, lines: &[&str]| (count, lines.iter().map(|l| (*l).into()).collect());
+        assert_eq!(
+            trade_offer_narration(
+                item(20, &["Wheat"]),
+                None,
+                item(1, &["Emerald"]),
+                false,
+                &tr
+            ),
+            "narration.trade_offer.one_cost(narration.count_and_item(20, Wheat), \
+             narration.count_and_item(1, Emerald))"
+        );
+        assert_eq!(
+            trade_offer_narration(
+                item(5, &["Emerald"]),
+                Some(item(1, &["Book"])),
+                item(1, &["Enchanted Book", "Mending"]),
+                true,
+                &tr
+            ),
+            "narration.trade_offer.out_of_stock(narration.trade_offer.two_costs(\
+             narration.count_and_item(5, Emerald), narration.count_and_item(1, Book), \
+             narration.count_and_item(1, Enchanted Book Mending)))"
+        );
+    }
 
     /// `MerchantScreen.mouseScrolled`: the offset is `(int)(scrollOff - scrollY)`
     /// clamped, so the list moves by as many rows as the event's delta and a

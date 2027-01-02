@@ -111,7 +111,7 @@ pub struct State {
     /// `ResultContainer.recipeUsed`: the recipe the last `recompute` made
     /// the result with, which the take awards (`awardUsedRecipes`).
     pub(super) recipe_used: Option<String>,
-    /// Present only when a server listener changed the result for this grid.
+    /// A listener or map processing changed the result for this grid.
     pub(super) prepared_craft: Option<Box<crafting_take::PreparedCraft>>,
     pub(super) container_limits: Vec<Option<u32>>,
     pub carried: Option<ItemStack>,
@@ -143,8 +143,10 @@ pub struct State {
     /// stack taken and the grid row by row before the take used it, for the
     /// caller (`native_item_crafted`).
     pub item_crafted: Vec<(String, ItemStack, Vec<Option<ItemStack>>)>,
-    /// `ItemStack.onCraftedBy` counts from result slots, without a recipe id.
+    /// `ItemStack.onCraftedBy` counts from result slots and mod hand-outs.
     pub crafted_counts: Vec<(Arc<str>, i32)>,
+    /// A hand-out is not evidence that the player used a crafting grid or traded.
+    pub(super) handout_entries: usize,
     /// `ResultSlot`/`MerchantResultSlot.removeCount`, reset on take.
     pub(super) remove_count: i32,
     /// Potions taken from a brewing stand's bottle slots

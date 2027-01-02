@@ -531,7 +531,10 @@ impl Game<'_> {
                     .push((10, serializer::INT, Value::Int(i32::from(f.rotation))));
             }
         }
-        for (p, &id) in self.knot_ids.iter().filter(|&(_, &id)| id > after) {
+        // A summoned knot that holds leads is listed with the other entities.
+        let summoned: Vec<u32> = self.summoned_knots().map(|(id, _)| id).collect();
+        let own = |id: &u32| *id > after && !summoned.contains(id);
+        for (p, &id) in self.knot_ids.iter().filter(|&(_, id)| own(id)) {
             // LeashFenceKnotEntity.getAddEntityPacket: the fence's block.
             add_state(
                 out,
@@ -585,6 +588,7 @@ impl Game<'_> {
                 false,
             );
             // Cushion.DATA_COLOR, set unless it is the default white.
+            e.defaults.push((8, serializer::DYE_COLOR, Value::Id(0)));
             if c.color != 0 {
                 e.meta
                     .push((8, serializer::DYE_COLOR, Value::Id(i32::from(c.color))));
@@ -989,6 +993,7 @@ impl Game<'_> {
                 e.meta.push((8, serializer::BLOCK_POS, Value::Pos(start)));
             }
         }
+        let mut fresh_arrows = Vec::new();
         for p in self.creatures.projectiles.iter().filter(|p| p.id > after) {
             use horizon_client::projectiles::ProjectileKind as K;
             // A spectral arrow is its own entity type.
@@ -1006,7 +1011,6 @@ impl Game<'_> {
             e.acceleration_power = p.acceleration_power();
             // Projectile.getAddEntityPacket: the owner's id.
             e.data = data;
-            let uuid = e.uuid;
             // Entity.DATA_SHARED_FLAGS_ID's FLAG_ONFIRE: Entity.baseTick's
             // `setSharedFlagOnFire(remainingFireTicks > 0)`, which a client's
             // isOnFire reads to draw the flames (a Flame bow's arrow).
@@ -1110,7 +1114,6 @@ impl Game<'_> {
                 joined.velocity = at(spawn_vel);
                 joined.needs_sync = p.needs_sync;
                 joined.data = data;
-                joined.uuid = uuid;
                 if a.on_fire() {
                     joined.meta.push((0, serializer::BYTE, Value::Byte(1)));
                 }
@@ -1132,7 +1135,7 @@ impl Game<'_> {
                     }
                     _ => {}
                 }
-                hub.note_fresh_joined(&[joined]);
+                fresh_arrows.push(joined);
             }
         }
         // Thrown potions and bottles: ThrowableItemProjectile.DATA_ITEM_STACK
@@ -1266,6 +1269,7 @@ impl Game<'_> {
                 e.meta
                     .push((8, serializer::OPTIONAL_BLOCK_POS, Value::OptPos(c.beam)));
             }
+            e.defaults.push((9, serializer::BOOLEAN, Value::Bool(true)));
             if !c.show_bottom {
                 e.meta.push((9, serializer::BOOLEAN, Value::Bool(false)));
             }
@@ -1304,6 +1308,13 @@ impl Game<'_> {
                 .push((9, serializer::BOOLEAN, Value::Bool(false)));
         }
         out.extend(self.lan_dragon_states(after));
+        // A client names an arrow's team by its UUID, so it is paired with the entity's own.
+        for arrow in &mut fresh_arrows {
+            arrow.uuid = ints_uuid(self.uuid_for(arrow.id as u32));
+        }
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.note_fresh_joined(&fresh_arrows);
+        }
     }
 }
 
@@ -1392,6 +1403,7 @@ mod interaction_meta_tests {
             interaction: Some(crate::game::interactions::InteractionState {
                 width,
                 height,
+                resized: [width, height] != [1.0; 2],
                 response,
                 attack: None,
                 interaction: None,
@@ -1417,7 +1429,7 @@ mod interaction_meta_tests {
             .as_slice()
             .iter()
             .find(|e| e.id == id as i32)
-            .expect("the interaction is tracked");
+            .expect("the entity is tracked");
         (data(&e.meta), data(&e.defaults))
     }
 
@@ -1447,6 +1459,29 @@ mod interaction_meta_tests {
                 (Vec::new(), defaults()),
                 "an interaction at its defaults sends none of them"
             );
+        });
+    }
+
+    /// `/data` can put both back to their defaults on a live entity.
+    #[test]
+    fn a_crystals_base_and_a_cushions_colour_reach_guests_with_their_defaults() {
+        if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
+            return;
+        }
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            for (kind, nbt) in [
+                ("minecraft:end_crystal", "{ShowBottom:0b}"),
+                ("minecraft:cushion", "{color:\"red\"}"),
+            ] {
+                game.summon_with_nbt(kind, [1.0, 70.0, 1.0], nbt).unwrap();
+            }
+            let (crystal, cushion) = (game.crystals[0].id, game.cushions[0].id);
+            let (meta, defaults) = tracked(game, crystal);
+            assert_eq!(meta, [(9, serializer::BOOLEAN, Value::Bool(false))]);
+            assert!(defaults.contains(&(9, serializer::BOOLEAN, Value::Bool(true))));
+            let (meta, defaults) = tracked(game, cushion);
+            assert_eq!(meta, [(8, serializer::DYE_COLOR, Value::Id(14))]);
+            assert_eq!(defaults, [(8, serializer::DYE_COLOR, Value::Id(0))]);
         });
     }
 

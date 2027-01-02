@@ -4,6 +4,18 @@
 use super::*;
 use horizon_client::breaking::CrackSprite;
 
+/// `FishingRodCast.get`: a hand renderer can show an older copy of a stack during an equip
+/// animation. The active hook belongs to the current rod's hand (main first),
+/// and only its matching drawn stack has the cast model.
+fn fishing_cast_for_drawn_hand(
+    hand: Hand,
+    drawn: &ItemStack,
+    cast_rod: Option<&ItemStack>,
+    main_hand_rod: bool,
+) -> bool {
+    main_hand_rod == (hand == Hand::Main) && cast_rod == Some(drawn)
+}
+
 impl Game<'_> {
     /// The cracks to draw and their stage sprites: our own mining and the other players'
     /// (`renderBlockDestroyAnimation`: within 32 blocks of the camera, the furthest progress on
@@ -363,6 +375,8 @@ impl Game<'_> {
             let none = (drawn.current).is_some_and(|c| c.animation.kind == 0);
             let progress = attack;
             let attack = if none { 0.0 } else { attack };
+            // SwingAnimationType.STAB: a swing of this hand jabs, whatever it holds now.
+            let stab = (drawn.current).is_some_and(|c| c.hand == hand && c.animation.kind == 2);
             // The main hand on its arm, the off hand on the other one.
             let left = self.settings.main_hand_left != (hand == Hand::Off);
             // A Legacy sword held up hides the off hand's shield.
@@ -378,7 +392,12 @@ impl Game<'_> {
                 }
                 // renderPlayerArm
                 let m = to_world
-                    * horizon_client::first_person::player_arm_pose(left, inverse_height, attack);
+                    * horizon_client::first_person::player_arm_pose(
+                        left,
+                        inverse_height,
+                        attack,
+                        stab,
+                    );
                 runs.push((out.len() as u32, 0));
                 self.mark_hand_material(out.len(), None);
                 self.first_person_arm(left, m, packed, a, &mut out);
@@ -386,14 +405,17 @@ impl Game<'_> {
             };
             let item_id = self.rendered_item_id(&stack.item);
             if let Some(id) = maps::map_id(&stack) {
-                use horizon_client::first_person::{MapHold, map_arm_poses, one_handed_map_pose};
+                use horizon_client::first_person::{
+                    MapHold, map_arm_poses, one_handed_map_pose, two_handed_map_base,
+                };
                 let hold = MapHold::of(hand, off_hand_empty);
                 // renderOneHandedMap and renderTwoHandedMap: the arms under
                 // the map, unless the player is invisible.
                 if !self.own_invisible() {
                     runs.push((out.len() as u32, 0));
                     self.mark_hand_material(out.len(), None);
-                    for (arm, pose) in map_arm_poses(hold, left, self.pitch, inverse_height, attack)
+                    for (arm, pose) in
+                        map_arm_poses(hold, left, self.pitch, inverse_height, attack, stab)
                     {
                         self.first_person_arm(arm, to_world * pose, packed, a, &mut out);
                     }
@@ -402,15 +424,14 @@ impl Game<'_> {
                 self.mark_hand_material(out.len(), Some(&stack.item));
                 match hold {
                     MapHold::TwoHanded => self.two_handed_map_geometry(
-                        to_world,
+                        to_world * two_handed_map_base(self.pitch, inverse_height, attack, stab),
                         attack,
-                        inverse_height,
                         id,
                         packed,
                         &mut out,
                     ),
                     MapHold::OneHanded => self.held_map(
-                        to_world * one_handed_map_pose(left, inverse_height, attack),
+                        to_world * one_handed_map_pose(left, inverse_height, attack, stab),
                         id,
                         packed,
                         &mut out,
@@ -426,9 +447,8 @@ impl Game<'_> {
                 owner.is_selected = false;
                 owner.is_carried = false;
             }
-            // The hand renderer's copy of the main hand stack.
             owner.fishing_cast_with_this_item =
-                self.main_hand_rod() && self.cast_rod() == Some(&stack);
+                fishing_cast_for_drawn_hand(hand, &stack, self.cast_rod(), self.main_hand_rod());
             let using = owner.using_this_item && owner.use_item_remaining_ticks > 0;
             let ticks_used =
                 owner.use_duration as f32 - (owner.use_item_remaining_ticks as f32 - a + 1.0);
@@ -472,13 +492,7 @@ impl Game<'_> {
                     a,
                 ),
                 _ if spinning => ItemPose::SpinAttack,
-                // ItemInHandRenderer: a STAB swing of this hand jabs.
-                _ if drawn
-                    .current
-                    .is_some_and(|c| c.hand == hand && c.animation.kind == 2) =>
-                {
-                    ItemPose::Stab
-                }
+                _ if stab => ItemPose::Stab,
                 _ => ItemPose::Swing,
             };
             let mut m = to_world
@@ -505,13 +519,14 @@ impl Game<'_> {
             } else {
                 horizon_client::cit::Hand::Main
             };
-            let cached = self.static_item_for_draw(&stack, context);
+            let drawn = self.drawn_stack(&stack);
+            let cached = self.static_item_for_draw(&drawn, context);
             let resolved;
             let (state, hdr) = if let Some((model, hdr)) = &cached {
                 (&model.state, *hdr)
             } else {
-                resolved = self.resolve_item_uncached_into(
-                    &stack,
+                resolved = self.resolve_drawn_into(
+                    &drawn,
                     context,
                     Some(&owner),
                     seed,
@@ -1176,5 +1191,32 @@ mod legacy_block_tests {
             ));
             assert_eq!(own_main_arm_pose(game), ArmPose::Block);
         });
+    }
+}
+
+#[cfg(test)]
+mod fishing_cast_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_cast_rods_matching_drawn_hand_uses_the_cast_model() {
+        let rod = ItemStack::new("minecraft:fishing_rod", 1);
+        let old_stack = ItemStack::new("minecraft:stick", 1);
+        // An equal rod in the other hand is never the one that cast.
+        for main in [false, true] {
+            for hand in Hand::BOTH {
+                assert_eq!(
+                    fishing_cast_for_drawn_hand(hand, &rod, Some(&rod), main),
+                    main == (hand == Hand::Main)
+                );
+                assert!(!fishing_cast_for_drawn_hand(hand, &rod, None, main));
+                assert!(!fishing_cast_for_drawn_hand(
+                    hand,
+                    &old_stack,
+                    Some(&rod),
+                    main
+                ));
+            }
+        }
     }
 }

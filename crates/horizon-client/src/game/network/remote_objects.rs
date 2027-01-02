@@ -34,6 +34,20 @@ pub(super) fn lerp_yaw_step(yaw: f32, target: f32, steps: u32) -> f32 {
 }
 
 impl Game<'_> {
+    /// A lead that came before its knot or boat waits as a mob holder with that id
+    /// (handleEntityLinkPacket's delayed holder); now it can hang on `holder`.
+    fn hold_early_leads(&mut self, id: u32, holder: Holder) {
+        for m in &mut self.mobs {
+            if m.extra.leash == Some(Holder::Mob(id)) {
+                m.extra.leash = Some(holder);
+            }
+        }
+        self.boats.for_each_mut(|b| {
+            if b.leash == Some(Holder::Mob(id)) {
+                b.leash = Some(holder);
+            }
+        });
+    }
     /// `handleAddEntity` for an object type; false when `kind` isn't one.
     /// Hanging entities come at their block, with their direction as the
     /// spawn data (`Direction.from3DDataValue`).
@@ -51,20 +65,8 @@ impl Game<'_> {
         let block = position.map(|v| v.floor() as i32);
         self.remove_remote_object(id);
         if kind == "minecraft:leash_knot" {
-            // A lead that came before its knot waits as a mob holder with the
-            // knot's id (handleEntityLinkPacket's delayed holder); now it can
-            // be tied to the fence.
             self.remote_knots.insert(id, block);
-            for m in &mut self.mobs {
-                if m.extra.leash == Some(Holder::Mob(id)) {
-                    m.extra.leash = Some(Holder::Knot(block));
-                }
-            }
-            self.boats.for_each_mut(|b| {
-                if b.leash == Some(Holder::Mob(id)) {
-                    b.leash = Some(Holder::Knot(block));
-                }
-            });
+            self.hold_early_leads(id, Holder::Knot(block));
         } else if let Some(shows) = match kind {
             "minecraft:text_display" => Some(super::text_displays::Shows::Text),
             "minecraft:block_display" => Some(super::text_displays::Shows::Block),
@@ -98,6 +100,7 @@ impl Game<'_> {
                 b = b.with_chest();
             }
             self.boats.push(b);
+            self.hold_early_leads(id, Holder::Boat(id));
         } else if kind == "minecraft:armor_stand" {
             let mut stand = ArmorStand::new(id, at, yaw);
             // LivingEntity.recreateFromPacket: both body samples seed from the
@@ -730,6 +733,25 @@ mod tests {
         assert!((yaw - 370.0).abs() < 1e-3, "{yaw}");
         // No steps left: the yaw is left alone.
         assert_eq!(lerp_yaw_step(5.0, 90.0, 0), 5.0);
+    }
+
+    /// `ClientPacketListener.handleAddEntityMotion`: the impulse joins the boat's own motion.
+    #[test]
+    #[ignore = "daily"]
+    fn an_impulse_joins_the_motion_of_a_boat() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let at = Vec3::new(4.5, 64.0, 4.5);
+            let mut boat = super::super::boats::Boat::new(7, "oak".into(), at, 0.0);
+            boat.velocity = Vec3::new(0.25, 0.0, 0.0);
+            game.boats.push(boat);
+            let push = horizon_protocol::packets::play::AddEntityMotion {
+                id: 7,
+                impulse: [0.5, 1.0, -0.5],
+            };
+            game.handle_packet(horizon_protocol::packets::play::Clientbound::AddEntityMotion(push))
+                .unwrap();
+            assert_eq!(game.boats[0].velocity, Vec3::new(0.75, 1.0, -0.5));
+        });
     }
 
     #[test]

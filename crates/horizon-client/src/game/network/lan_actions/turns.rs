@@ -89,6 +89,11 @@ impl GuestFeedback {
         let entity_id = host.hub.guests[i].entity_id;
         let outgoing_events = std::mem::replace(&mut game.guest_entity_events, self.entity_events);
         if host.hub.guests[i].receives_packets() {
+            // A finished use ends the one its client may have started since (a shield raised while
+            // the end of the meal was on its way), which only the flags start again.
+            if outgoing_events.contains(&crate::game::consume::USE_ITEM_COMPLETE_EVENT) {
+                host.hub.guests.update(i, |g| g.sent_living = None);
+            }
             for event in outgoing_events {
                 host.hub.send_to(
                     conn,
@@ -184,6 +189,40 @@ impl Game<'_> {
             && self.world.block_entities.generation(&key) == expected
         {
             self.open_ender_chest(key);
+        }
+        result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    }
+
+    /// Run a write for the player whose body is already borrowed, in that
+    /// body's own level rather than the command's possibly older source level.
+    /// A dedicated function may have renewed its loan in another level.
+    pub(in crate::game) fn in_acting_player_level<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        let Some(conn) = self.lan_acting else {
+            return Some(f(self));
+        };
+        if !self.is_dedicated_server() || self.regions.link.is_some() || self.regions.worker {
+            return Some(f(self));
+        }
+        let dimension = self.lan.as_ref()?.hub.guest(conn)?.dimension;
+        let target = guest_dimension(dimension)?;
+        let back = self.dim;
+        if target == back {
+            return Some(f(self));
+        }
+        // Unlike in_guest_level, no other player's turn starts here. The
+        // current body's open chest belongs to target, not back, so leave it
+        // alone while temporarily putting that level in place. If opening
+        // it fails, enter_command_level logs the error; refuse the write
+        // instead of applying it in the command's unrelated level.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.enter_command_level(target)?;
+            Some(f(self))
+        }));
+        if self.dim != back {
+            self.enter_command_level(back);
         }
         result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     }
@@ -649,6 +688,8 @@ impl Game<'_> {
         let player_save_projection = (
             self.level.player_impulse.take(),
             self.level.player_fall_particles.take(),
+            self.level.abilities,
+            self.level.fly_speed,
         );
         let g = &host.hub.guests[i];
         std::mem::swap(&mut self.stats, &mut play.stats);
@@ -1173,6 +1214,8 @@ impl Game<'_> {
             std::mem::swap(&mut self.level.last_death, &mut g.last_death);
             self.level.player_impulse = player_save_projection.0;
             self.level.player_fall_particles = player_save_projection.1;
+            self.level.abilities = player_save_projection.2;
+            self.level.fly_speed = player_save_projection.3;
             std::mem::swap(&mut self.stats, &mut play.stats);
             std::mem::swap(&mut self.hook, &mut play.hook);
             self.adv.loaded = adv_loaded;

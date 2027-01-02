@@ -284,7 +284,7 @@ fn reset_fixture(
     // advancement/stat progress and the scoreboard; a repeat that starts
     // from a later point in any of them is not the seeded start state.
     game.rand_sequences = Default::default();
-    super::reset_world_progress(&mut game.adv, &mut game.stats);
+    super::game_world_lifecycle::reset_world_progress(&mut game.adv, &mut game.stats);
     game.score = Default::default();
     game.next_entity = FIRST_SPAWN_ID;
     game.attack_ticks = 0;
@@ -342,6 +342,8 @@ fn bench_tick(game: &mut Game<'_>) -> Result<(), String> {
     });
     horizon_client::spans::time("tick_mobs", || game.tick_mobs())
         .map_err(|e| format!("tick_mobs: {e:?}"))?;
+    horizon_client::spans::time("entity_contacts", || game.tick_entity_contacts())
+        .map_err(|e| format!("entity_contacts: {e:?}"))?;
     Ok(())
 }
 
@@ -492,6 +494,7 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
     }
     let mut repeat_rows = Vec::with_capacity(config.repeats);
     let mut expected: Option<(String, usize)> = None;
+    let mut tick_ns = Vec::new();
     let mut deterministic = true;
     // `MOB_TICK_BENCH_TRACE=1` prints the state hash every 10 ticks of every
     // repeat, for finding where two repeats first part company.
@@ -501,7 +504,9 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
         let mut phase_ns: BTreeMap<&'static str, f64> = BTreeMap::new();
         let started = Instant::now();
         for tick in 0..config.ticks {
+            let tick_start = Instant::now();
             bench_tick(&mut game)?;
+            tick_ns.push(tick_start.elapsed().as_nanos() as u64);
             if trace && (tick + 1) % 10 == 0 {
                 let (hash, entities) = state_digest(&game);
                 eprintln!(
@@ -540,6 +545,7 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
     for (phase, samples) in &per_phase {
         phases.insert((*phase).to_owned(), phase_stats(samples));
     }
+    tick_ns.sort_unstable();
     let report = json!({
         "benchmark": "mob_tick_bench",
         "seed": config.seed,
@@ -550,6 +556,7 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
         "spawning": config.spawning,
         "idle_percent": config.idle_percent,
         "deterministic": deterministic,
+        "p99_tick_ns": tick_ns.get((tick_ns.len() * 99).div_ceil(100).saturating_sub(1)),
         "repeat_hash": expected.as_ref().map(|(hash, _)| hash.clone()),
         "repeat_entities": expected.as_ref().map(|(_, count)| *count),
         "repeats_detail": repeat_rows,

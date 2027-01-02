@@ -794,6 +794,19 @@ impl Progress {
             .get_mut(adv)
             .is_some_and(|m| m.remove(criterion).is_some())
     }
+    /// `PlayerAdvancements.applyFrom`'s warning for each saved advancement `tree` lacks.
+    pub fn warn_unknown(&self, tree: &Tree, path: &std::path::Path) {
+        for id in self
+            .criteria
+            .keys()
+            .filter(|id| !tree.by_id.contains_key(*id))
+        {
+            log::warn!(
+                "Ignored advancement '{id}' in progress file {} - it doesn't exist anymore?",
+                path.display()
+            );
+        }
+    }
     pub fn from_json(v: &Value) -> Progress {
         let mut p = Progress::default();
         if let Some(o) = v.as_object() {
@@ -802,7 +815,7 @@ impl Progress {
                     continue;
                 }
                 if let Some(c) = entry["criteria"].as_object() {
-                    let m = p.criteria.entry(adv.clone()).or_default();
+                    let m = p.criteria.entry(full(adv).into_owned()).or_default();
                     for (k, d) in c {
                         m.insert(k.clone(), d.as_str().unwrap_or("").to_owned());
                     }
