@@ -482,11 +482,7 @@ impl Game<'_> {
                     if p.was_height_removed() {
                         height_removed = true;
                     }
-                    if has_portals
-                        && !height_removed
-                        && p.arrow.is_none()
-                        && hit != Hit::None
-                    {
+                    if has_portals && !height_removed && p.arrow.is_none() && hit != Hit::None {
                         let hit_at = p.position;
                         if matches!(p.kind, ProjectileKind::ShulkerBullet { .. }) {
                             // `ShulkerBullet.tick` goes the whole way of its motion.
@@ -612,9 +608,7 @@ impl Game<'_> {
                     }
                     vehicle_winds.met(p.id, wind_before, hit, &self.crystals);
                     if hit != Hit::None {
-                        if !height_removed
-                            && let Some(before) = before
-                        {
+                        if !height_removed && let Some(before) = before {
                             impacts.push(Impact {
                                 index: i,
                                 before,
