@@ -80,6 +80,8 @@ pub enum PoolElement {
         ground_level: i32,
     },
     Feature {
+        /// A placed feature's id, or an inline definition as JSON
+        /// (`FeatureCatalog::placed_holder`).
         feature: String,
         projection: Projection,
     },
@@ -262,7 +264,10 @@ impl PoolElement {
                 }
             }
             "minecraft:feature_pool_element" => Self::Feature {
-                feature: pool_id(&value["feature"])?,
+                feature: match &value["feature"] {
+                    inline @ Value::Object(_) => inline.to_string(),
+                    id => pool_id(id)?,
+                },
                 projection: projection()?,
             },
             "minecraft:list_pool_element" => {
@@ -360,7 +365,13 @@ impl PoolElement {
                 projection,
             } => Tag::compound([
                 ("element_type", text("minecraft:feature_pool_element")),
-                ("feature", text(feature)),
+                (
+                    "feature",
+                    match serde_json::from_str::<Value>(feature) {
+                        Ok(inline @ Value::Object(_)) => super::processor::json_to_nbt(&inline),
+                        _ => text(feature),
+                    },
+                ),
                 ("projection", text(projection.saved_name())),
             ]),
             Self::List {
@@ -1913,6 +1924,16 @@ mod tests {
         let most = get("t:most").unwrap();
         assert_eq!((most.templates.len(), most.raw[0].1), (150, 150));
         assert!(get("t:huge").is_none());
+    }
+
+    #[test]
+    fn a_feature_element_takes_an_inline_placed_feature() {
+        let (resources, bindings) = air_resources();
+        let value = json!({"element_type": "minecraft:feature_pool_element", "projection": "rigid",
+            "feature": {"feature": "test:tree", "placement": []}});
+        let element = PoolElement::decode(&value, &resources, &bindings, None).unwrap();
+        let saved = horizon_core::json_nbt::tag_to_json(&element.save()).unwrap();
+        assert_eq!(saved["feature"]["feature"], "test:tree");
     }
 
     /// A pool of empty elements, told apart by identity, with these limits.
