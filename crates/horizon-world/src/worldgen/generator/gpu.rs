@@ -22,6 +22,13 @@ const SECTIONS: usize = 24;
 /// The quarts a column has there.
 const QUARTS: usize = SECTIONS * 4;
 
+/// What the CPU's terrain is now: a program proven against another has to prove itself again.
+///
+/// The second number is the digest of some reference chunks. A change to the terrain shows there, and
+/// `the_reference_chunks_are_the_ones_the_gpu_is_proven_against` then says what to write here. Raise the first
+/// by hand for a change that is too rare to show in them.
+pub const TERRAIN: [u64; 2] = [1, 0x8acc_8e49_f29d_29df];
+
 /// The shape of a level's terrain: one of vanilla's three.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Level {
@@ -730,6 +737,60 @@ impl ProtoChunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Terrain of the three dimensions in places far apart: blocks, biomes, heightmaps and fluid updates.
+    #[test]
+    #[ignore = "daily"]
+    fn the_reference_chunks_are_the_ones_the_gpu_is_proven_against() {
+        let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
+        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        // FNV-1a, by words.
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |n: u64| digest = (digest ^ n).wrapping_mul(0x0100_0000_01b3).rotate_left(23);
+        for (dimension, apart) in [("overworld", 1237), ("the_nether", 211), ("the_end", 97)] {
+            let dimension = format!("minecraft:{dimension}");
+            let generator = OverworldGenerator::for_dimension(
+                data.clone(),
+                1234,
+                "minecraft:normal",
+                &dimension,
+            );
+            let mut worker = generator.unwrap().worker();
+            for (x, z) in (-3..3).flat_map(|x| (-3..3).map(move |z| (x * apart, z * apart))) {
+                let pos = ChunkPos::new(x, z);
+                let chunk = worker.generate_proto(pos).unwrap();
+                let (min_y, height) = (chunk.terrain.min_y(), chunk.terrain.height());
+                for y in min_y..min_y + height {
+                    for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                        add(chunk.block(pos.x * 16 + x, y, pos.z * 16 + z).0.into());
+                    }
+                }
+                for y in (min_y..min_y + height).step_by(4) {
+                    for (x, z) in (0..4).flat_map(|x| (0..4).map(move |z| (x * 4, z * 4))) {
+                        let biome = chunk.biome_id_at(pos.x * 16 + x, y, pos.z * 16 + z);
+                        add(biome.0.into());
+                    }
+                }
+                for kind in HeightmapType::ALL {
+                    let map = chunk.terrain.heightmap(kind);
+                    map.iter()
+                        .flat_map(|map| map.raw_data())
+                        .for_each(|&word| add(word));
+                }
+                for (section, updates) in chunk.terrain.postprocessing().iter().enumerate() {
+                    for &update in updates {
+                        add((section as u64) << 16 | u64::from(update));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            digest, TERRAIN[1],
+            "the CPU's terrain changed: write {digest:#018x} as the second number of `TERRAIN`, so that the \
+             GPU has to prove itself again"
+        );
+    }
 
     #[test]
     fn a_tile_with_a_short_list_is_not_whole() {

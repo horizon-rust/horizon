@@ -272,6 +272,9 @@ impl<W: Work> Drop for Batches<W> {
         // The thread itself may have been the last to know this level.
         let itself = |t: &JoinHandle<()>| t.thread().id() == std::thread::current().id();
         let opened = self.is_open() || self.shared.counts.wrong.load(Relaxed) > 0;
+        if let Some(proof) = self.shared.proof.get().filter(|_| !opened) {
+            proof.leave();
+        }
         if let Some(thread) = self.thread.take().filter(|t| opened && !itself(t)) {
             let _ = thread.join();
         }
@@ -301,8 +304,12 @@ impl<W: Work> Shared<W> {
     ) -> Result<(), Error> {
         let start = Instant::now();
         let gpu = Gpu::get(&folder)?;
-        let mut kit = Kit::open(&gpu, program)?;
-        let _ = self.proof.set(kit.proof().clone());
+        let proof = gpu.proof(&program);
+        let _ = self.proof.set(proof.clone());
+        if self.lock().closed {
+            return Ok(());
+        }
+        let mut kit = Kit::open(&gpu, program, proof)?;
         self.comparing.store(compare || !kit.proven(), Relaxed);
         log::info!(
             "Horizon: {} on {}, ready after {:?}{}",

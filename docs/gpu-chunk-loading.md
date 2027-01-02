@@ -24,7 +24,7 @@ The second has buffers and a queue of its own (`Kit::twin`). Without memory for 
 
 `horizon-gpu-compute` opens a Vulkan device of its own, whatever the renderer draws with, and only uses a compute-only
 queue, so frames don't wait for it. It takes a discrete GPU with 6 GB or more on Vulkan 1.3 that can do `f32` rounded to
-even with signed zeros, infinities and NaN kept, `f64`, 64-bit integers and subgroup arithmetic. Anything else keeps
+even with signed zeros, infinities and NaN kept, `f64` and 64-bit integers. Anything else keeps
 the CPU, and the log says why. macOS always does.
 
 The first world load compiles the shaders in the background, which takes seconds; the CPU makes the chunks until
@@ -42,13 +42,18 @@ The second terrain tile takes 140 to 212 MB of video memory.
   cache so a rejected GPU result cannot affect a later comparison.
 - **Changed data proves itself again.** The proof belongs to the finished shaders, with the level's numbers and tables in
   them. A data pack that changes a single number of the terrain starts a proof of its own.
+- **A changed CPU generator has it proven again.** `TERRAIN` in `worldgen/generator/gpu.rs` is part of the proof: the digest of
+  108 reference chunks, which a daily test compares with what the generator makes now, and a number to raise
+  by hand for a change too rare to show in them. Light has only such a number, `CPU_LIGHT` in `gpu_light.rs`.
 - **Proven programs are still sampled.** One chunk of every 16x16 square is compared for terrain and light, at
   another place in each square, and one more in every terrain tile. The place depends only on the chunk's position.
   Once a program has made 10,000 chunks in one session without a mismatch, that drops to one chunk of every
   64x64, and stays so until the shaders or driver change.
 - **A mismatch disables the program.** Even a comparison that finishes after a world closes records a separate
-  `.refused` file for that program and driver. Another worker finishing its checks cannot clear it. Three starts
-  that ended in a crash also disable the program until the shaders or driver change.
+  `.refused` file for that program and driver. Another worker finishing its checks cannot clear it.
+- **So do three tries the driver did not survive.** Until a program is proven, a file counts each time the driver compiles,
+  fills or runs it, and takes that back when the work ends well or the game is closed. A game killed in such a
+  moment counts as a crash, as nothing tells the two apart.
 - **Errors go to the CPU.** A full list or a long run of tied biomes sends the tile back to the CPU. If waiting
   for a Vulkan fence fails or takes more than five seconds, GPU chunk loading stops for the rest of the process.
   The game keeps the compute allocations until exit because the driver may still be using them.

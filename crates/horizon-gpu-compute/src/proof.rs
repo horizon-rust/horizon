@@ -7,7 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
 };
@@ -23,6 +23,14 @@ pub struct ProgramProof {
     mark: String,
     /// Shared by the program's clones: whether it has made [`TRUSTED`] results.
     trusted: Arc<AtomicBool>,
+    tries: Arc<Mutex<Tries>>,
+}
+/// What the program's clones have the driver do now.
+#[derive(Debug, Default)]
+struct Tries {
+    running: u32,
+    /// Whether the file has a try that is to be taken back when they end well.
+    counted: bool,
 }
 
 impl ProgramProof {
@@ -31,29 +39,68 @@ impl ProgramProof {
             folder: folder.to_owned(),
             mark: format!("{device:016x}-{program:016x}"),
             trusted: Arc::default(),
+            tries: Arc::default(),
         }
     }
 
-    /// Whether program `program` has given the CPU's results on this device and driver. If not, this start
-    /// counts as a try, and too many of those without [`Self::prove`] are an error.
+    /// Whether the program has given the CPU's results on this device and driver. If not, it is an error
+    /// once too many tries ([`Self::begin`]) ended badly.
     pub fn start(&self) -> Result<bool, Error> {
         let mark = &self.mark;
         if self.folder.join(format!("{mark}.refused")).exists() {
             return Err("it gave a wrong result on this driver before".into());
         }
         let said = fs::read_to_string(self.folder.join(mark)).unwrap_or_default();
-        if said == "proven" || said == "trusted" {
+        if is_verdict(&said) {
             self.trusted.store(said == "trusted", Relaxed);
             return Ok(true);
         }
-        let tries = said.parse::<u32>().unwrap_or(0);
-        if tries >= TRIES {
-            return Err("it failed or crashed on this driver before".into());
-        }
-        if !write(&self.folder, mark, (tries + 1).to_string().as_bytes()) {
-            return Err("its tries can't be counted: the folder can't be written".into());
+        if said.parse::<u32>().unwrap_or(0) >= TRIES {
+            return Err("it failed, crashed or was stopped at work on this driver before".into());
         }
         Ok(false)
+    }
+    /// The driver gets to work for a program that is not proven. Should the game end before
+    /// [`Self::end`], that work was a try: nothing tells a driver's crash from a game that was killed, so
+    /// only the time the driver works counts, and not the whole time it takes to prove the program.
+    pub fn begin(&self) -> Result<(), Error> {
+        let mut tries = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
+        if tries.running == 0 {
+            if !self.count(1) {
+                return Err("its tries can't be counted: the folder can't be written".into());
+            }
+            tries.counted = true;
+        }
+        tries.running += 1;
+        Ok(())
+    }
+    /// The work is done. The try stays counted if any that ran at the same time went wrong.
+    pub fn end(&self, well: bool) {
+        let mut tries = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
+        tries.running -= 1;
+        if !well {
+            tries.counted = false;
+        } else if tries.running == 0 {
+            self.take_back(&mut tries);
+        }
+    }
+    /// The game may end before the driver is done, as it should: that is no try.
+    pub fn leave(&self) {
+        self.take_back(&mut self.tries.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+    fn take_back(&self, tries: &mut Tries) {
+        if std::mem::take(&mut tries.counted) {
+            self.count(-1);
+        }
+    }
+    /// Adds to the tries in the file, unless it has a verdict; false if it can't be written. Two games may
+    /// do so at once, and one of their tries be lost: the next ones count.
+    fn count(&self, more: i32) -> bool {
+        static FILES: Mutex<()> = Mutex::new(());
+        let _one = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = fs::read_to_string(self.folder.join(&self.mark)).unwrap_or_default();
+        let tries = said.parse::<u32>().unwrap_or(0).saturating_add_signed(more);
+        is_verdict(&said) || write(&self.folder, &self.mark, tries.to_string().as_bytes())
     }
     pub fn prove(&self) {
         // The program's other kit may have come further.
@@ -85,15 +132,9 @@ impl ProgramProof {
         }
         write(&self.folder, mark, TRIES.to_string().as_bytes());
     }
-    /// A start that ended well, but too soon to prove anything, is no try. Those of others stay, and so
-    /// does what another kit has proven since.
-    pub fn forget(&self) {
-        let said = fs::read_to_string(self.folder.join(&self.mark)).unwrap_or_default();
-        if let Ok(tries) = said.parse::<u32>() {
-            let others = tries.saturating_sub(1).to_string();
-            write(&self.folder, &self.mark, others.as_bytes());
-        }
-    }
+}
+fn is_verdict(said: &str) -> bool {
+    said == "proven" || said == "trusted"
 }
 
 /// A whole file or none: two games, or two threads of one, may write at once.
@@ -111,28 +152,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn forgetting_a_try_takes_back_only_that_one() {
+    fn only_work_the_driver_did_not_end_well_is_a_try() {
         let folder = std::env::temp_dir().join(format!("horizon-proof-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        // Each is another start of the game.
         let open = |program| ProgramProof::new(&folder, 1, program);
-        let crashed = open(1);
-        for _ in 0..TRIES - 1 {
-            assert!(!crashed.start().unwrap());
+        for _ in 0..2 * TRIES {
+            // Killed between two runs, left while it compiled.
+            let killed = open(1);
+            assert!(!killed.start().unwrap());
+            killed.begin().unwrap();
+            killed.end(true);
+            let left = open(1);
+            assert!(!left.start().unwrap());
+            left.begin().unwrap();
+            left.leave();
+            left.end(true);
         }
-        assert!(!crashed.start().unwrap());
-        crashed.forget();
-        assert!(!crashed.start().unwrap());
-        assert!(crashed.start().is_err());
+        for crash in 0..TRIES {
+            let crashed = open(1);
+            assert!(!crashed.start().unwrap(), "{crash}");
+            // A twin's work at the same time is the same try.
+            crashed.begin().unwrap();
+            crashed.clone().begin().unwrap();
+            crashed.end(true);
+        }
+        assert!(open(1).start().is_err());
 
-        let proven = open(2);
-        assert!(!proven.start().unwrap());
+        for _ in 0..TRIES {
+            let failed = open(2);
+            assert!(!failed.start().unwrap());
+            failed.begin().unwrap();
+            failed.begin().unwrap();
+            failed.end(false);
+            failed.end(true);
+        }
+        assert!(open(2).start().is_err());
+
+        // What one kit proves while its twin works stays.
+        let proven = open(3);
+        proven.begin().unwrap();
         proven.prove();
-        proven.forget();
-        assert!(proven.start().unwrap());
+        proven.end(true);
+        proven.begin().unwrap();
+        proven.end(true);
+        assert!(open(3).start().unwrap());
 
         // A file where the folder should be.
         let file = folder.join("file");
         fs::write(&file, b"").unwrap();
-        assert!(ProgramProof::new(&file, 1, 1).start().is_err());
+        assert!(ProgramProof::new(&file, 1, 1).begin().is_err());
         fs::remove_dir_all(&folder).unwrap();
     }
 }

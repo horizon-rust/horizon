@@ -125,7 +125,7 @@ impl Gpu {
         }
     }
     /// The device, if it can do what the shaders ask for: round to even and keep signed zeros in `f32`,
-    /// `f64`, 64-bit integers, and add up across a subgroup.
+    /// `f64` and 64-bit integers.
     ///
     /// # Safety
     /// `instance` is live.
@@ -139,10 +139,7 @@ impl Gpu {
                 return None;
             }
             let mut float = vk::PhysicalDeviceFloatControlsProperties::default();
-            let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-            let mut two = vk::PhysicalDeviceProperties2::default()
-                .push_next(&mut float)
-                .push_next(&mut subgroup);
+            let mut two = vk::PhysicalDeviceProperties2::default().push_next(&mut float);
             instance.get_physical_device_properties2(physical, &mut two);
             let mut eleven = vk::PhysicalDeviceVulkan11Features::default();
             let mut twelve = vk::PhysicalDeviceVulkan12Features::default();
@@ -159,12 +156,6 @@ impl Gpu {
             let on = |v: vk::Bool32| v == vk::TRUE;
             let able = on(float.shader_rounding_mode_rte_float32)
                 && on(float.shader_signed_zero_inf_nan_preserve_float32)
-                && subgroup
-                    .supported_stages
-                    .contains(vk::ShaderStageFlags::COMPUTE)
-                && subgroup
-                    .supported_operations
-                    .contains(vk::SubgroupFeatureFlags::ARITHMETIC)
                 && on(base.shader_float64)
                 && on(base.shader_int64)
                 && on(base.shader_int16)
@@ -307,8 +298,9 @@ impl Gpu {
             *saved = data.len();
         }
     }
-    pub(crate) fn proof(&self, program: u64) -> crate::ProgramProof {
-        crate::ProgramProof::new(&self.folder, self.identity, program)
+    /// What this device and driver have shown of `program` so far, for [`crate::Kit::open`].
+    pub fn proof(&self, program: &crate::Program) -> crate::ProgramProof {
+        crate::ProgramProof::new(&self.folder, self.identity, program.fingerprint())
     }
 
     pub(crate) fn buffer(self: &Arc<Self>, size: u64, host: bool) -> Result<Buffer, Error> {
