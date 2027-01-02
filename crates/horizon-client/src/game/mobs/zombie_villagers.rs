@@ -48,40 +48,46 @@ impl Game<'_> {
         }
     }
 
+    /// The places in `self.mobs` of the zombie `killer` and of the villager `victim`,
+    /// when the one just killed the other.
+    pub(super) fn zombie_kills_villager(&self, killer: u32, victim: u32) -> Option<(usize, usize)> {
+        let v = self.mobs.iter().position(|m| {
+            m.id == victim && m.species() == Species::Villager && !m.alive() && !m.removed
+        })?;
+        let k = self
+            .mobs
+            .iter()
+            .position(|m| m.id == killer && is_zombie(m.species()))?;
+        Some((k, v))
+    }
+
     /// `Zombie.killedEntity`: a villager killed by a zombie may rise as a
-    /// zombie villager keeping its profession, trades and gossip.
-    pub(super) fn zombie_killed(&mut self, killer: u32, victim: u32) {
-        let Some(k) = self.mobs.iter().position(|m| m.id == killer) else {
-            return;
+    /// zombie villager keeping its profession, trades and gossip. Whether it did.
+    pub(super) fn zombie_killed(&mut self, killer: u32, victim: u32) -> bool {
+        let Some((k, v)) = self.zombie_kills_villager(killer, victim) else {
+            return false;
         };
-        let Some(v) = self.mobs.iter().position(|m| m.id == victim) else {
-            return;
-        };
-        if !is_zombie(self.mobs[k].species())
-            || self.mobs[v].species() != Species::Villager
-            || self.mobs[v].alive()
-            || self.mobs[v].removed
-        {
-            return;
-        }
         let difficulty = self.world.health_rules.difficulty;
         let random = &mut self.mobs[k].random;
         if !infects(difficulty, || random.next_boolean()) {
-            return;
+            return false;
         }
+        // A join hook can move the zombie in the list, or take it out.
+        let killer = &self.mobs[k];
+        let scream = (!killer.silent).then_some(killer.position);
         // The villager is gone without dying: no drops, no death animation.
         let old = self.mobs[v].clone();
         self.mobs[v].removed = true;
         self.mobs[v].health = 0.0;
         let at = [old.position.x, old.position.y, old.position.z];
         let Some(id) = self.spawn_converted(&old, "minecraft:zombie_villager", at) else {
-            return;
+            return true;
         };
         let ensure = self.mobs.iter().position(|m| m.id == victim);
         let ensure = ensure.and_then(|i| self.ensure_offers(i));
         let old = ensure.map_or(old, |i| self.mobs[i].clone());
         let Some(z) = self.mobs.iter_mut().find(|m| m.id == id) else {
-            return;
+            return true;
         };
         convert_to_zombie_villager(&old, z);
         // `Mob.convertTo`: the zombie villager keeps the villager's tags,
@@ -99,8 +105,7 @@ impl Game<'_> {
         if old.extra.mount.is_some() {
             self.position_riders();
         }
-        if !self.mobs[k].silent {
-            let at = self.mobs[k].position;
+        if let Some(at) = scream {
             self.level_event_at(
                 1026,
                 [
@@ -111,6 +116,7 @@ impl Game<'_> {
                 0,
             );
         }
+        true
     }
 
     /// `ZombieVillager.mobInteract`: a golden apple on a weakened zombie

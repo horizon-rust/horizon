@@ -396,6 +396,76 @@ mod tests {
         });
     }
 
+    /// A bite turns its villager at once, a shot with the villager's next death pass. Mods
+    /// hear `living_death` once for each, and one that cancels it stops the turning too.
+    #[test]
+    #[ignore = "daily"]
+    fn mods_hear_the_death_of_a_villager_that_a_zombie_turns() {
+        use horizon_client::mobs::{Damage, DamageKind, Species, Who};
+        use horizon_world::food::Difficulty;
+        use std::sync::{Arc, Mutex};
+
+        const SPARED: u32 = 503;
+        struct Deaths(Arc<Mutex<Vec<u32>>>);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Deaths {
+            fn living_death(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::LivingDeathEvent<'_>,
+            ) -> mod_api::Flow {
+                let id = event.entity.id();
+                self.0.lock().unwrap().push(id);
+                if id == SPARED {
+                    mod_api::Flow::Cancel
+                } else {
+                    mod_api::Flow::Continue
+                }
+            }
+        }
+        with_game(|game| {
+            game.world.health_rules.difficulty = Difficulty::Hard;
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            for (id, name) in [
+                (500, "zombie"),
+                (501, "villager"),
+                (502, "villager"),
+                (SPARED, "villager"),
+            ] {
+                let kind = game.res.mob_types().get(&format!("minecraft:{name}"));
+                let mob = Mob::new(id, kind.unwrap().clone(), at, 0.0);
+                game.mobs.push(mob);
+            }
+            game.next_entity = SPARED;
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let mods = vec![mod_api::ModEntry::new(
+                "deaths",
+                Box::new(Deaths(heard.clone())) as Box<dyn mod_api::Hooks>,
+            )]
+            .into();
+            let turned = |game: &crate::game::Game<'_>| {
+                (game.mobs.iter())
+                    .filter(|m| m.species() == Species::ZombieVillager && !m.removed)
+                    .count()
+            };
+            mod_platform::testing::with_mods(mods, || {
+                assert!(game.mob_hits_mob(501, 1000.0, Damage::mob(500, [0.0; 3])));
+                assert_eq!(turned(game), 1, "the bite");
+                let mut shot = Damage::of(DamageKind::Arrow);
+                shot.attacker = Some(Who::Mob(500));
+                let victim = game.mobs.iter_mut().find(|m| m.id == 502).unwrap();
+                victim.health = 0.0;
+                victim.last_damage = Some((shot, 0));
+                let victim = victim.clone();
+                game.mob_died(&victim);
+                assert_eq!(turned(game), 2, "the shot");
+                assert!(game.mob_hits_mob(SPARED, 1000.0, Damage::mob(500, [0.0; 3])));
+                assert_eq!(turned(game), 2, "the canceled death");
+            });
+            assert_eq!(*heard.lock().unwrap(), [501, 502, SPARED]);
+        });
+    }
+
     /// `ZombieVillager.finishConversion` converts through `Mob.convertTo`,
     /// so the cured villager keeps the zombie villager's scoreboard team, its
     /// tags and its codec attachments.

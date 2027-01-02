@@ -309,8 +309,12 @@ impl Game<'_> {
                 1.0,
             );
         }
-        if killed && let Some(Who::Mob(killer)) = source.attacker {
-            self.zombie_killed(killer, target);
+        // The villager turns within the bite, before its next tick.
+        if killed
+            && let Some(Who::Mob(killer)) = source.attacker
+            && self.zombie_kills_villager(killer, target).is_some()
+        {
+            self.mob_dies_now(target);
         }
         hurt
     }

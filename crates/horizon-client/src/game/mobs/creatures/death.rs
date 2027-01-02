@@ -89,6 +89,23 @@ impl Game<'_> {
         self.love_cause.remove(&m.id);
         let by_player = m.ai.last_hurt_by_player > 0;
         let mut dying = m.clone();
+        if let Some(killer) = killer {
+            // Only the resolved player receives statistics and advancements.
+            match killer {
+                Some(conn) if self.lan_acting != Some(conn) => {
+                    self.as_guest(conn, |g| g.credit_kill(m));
+                }
+                _ => self.credit_kill(m),
+            }
+        }
+        // `LivingEntity.die`: `sourceEntity.killedEntity` is false for a villager that a
+        // zombie turned. Nobody hears that death, and it drops nothing.
+        if let Some(Who::Mob(killer)) = m.last_damage.and_then(|(d, _)| d.attacker)
+            && self.zombie_killed(killer, m.id)
+        {
+            self.finish_mob_death(m, &mut dying, source);
+            return;
+        }
         // LivingEntity.die: the death is heard, and a sculk catalyst nearby
         // takes the experience (before the loot is dropped). It takes what
         // would drop, whoever killed the mob. Experience the catalyst takes is
@@ -130,15 +147,6 @@ impl Game<'_> {
                         blow.as_ref(),
                     );
                 });
-            }
-        }
-        if let Some(killer) = killer {
-            // Only the resolved player receives statistics and advancements.
-            match killer {
-                Some(conn) if self.lan_acting != Some(conn) => {
-                    self.as_guest(conn, |g| g.credit_kill(m));
-                }
-                _ => self.credit_kill(m),
             }
         }
         // The body keeps its scores until it is removed (`ServerLevel.
