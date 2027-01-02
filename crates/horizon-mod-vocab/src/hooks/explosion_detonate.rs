@@ -17,6 +17,7 @@ pub trait Hooks {
     /// exposure and per-kind immunity checks. Order controls the ordinary-storage
     /// walk only, not global effect order: crystals/dragon and players run in
     /// separate earlier passes, and decorations run last in storage order.
+    /// `host.detonating_entity()` identifies the source excluded from the list.
     /// Block positions are shuffled before destruction, so their list order is
     /// not destruction order either. Server-side.
     #[hook(

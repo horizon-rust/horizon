@@ -1,0 +1,1 @@
+horizon-client game::potions::splash_pre_tests::a_protected_splash_is_consumed_without_dousing_fire_or_leaving_a_cloud lib daily resources

@@ -608,7 +608,6 @@ impl Game<'_> {
                     _ => None,
                 };
                 let owner = self.potion_owner(p.owner, p.guest);
-                let item = stack.item.to_string();
                 self.splash(
                     stack,
                     at,
@@ -619,9 +618,6 @@ impl Game<'_> {
                     self.entity_silent(p.id),
                     p.velocity,
                 );
-                if stack.item.as_ref() != "minecraft:experience_bottle" {
-                    self.native_potion_splash(&item, [at.x, at.y, at.z]);
-                }
             }
             // LlamaSpit.onHitEntity hurts only when the owner is a LivingEntity.
             (ProjectileKind::LlamaSpit, Hit::Entity { .. }) if p.owner.is_none() => {}

@@ -48,6 +48,12 @@ fn blast_particle(id: &str) -> Result<ParticleOptions, ExplodeError> {
 }
 
 impl Game<'_> {
+    /// The source lent to `explosion_detonate`, including a source that
+    /// already left the level, such as an exploding creeper.
+    pub(super) fn detonating_entity(&self) -> Option<EntityRef> {
+        self.combat.detonating_entity
+    }
+
     /// What `entity` names as a blast's source: None for a stale or foreign
     /// handle, or a player in another level than the one in place.
     pub(super) fn native_explosion_source(&self, entity: EntityRef) -> Option<(u32, Target)> {
@@ -383,6 +389,7 @@ impl Game<'_> {
             source: c.explosion_source.take(),
             source_bounds: c.explosion_source_bounds.take(),
             direct: c.explosion_direct.take(),
+            detonating: c.detonating_entity.take(),
             cause: c.explosion_cause.take(),
             source_named: std::mem::take(&mut c.explosion_source_named),
             in_water: std::mem::take(&mut c.explosion_in_water),
@@ -405,6 +412,7 @@ impl Game<'_> {
         c.explosion_source = s.source;
         c.explosion_source_bounds = s.source_bounds;
         c.explosion_direct = s.direct;
+        c.detonating_entity = s.detonating;
         c.explosion_cause = s.cause;
         c.explosion_source_named = s.source_named;
         c.explosion_in_water = s.in_water;
@@ -426,6 +434,7 @@ pub(super) struct BlastState {
     source: Option<u32>,
     source_bounds: Option<horizon_core::geometry::Aabb>,
     direct: Option<u32>,
+    detonating: Option<EntityRef>,
     cause: Option<horizon_client::advancements::EntityView>,
     source_named: bool,
     in_water: bool,

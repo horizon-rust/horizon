@@ -24,6 +24,23 @@ impl Game<'_> {
         blocks: &mut Vec<[i32; 3]>,
         entities: &mut Vec<EntityRef>,
     ) {
+        if !mod_api::__private::listened(mod_api::HookId::ExplosionDetonate) {
+            return;
+        }
+        // A source inferred from proximity alone may be a bystander. Only
+        // attribute a blast to a projectile, an explicit source or a mob
+        // identified by its explosion event.
+        let blast = &self.combat;
+        let source = blast.explosion_direct.or(blast
+            .explosion_source
+            .filter(|_| blast.explosion_source_named || blast.explicit_explosion_direct.is_some()));
+        let handle = self
+            .native_lifecycle
+            .epoch()
+            .zip(source)
+            .map(|(epoch, id)| EntityRef::new(epoch, id));
+        let outer = std::mem::replace(&mut self.combat.detonating_entity, handle);
         self.fire_explosion_detonate(dimension, center, tnt_owner, blocks, entities);
+        self.combat.detonating_entity = outer;
     }
 }

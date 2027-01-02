@@ -1,0 +1,2 @@
+ids = ["hook:potion_splash_pre", "type:PotionSplashPreEvent"]
+why = "A lobby protection mod can let a thrown potion land but prevent it from extinguishing fires, affecting players or leaving a cloud. potion_splash reports only after these effects."

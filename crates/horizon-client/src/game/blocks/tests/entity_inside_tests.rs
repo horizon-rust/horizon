@@ -137,6 +137,59 @@ fn a_cart_sees_a_plate_added_by_the_previous_contact_in_the_same_chunk() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn a_vetoed_plate_retries_while_the_player_stands_on_it() {
+    use mod_api::{Flow, Hooks, LevelHost, ModEntry, PressurePlateChangeEvent};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Guard(AtomicBool);
+    #[mod_api::__subscriptions]
+    impl Hooks for Guard {
+        fn pressure_plate_change(
+            &self,
+            _: &dyn LevelHost,
+            event: &mut PressurePlateChangeEvent,
+        ) -> Flow {
+            if (event.from, event.to) == (0, 15) && self.0.swap(false, Ordering::Relaxed) {
+                Flow::Cancel
+            } else {
+                Flow::Continue
+            }
+        }
+    }
+    let entry = ModEntry::new("guard", Box::new(Guard(AtomicBool::new(true))));
+    mod_platform::testing::with_mods(vec![entry].into(), || {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let registry = &game.pack.assets.registry;
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let plate = registry
+                .default_state("minecraft:stone_pressure_plate")
+                .unwrap();
+            game.world.set(8, 79, 8, stone).unwrap();
+            game.world.set(8, 80, 8, plate).unwrap();
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(8.5, 80.0, 8.5))
+                    .unwrap(),
+            );
+            game.tick_blocks().unwrap();
+            assert_eq!(game.world.block(8, 80, 8), plate);
+            game.tick_blocks().unwrap();
+            let pressed = game
+                .pack
+                .assets
+                .registry
+                .state(game.world.block(8, 80, 8))
+                .unwrap();
+            assert_eq!(pressed.properties.get("powered").unwrap(), "true");
+        });
+    });
+}
+
 /// A server's game with a lit, ticking floor of stone at y 63 in chunk (0, 0).
 fn floor_game<'a>(resources: &'a mut Option<Arc<crate::game::Resources>>) -> crate::game::Game<'a> {
     let mut game = server_game(resources);

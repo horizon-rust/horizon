@@ -1,0 +1,2 @@
+ids = ["method:prelude::EntitiesServerHost::detonating_entity"]
+why = "A region mod needs to identify the boss or charge behind the current blast before sparing blocks. Nested blasts can share a center, and the priming player alone cannot identify the charge (#21861)."

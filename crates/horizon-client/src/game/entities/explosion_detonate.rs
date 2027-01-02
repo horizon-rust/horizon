@@ -384,6 +384,135 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn a_creeper_detonated_inside_a_tnt_blast_has_its_own_source() {
+        struct Chain(Arc<Mutex<Vec<Option<u32>>>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for Chain {
+            fn explosion_detonate(
+                &self,
+                host: &mut dyn ServerHost,
+                _: &mut ExplosionDetonateEvent<'_>,
+            ) {
+                let source = host.detonating_entity();
+                self.0.lock().unwrap().push(source.map(|e| e.id()));
+                if let Some(tnt) = source.filter(|e| e.id() == 900) {
+                    let creeper = EntityRef::new(tnt.epoch(), 901);
+                    if creeper.detonate(host) {
+                        self.0
+                            .lock()
+                            .unwrap()
+                            .push(host.detonating_entity().map(|e| e.id()));
+                    }
+                }
+            }
+        }
+
+        let sources = Arc::new(Mutex::new(Vec::new()));
+        let chain = mod_api::ModEntry::new("chain", Box::new(Chain(sources.clone())));
+        mod_platform::testing::with_mods(vec![chain].into(), || {
+            with_game(|game| {
+                game.options.dedicated = Some(Vec::new());
+                let (tnt, _) = super::super::tnt::PrimedTnt::new_with_uuid(900, Vec3::ZERO);
+                game.tnts.push(tnt);
+                let kind = game
+                    .res
+                    .mob_types()
+                    .get("minecraft:creeper")
+                    .unwrap()
+                    .clone();
+                game.mobs.push(Mob::new(901, kind, Vec3::ZERO, 0.0));
+                game.explode_primed_tnt(0).unwrap();
+                assert_eq!(game.detonating_entity(), None);
+            });
+        });
+        assert_eq!(*sources.lock().unwrap(), [Some(900), Some(901), Some(900)]);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn nested_blast_at_the_same_center_keeps_its_own_source() {
+        use mod_api::{ExplosionInteraction, ExplosionStartEvent, Flow, ModEntry};
+
+        struct Region;
+        #[mod_api::__subscriptions]
+        impl Hooks for Region {
+            fn explosion_start(
+                &self,
+                host: &mut dyn ServerHost,
+                _: &mut ExplosionStartEvent<'_>,
+            ) -> Flow {
+                // A new blast must not inherit the enclosing listener's source.
+                if host.detonating_entity().is_some() {
+                    return Flow::Cancel;
+                }
+                Flow::Continue
+            }
+
+            fn explosion_detonate(
+                &self,
+                host: &mut dyn ServerHost,
+                event: &mut ExplosionDetonateEvent<'_>,
+            ) {
+                let source = host.detonating_entity();
+                if event.blocks.contains(&[0, 0, 0]) {
+                    // Another mod clears the block next door in its own blast.
+                    let level = host.level(event.dimension).unwrap();
+                    level
+                        .explosion_destroy_blocks(
+                            host,
+                            &[[1, 0, 0]],
+                            None,
+                            event.center,
+                            1.0,
+                            false,
+                            ExplosionInteraction::Block,
+                        )
+                        .unwrap();
+                }
+                if source.map(|e| e.id()) == Some(SPARED) && host.detonating_entity() == source {
+                    event.blocks.clear();
+                }
+            }
+        }
+
+        let policy = ModEntry::new("region", Box::new(Region));
+        mod_platform::testing::with_mods(vec![policy].into(), || {
+            with_game(|game| {
+                game.options.dedicated = Some(Vec::new());
+                zombie(game, SPARED, 2.0);
+                let source = game.entity(SPARED).unwrap();
+                let level = game.level("minecraft:overworld").unwrap();
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                for x in [0, 1] {
+                    game.world.set(x, 0, 0, stone).unwrap();
+                }
+                game.level_explosion_destroy_blocks(
+                    level,
+                    &[[0, 0, 0]],
+                    Some(source),
+                    [0.5, 1.0, 0.5],
+                    1.0,
+                    false,
+                    ExplosionInteraction::Block,
+                )
+                .unwrap();
+                assert_eq!(game.world.block(0, 0, 0), stone);
+                assert!(game.res.facts().is_air(game.world.block(1, 0, 0)));
+                assert_eq!(game.detonating_entity(), None);
+            });
+        });
+    }
+
     /// A position a listener takes out keeps its block and gets no fire,
     /// while the blast still reaches the entities.
     #[test]

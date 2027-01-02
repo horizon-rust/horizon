@@ -1483,6 +1483,16 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn precipitation(&self, _pos: BlockPos) -> Option<Precipitation> {
         None
     }
+    /// Whether a pressure plate may change signal. Only called for a change.
+    fn allow_plate_signal(
+        &self,
+        _pos: BlockPos,
+        _state: BlockStateId,
+        _from: i32,
+        _to: i32,
+    ) -> bool {
+        true
+    }
     /// Count of entities intersecting `area` that trigger pressure plates or
     /// tripwires under `query`.
     fn count_entities(&self, _area: Aabb, _query: EntityQuery) -> usize {

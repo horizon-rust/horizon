@@ -1,0 +1,2 @@
+horizon-client game::explosion_detonate::tests::nested_blast_at_the_same_center_keeps_its_own_source lib daily game-boot
+horizon-client game::explosion_detonate::tests::a_creeper_detonated_inside_a_tnt_blast_has_its_own_source lib daily game-boot

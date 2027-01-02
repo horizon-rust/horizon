@@ -432,6 +432,9 @@ mod potion_knockback_tests;
 #[cfg(test)]
 #[path = "potions/spectator_potion_tests.rs"]
 mod spectator_potion_tests;
+#[cfg(test)]
+#[path = "potions/splash_pre_tests.rs"]
+mod splash_pre_tests;
 
 #[cfg(test)]
 #[path = "potions/waterlogged_bottle_tests.rs"]

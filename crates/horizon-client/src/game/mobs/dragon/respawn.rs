@@ -620,6 +620,7 @@ impl Game<'_> {
                     c.position.x.floor() as i32 >> 4,
                     c.position.z.floor() as i32 >> 4,
                 ));
+                let outer = self.combat.explosion_direct.replace(c.id);
                 let _ = self.server_explode_from(
                     [c.position.x, c.position.y, c.position.z],
                     6.0,
@@ -629,6 +630,7 @@ impl Game<'_> {
                         .with_silence(self.entity_silent(c.id))
                         .with_entity(c.id, "minecraft:end_crystal"),
                 );
+                self.combat.explosion_direct = outer;
             }
         }
         self.fight.killed = false;

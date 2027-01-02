@@ -76,6 +76,13 @@ pub trait EntitiesHost {
 #[horizon_mod_api_macros::host_area]
 pub trait EntitiesServerHost {
     /// Side: server.
+    /// The direct source of the current `explosion_detonate`, such as the
+    /// primed TNT itself. Its handle identifies it even if it left the level
+    /// before detonating. Use the handle's ID or compare it with a saved handle
+    /// in that case. None outside a detonation or without a known source.
+    #[access(WorldOnly)]
+    fn detonating_entity(&self) -> Option<EntityRef>;
+    /// Side: server.
     /// Finds a loaded entity by UUID in the server level in place for this
     /// hook. Returns `None` for unloaded entities, entities in another level,
     /// and dragon parts. It also returns `None` for entities held out of

@@ -111,6 +111,13 @@ supply the block positions instead of the ray walk), the blocks the rays reach,
 what players hear and see. A blast set off inside another blast's hook keeps
 its own source and cause and leaves the other blast's as they were.
 
+In `explosion_detonate`, a region mod can compare `host.detonating_entity()`
+with the handle of a boss or primed charge it tracks before removing protected
+positions from `event.blocks`. The direct source can be the TNT itself, even
+when `event.tnt_owner` names the player who lit it. A creeper may have already
+left the level, so its handle can still match even when its position is
+unavailable. A blast with no known source returns `None`.
+
 Vanilla has no radius limit (its biggest blasts are 6 and 7), but a mod's blast takes a radius of at most 64; more is refused with `InvalidBlast`. A blast casts 1352 rays whatever its
 radius; their steps grow with the radius and the distinct positions they find
 roughly with its cube, so a big blast costs what it finds (a ray of a radius-48

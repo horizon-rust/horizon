@@ -1,0 +1,2 @@
+ids = ["hook:pressure_plate_change", "type:PressurePlateChangeEvent"]
+why = "A land protection mod can keep a plate from triggering a trap. neighbor_notify only suppresses propagation after the plate has already changed."

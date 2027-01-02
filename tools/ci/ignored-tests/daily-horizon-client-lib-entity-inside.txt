@@ -13,3 +13,4 @@ horizon-client game::block_ticks::entity_inside_tests::a_world_tick_presses_for_
 horizon-client game::block_ticks::entity_inside_tests::an_orb_that_ages_out_on_a_plate_presses_it lib daily resources
 horizon-client game::lan_vehicles::controller_tests::a_guest_boat_without_a_new_packet_passes_nothing lib daily resources
 horizon-client game::use_hand::lily_pad_tests::a_lily_pad_places_on_the_water_above_a_kelp_plant lib daily resources
+horizon-client game::block_ticks::entity_inside_tests::a_vetoed_plate_retries_while_the_player_stands_on_it lib daily resources

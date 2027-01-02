@@ -1426,6 +1426,13 @@ impl LevelAccess for GameLevel<'_> {
             && ticking_chunk(self.world, chunk.x, chunk.z)
             && !self.world.entities_pending.contains(&(chunk.x, chunk.z))
     }
+    fn allow_plate_signal(&self, pos: BlockPos, state: BlockStateId, from: i32, to: i32) -> bool {
+        let mut canceled = false;
+        if self.native_authoritative {
+            self.native_pressure_plate_change(self.dimension, pos, state, from, to, &mut canceled);
+        }
+        !canceled
+    }
     /// Entities that trigger pressure plates, tripwires, detector rails and
     /// wooden buttons: the players (the host and the LAN guests), the mobs,
     /// the minecarts and the other entities that don't ignore block triggers,

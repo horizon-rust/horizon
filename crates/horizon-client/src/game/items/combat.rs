@@ -222,6 +222,8 @@ pub(super) struct CombatTracker {
     /// exploding now, by entity id (`Explosion.getDirectSourceEntity`; a
     /// mob's is `explosion_source`).
     pub(super) explosion_direct: Option<u32>,
+    /// The direct source lent to an `explosion_detonate` listener.
+    pub(super) detonating_entity: Option<mod_api::EntityRef>,
     /// The exploding mob as predicates see it (`ServerExplosion.source`,
     /// `ServerPlayer.currentExplosionCause`), for a mob already out of the list.
     pub(super) explosion_cause: Option<horizon_client::advancements::EntityView>,

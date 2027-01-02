@@ -559,6 +559,14 @@ impl Game<'_> {
     /// (`Creeper.explodeCreeper`). The entity is gone after its explosion. False for a stale
     /// handle, a kind that does not explode, or when the explosion itself fails.
     pub(super) fn entity_detonate(&mut self, entity: EntityRef) -> bool {
+        // A listener can detonate another entity before its own blast finishes.
+        let outer = self.take_blast_state();
+        let detonated = self.detonate_entity_now(entity);
+        self.restore_blast_state(outer);
+        detonated
+    }
+
+    fn detonate_entity_now(&mut self, entity: EntityRef) -> bool {
         match self.native_entity_target(entity) {
             Some(Target::Tnt(id)) => {
                 let Some(i) = self.tnts.iter().position(|t| t.id == id) else {

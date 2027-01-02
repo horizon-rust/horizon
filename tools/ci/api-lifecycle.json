@@ -78,6 +78,44 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Region protection hooks",
+      "owner": "Mod API",
+      "design": 32859,
+      "level": "preview",
+      "items": [
+        "hook:potion_splash_pre",
+        "hook:potion_splash_pre.cancelled",
+        "hook:potion_splash_pre.item",
+        "hook:potion_splash_pre.pos",
+        "hook:pressure_plate_change",
+        "hook:pressure_plate_change.cancelled",
+        "hook:pressure_plate_change.dimension",
+        "hook:pressure_plate_change.from",
+        "hook:pressure_plate_change.pos",
+        "hook:pressure_plate_change.state",
+        "hook:pressure_plate_change.to",
+        "method:Hooks::potion_splash_pre",
+        "method:Hooks::pressure_plate_change",
+        "method:prelude::EntitiesServerHost::detonating_entity",
+        "type:PotionSplashPreEvent",
+        "type:PotionSplashPreEvent.cancelled",
+        "type:PotionSplashPreEvent.item",
+        "type:PotionSplashPreEvent.pos",
+        "type:PressurePlateChangeEvent",
+        "type:PressurePlateChangeEvent.cancelled",
+        "type:PressurePlateChangeEvent.dimension",
+        "type:PressurePlateChangeEvent.from",
+        "type:PressurePlateChangeEvent.pos",
+        "type:PressurePlateChangeEvent.state",
+        "type:PressurePlateChangeEvent.to"
+      ],
+      "calls": [
+        "Hooks::potion_splash_pre",
+        "Hooks::pressure_plate_change",
+        "ServerHost::detonating_entity"
+      ]
     }
   ]
 }

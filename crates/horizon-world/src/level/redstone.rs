@@ -689,7 +689,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         old_signal: i32,
     ) {
         let b = self.b;
-        let signal = self.plate_signal_strength(pos, state);
+        let mut signal = self.plate_signal_strength(pos, state);
+        if signal != old_signal
+            && !self
+                .level
+                .allow_plate_signal(pos, state, old_signal, signal)
+        {
+            // An unchanged, powered plate still needs its next scheduled check.
+            signal = old_signal;
+        }
         let was = old_signal > 0;
         let is = signal > 0;
         let block = b.block(state);
