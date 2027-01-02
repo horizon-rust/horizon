@@ -1622,6 +1622,10 @@ thread_local! {
 mod crash_teardown_tests;
 
 #[cfg(test)]
+#[path = "tests/never_loaded_tests.rs"]
+mod never_loaded_tests;
+
+#[cfg(test)]
 #[path = "tests/players_meeting_tests.rs"]
 mod players_meeting_tests;
 
