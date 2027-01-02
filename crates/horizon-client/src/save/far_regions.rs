@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 /// How long a far read trusts a kept header that this process did not write
 /// under: what another program saved shows in the far view this long after.
-const HEADER_TTL: Duration = Duration::from_secs(10);
+pub(super) const HEADER_TTL: Duration = Duration::from_secs(10);
 /// The kept headers (8 KiB each) past which the ones too old to be used
 /// again are dropped.
 const KEPT_HEADERS: usize = 256;
@@ -253,12 +253,19 @@ impl SaveDir {
             return None;
         }
         let record = self.far_stored(x, z)??;
-        (record.decoded(decoder.limits, |bytes| decoder.decode(bytes))).ok()?
+        let (mut chunk, bake) = record
+            .decoded(decoder.limits, |bytes| decoder.decode(bytes, self))
+            .ok()??;
+        // A neighbour read uses the same thread-local decompression buffer.
+        if bake {
+            self.bake_noise_biomes(&mut chunk, decoder.biomes);
+        }
+        Some(chunk)
     }
 
     /// Chunk `x z`'s record in its region file, `Some(None)` for a chunk not saved and `None`
     /// while the region is being written.
-    fn far_stored(&self, x: i32, z: i32) -> Option<Option<ChunkRecord>> {
+    pub(super) fn far_stored(&self, x: i32, z: i32) -> Option<Option<ChunkRecord>> {
         let region = (x >> 5, z >> 5);
         let stamp = || {
             let cache = self.regions.lock().ok()?;

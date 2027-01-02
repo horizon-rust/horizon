@@ -280,6 +280,7 @@ impl SaveDir {
             shape,
             far_regions: Default::default(),
             lod_decoded: Default::default(),
+            upgrade_biomes: Default::default(),
             datafix_context: OnceLock::new(),
             blending_lookup: OnceLock::new(),
             section_palettes: section_nbt::new_budget(),

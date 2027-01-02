@@ -169,3 +169,64 @@ fn an_upgraded_chunk_takes_no_filling_from_its_neighbours() {
         );
     }
 }
+/// The neighbour's large, unrelated fields need not be materialized on each upgrade.
+/// Replacing that neighbour still changes the cells that win at the border.
+#[test]
+fn repeated_upgrades_skip_neighbour_payloads_and_see_new_borders() {
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let dir = world.path().join("dimensions/minecraft/the_nether");
+    let save = SaveDir::new(dir, LevelShape::NETHER);
+    let at = (31, -1);
+    let east = (32, -1);
+    let mut centre = of_26_3(at);
+    let Tag::Compound(fields) = &mut centre.tag else {
+        unreachable!()
+    };
+    fields.insert("isLightOn".into(), Tag::Byte(1));
+    fields.insert("InhabitedTime".into(), Tag::Long(12345));
+    let Some(Tag::List(sections)) = centre.tag.get_mut("sections") else {
+        unreachable!()
+    };
+    let Tag::Compound(first) = &mut sections[0] else {
+        unreachable!()
+    };
+    first.insert("BlockLight".into(), Tag::ByteArray(vec![0x21; 2048]));
+    first.insert(
+        "block_states".into(),
+        Tag::compound([("palette", Tag::List(vec![string("minecraft:bell")]))]),
+    );
+    let mut neighbour = of_26_3(east);
+    let Tag::Compound(fields) = &mut neighbour.tag else {
+        unreachable!()
+    };
+    const PAYLOAD: usize = 1 << 20;
+    fields.insert("unrelated".into(), Tag::ByteArray(vec![1; PAYLOAD]));
+    save.write_records(
+        "region",
+        vec![(at, Some(centre)), (east, Some(neighbour))],
+        true,
+    )
+    .unwrap();
+    let load = || save.load(at.0, at.1, registry(), biomes()).unwrap();
+    let far = || save.load_far(at.0, at.1, registry(), biomes()).unwrap();
+    let old = biome_of(&upgraded(at, &[], &[east], false));
+    let loaded = load();
+    assert!(biome_of(&loaded) == old);
+    let (again, allocations) = horizon_threads::allocation_probe::measure(far);
+    assert!(biome_of(&again) == old);
+    let encoded =
+        |chunk: &Chunk| encode_with(chunk, registry(), biomes(), None, LevelShape::NETHER);
+    assert_eq!(encoded(&again), encoded(&loaded));
+    assert!(allocations.bytes < PAYLOAD, "{allocations:?}");
+
+    let finished = Chunk::with_layout(east.0, east.1, LevelShape::NETHER.column());
+    let new = biome_of(&upgraded(at, std::slice::from_ref(&finished), &[], false));
+    assert!(new != old);
+    let record = encode_with(&finished, registry(), biomes(), None, LevelShape::NETHER);
+    save.write_records("region", vec![(east, Some(record))], false)
+        .unwrap();
+    assert!(biome_of(&far()) == new);
+    save.flush().unwrap();
+    assert!(biome_of(&load()) == new);
+}
