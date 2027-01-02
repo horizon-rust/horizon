@@ -350,14 +350,13 @@ impl Game<'_> {
                 horizon_core::jmath::floor_i32(at.z) >> 4,
             );
             horizon_threads::work::set_entity(horizon_threads::work::entity_id(current_kind));
-            // A ghast's fireball or a wind charge is pickable, so a pearl, an
-            // arrow or a trident can strike it (`Projectile.isPickable`,
+            // A ghast's fireball or a wind charge is pickable, so every
+            // projectile can strike it (`Projectile.isPickable`,
             // `Projectile.onHit`).
             winds.clear();
             // A stuck arrow reads no box this tick (`arrows::reads_targets`).
-            if matches!(projectiles[i].kind, ProjectileKind::EnderPearl)
-                || projectiles[i].arrow.is_some()
-                    && horizon_client::arrows::reads_targets(&projectiles[i])
+            if projectiles[i].arrow.is_none()
+                || horizon_client::arrows::reads_targets(&projectiles[i])
             {
                 pickable_projectile_hitboxes_with_tags_into(
                     &projectiles,

@@ -507,6 +507,25 @@ impl Projectile {
             if !w.has_chunk_at([at.x, at.y, at.z]) {
                 return (false, Hit::None);
             }
+            // `AbstractHurtingProjectile.killIfTooHigh`: large fireballs,
+            // wither skulls and wind charges override `killFromHeight` and
+            // explode; small and dragon fireballs simply disappear.
+            if w.above_world_top(self.position.y) {
+                let hit = matches!(
+                    self.kind,
+                    ProjectileKind::LargeFireball { .. }
+                        | ProjectileKind::WitherSkull { .. }
+                        | ProjectileKind::WindCharge
+                        | ProjectileKind::BreezeWindCharge
+                )
+                .then_some(Hit::Block {
+                    pos: [0; 3],
+                    at: self.position,
+                    face: [0; 3],
+                })
+                .unwrap_or(Hit::None);
+                return (false, hit);
+            }
         }
         // `Entity.setOldPosAndRot` (the previous position and rotation the
         // renderer interpolates from), kept across the `impact` flag's arrival

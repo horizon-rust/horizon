@@ -220,7 +220,7 @@ impl Game<'_> {
                     i,
                     amount,
                     creative,
-                    false,
+                    p.on_fire(),
                     super::minecarts::CartHit::projectile(p.owner, p.guest),
                 );
             }
