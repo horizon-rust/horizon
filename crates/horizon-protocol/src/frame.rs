@@ -5,12 +5,18 @@ use crate::{
     buf::{Reader, write_varint},
 };
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
-use std::cell::RefCell;
+use std::{cell::RefCell, ops::RangeInclusive};
+
+mod deflate;
 
 /// Frames are at most three VarInt bytes long (21 bits).
 pub const MAX_FRAME: usize = (1 << 21) - 1;
 /// CompressionDecoder.MAXIMUM_UNCOMPRESSED_LENGTH.
 pub const MAX_UNCOMPRESSED: usize = 8_388_608;
+
+/// The bodies [`deflate::Deflater`] compresses, chunks above all. Smaller ones gain too little, and
+/// a larger one could come out too big for a frame where zlib's wouldn't.
+const LARGE: RangeInclusive<usize> = 16 << 10..=1 << 20;
 
 /// Which whole-packet boundary refused an outgoing packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +107,13 @@ pub fn contents_into(body: &[u8], threshold: Option<usize>, out: &mut Vec<u8>) -
             // little over the body's length.
             out.reserve(body.len() + (body.len() >> 10) + 72);
             write_varint(out, body.len() as i32);
-            deflate_into(body, out)?;
+            if LARGE.contains(&body.len()) {
+                LARGE_DEFLATER.with_borrow_mut(|deflater| {
+                    (deflater.get_or_insert_with(deflate::Deflater::new)).zlib(body, out);
+                });
+            } else {
+                deflate_into(body, out)?;
+            }
         }
     }
     if out.len() > MAX_FRAME {
@@ -119,11 +131,14 @@ thread_local! {
     /// packet allocated and cleared zlib's window and hash tables (some
     /// 300 KiB) every time, which cost more than compressing a small packet.
     static DEFLATER: RefCell<Option<Compress>> = const { RefCell::new(None) };
+    /// The same for the [`LARGE`] bodies.
+    static LARGE_DEFLATER: RefCell<Option<deflate::Deflater>> = const { RefCell::new(None) };
 }
 
-/// Drop the idle worker's packet compressor. Each packet starts its own zlib stream.
+/// Drop the idle worker's packet compressors. Each packet starts its own zlib stream.
 pub fn release_compressor() {
     DEFLATER.set(None);
+    LARGE_DEFLATER.set(None);
 }
 
 /// `body` as one zlib stream at level 2, appended to `out`: the
@@ -282,8 +297,8 @@ mod tests {
     }
 
     /// The kept compressor writes the bytes a new one does, whatever it
-    /// compressed before: small, large (several output blocks), repetitive
-    /// and random bodies, in an order that puts each size after the others.
+    /// compressed before: small, [`LARGE`] and larger (several output blocks), repetitive and random
+    /// bodies, in an order that puts each size after the others.
     #[test]
     fn a_reused_compressor_writes_the_same_bytes() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
@@ -294,7 +309,7 @@ mod tests {
             seed
         };
         let mut bodies: Vec<Vec<u8>> = Vec::new();
-        for n in [256usize, 257, 300, 1000, 4096, 40_000, 70_000, 300_000] {
+        for n in [256usize, 257, 300, 1000, 4096, 40_000, 70_000, 1_200_000] {
             bodies.push((0..n).map(|i| (i * 7 % 13) as u8).collect());
             bodies.push((0..n).map(|_| random() as u8).collect());
             // Runs and noise, like a chunk's sections and light.
@@ -312,12 +327,16 @@ mod tests {
         }
         for round in 0..2 {
             for body in &bodies {
-                assert_eq!(
-                    contents(body, Some(256)).unwrap(),
-                    fresh_contents(body),
-                    "{} bytes, round {round}",
-                    body.len()
-                );
+                let sent = contents(body, Some(256)).unwrap();
+                let fresh = if LARGE.contains(&body.len()) {
+                    let mut out = Vec::new();
+                    write_varint(&mut out, body.len() as i32);
+                    deflate::Deflater::new().zlib(body, &mut out);
+                    out
+                } else {
+                    fresh_contents(body)
+                };
+                assert!(sent == fresh, "{} bytes, round {round}", body.len());
             }
             bodies.reverse();
             release_compressor();
