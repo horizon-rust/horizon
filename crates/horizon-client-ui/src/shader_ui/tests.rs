@@ -21,6 +21,8 @@ fn entry(file: &str, kind: Kind) -> Entry {
         options: Vec::new(),
         values: Vec::new(),
         pages: Vec::new(),
+        profiles: Vec::new(),
+        profiles_stamp: 0,
         traces: false,
     }
 }
@@ -660,4 +662,222 @@ fn ray_tracing_is_off_by_the_setting_only_without_the_variable() {
             "{setting:?} {overridden}"
         );
     }
+}
+
+/// A Horizon pack with managed `bloom`/`samples` presets and an unrelated `exposure` option.
+fn profiled_horizon_pack(with_pages: bool) -> Settings {
+    let pages = if with_pages {
+        "[[pages]]\nid = \"main\"\nname = \"Main\"\nitems = [\"bloom\", \"page:more\"]\n\
+         [[pages]]\nid = \"more\"\nname = \"More\"\nitems = [\"samples\", \"exposure\"]\n"
+    } else {
+        ""
+    };
+    let manifest = format!(
+        "schema = 1\nid = \"preset_test\"\nname = \"Presets\"\nversion = \"1\"\napi = \"0.2\"\n\
+         [[post]]\nfile = \"p.wgsl\"\n\
+         [[options]]\nid = \"bloom\"\nname = \"Bloom\"\ntype = \"bool\"\ndefault = true\n\
+         [[options]]\nid = \"samples\"\nname = \"Samples\"\ntype = \"int\"\ndefault = 8\nmin = 2\nmax = 16\n\
+         [[options]]\nid = \"exposure\"\nname = \"Exposure\"\ntype = \"float\"\ndefault = 1.0\nmin = 0.0\nmax = 2.0\nstep = 0.1\n\
+         {pages}\
+         [[profiles]]\nid = \"balanced\"\nname = \"Balanced\"\nvalues = {{ bloom = true, samples = 8 }}\n\
+         [[profiles]]\nid = \"fast\"\nname = \"Fast\"\nvalues = {{ bloom = false, samples = 4 }}\n"
+    );
+    let m = crate::horizon_shader_api::Manifest::parse(&manifest).unwrap();
+    let values = m
+        .options
+        .iter()
+        .map(|o| o.kind.default_constant())
+        .collect();
+    let pack = Entry {
+        file: "preset_test".into(),
+        key: format!("horizon:{}", m.id),
+        title: m.name,
+        kind: Kind::Horizon,
+        options: m.options,
+        values,
+        pages: m.pages,
+        profiles_stamp: crate::shader_pack_list::profiles_stamp(&m.profiles),
+        profiles: m.profiles,
+        traces: false,
+    };
+    let mut s = Settings {
+        shader_packs: vec![pack],
+        ..Settings::default()
+    };
+    s.horizon.shader_pack = "horizon:preset_test".into();
+    s
+}
+
+fn profile_label(screen: &ShaderScreen, s: &Settings) -> Value {
+    screen
+        .sheets(s)
+        .into_iter()
+        .find(|sheet| sheet.id == Tab::Screen(0))
+        .expect("General screen")
+        .groups[0]
+        .rows
+        .iter()
+        .find(|row| row.id == Item::Profile)
+        .expect("Profile selector on General")
+        .value
+        .clone()
+}
+
+fn press_footer(
+    shell: &mut Shell<ShaderScreen>,
+    s: &mut Settings,
+    target: Target<Tab, Item>,
+) -> Vec<Output> {
+    let (_, [x, y, w, h]) = shell
+        .foot_at(s, SIZE)
+        .into_iter()
+        .find(|f| f.0 == target)
+        .unwrap();
+    shell.click(s, (x + w / 2.0, y + h / 2.0), SIZE, false, false, false)
+}
+
+#[test]
+fn native_profile_selector_appears_only_on_general() {
+    for with_pages in [false, true] {
+        let s = profiled_horizon_pack(with_pages);
+        let shell = shell_at(Tab::Screen(0));
+        assert_eq!(
+            profile_label(&shell.screen, &s),
+            Value::Choice("Balanced".into())
+        );
+        let pages: Vec<_> = shell
+            .screen
+            .sheets(&s)
+            .into_iter()
+            .filter(|sheet| sheet.groups[0].rows.iter().any(|r| r.id == Item::Profile))
+            .map(|sheet| sheet.id)
+            .collect();
+        assert_eq!(pages, [Tab::Screen(0)]);
+    }
+}
+
+#[test]
+fn cycling_native_profiles_preserves_unmanaged_options() {
+    for with_pages in [false, true] {
+        let mut s = profiled_horizon_pack(with_pages);
+        let mut shell = shell_at(Tab::Screen(0));
+        let exposure = f64::from(1.2_f32);
+        s.shader_packs[0].values[2] = exposure;
+        assert_eq!(
+            profile_label(&shell.screen, &s),
+            Value::Choice("Balanced".into())
+        );
+        for (name, values) in [
+            ("Fast", [0.0, 4.0, exposure]),
+            ("Balanced", [1.0, 8.0, exposure]),
+        ] {
+            assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+            assert_eq!(s.shader_packs[0].values, values);
+            assert_eq!(profile_label(&shell.screen, &s), Value::Choice(name.into()));
+        }
+    }
+}
+
+#[test]
+fn custom_native_values_cycle_to_the_first_profile() {
+    let mut s = profiled_horizon_pack(false);
+    let mut shell = shell_at(Tab::Screen(0));
+    s.shader_packs[0].values[1] = 6.0;
+    assert_eq!(
+        profile_label(&shell.screen, &s),
+        Value::Choice("Custom".into())
+    );
+    assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+    assert_eq!(s.shader_packs[0].values, [1.0, 8.0, 1.0]);
+    assert_eq!(
+        profile_label(&shell.screen, &s),
+        Value::Choice("Balanced".into())
+    );
+}
+
+#[test]
+fn undo_rewrites_an_applied_native_profile() {
+    for with_pages in [false, true] {
+        let mut s = profiled_horizon_pack(with_pages);
+        let mut shell = shell_at(Tab::Screen(0));
+        assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+        assert_eq!(
+            press_footer(&mut shell, &mut s, Target::Apply),
+            [CLICK, Output::Event(Event::NativePackOptions(0))]
+        );
+        let undone = press_footer(&mut shell, &mut s, Target::Undo);
+        assert!(undone.contains(&Output::Event(Event::NativePackOptions(0))));
+        assert_eq!(
+            profile_label(&shell.screen, &s),
+            Value::Choice("Balanced".into())
+        );
+    }
+}
+
+#[test]
+fn saved_native_options_recover_the_selected_profile() {
+    for with_pages in [false, true] {
+        let mut s = profiled_horizon_pack(with_pages);
+        let mut shell = shell_at(Tab::Screen(0));
+        s.shader_packs[0].values[2] = f64::from(1.2_f32);
+        press(&mut shell, &mut s, Item::Profile);
+        let dir = tempfile::tempdir().unwrap();
+        s.shader_packs[0].save_values(dir.path());
+        let mut reloaded = profiled_horizon_pack(with_pages);
+        let path = crate::shader_pack_list::native_values_pack(
+            &dir.path().join("preset_test"),
+            "preset_test",
+        );
+        reloaded.shader_packs[0].values =
+            crate::shader_pack_list::load_values(&path, &reloaded.shader_packs[0].options);
+        assert_eq!(reloaded.shader_packs[0].active_profile(), Some(1));
+        assert_eq!(reloaded.shader_packs[0].values[2], f64::from(1.2_f32));
+    }
+}
+
+#[test]
+fn resetting_native_options_restores_the_default_profile() {
+    let mut s = profiled_horizon_pack(true);
+    let mut shell = shell_at(Tab::Screen(0));
+    s.shader_packs[0].values[0] = 0.0;
+    s.shader_packs[0].values[2] = 0.5;
+    assert_eq!(press(&mut shell, &mut s, Item::Reset), [CLICK, CHANGED]);
+    assert_eq!(s.shader_packs[0].values, [1.0, 8.0, 1.0]);
+    assert_eq!(
+        profile_label(&shell.screen, &s),
+        Value::Choice("Balanced".into())
+    );
+}
+
+#[test]
+fn leaving_flushes_a_pending_native_profile_once() {
+    let mut s = profiled_horizon_pack(false);
+    let mut shell = shell_at(Tab::Screen(0));
+    assert_eq!(press(&mut shell, &mut s, Item::Profile), [CLICK, CHANGED]);
+    assert_eq!(shell.screen.flush_native(&s), [Event::NativePackOptions(0)]);
+    assert!(shell.screen.flush_native(&s).is_empty());
+}
+
+#[test]
+fn a_native_pack_without_profiles_has_no_selector() {
+    // Packs without [[profiles]] keep no Profile row on General.
+    let s = horizon_pack();
+    let shell = shell_at(Tab::Screen(0));
+    let sheet = shell.screen.sheets(&s);
+    assert!(
+        sheet
+            .iter()
+            .flat_map(|sh| &sh.groups[0].rows)
+            .all(|r| r.id != Item::Profile)
+    );
+}
+
+#[test]
+fn renaming_a_native_profile_invalidates_the_row_cache() {
+    let mut s = profiled_horizon_pack(false);
+    let screen = ShaderScreen::default();
+    let before = screen.stamp(&s);
+    s.shader_packs[0].profiles[0].name = "Standard".into();
+    s.shader_packs[0].refresh_profiles_stamp();
+    assert_ne!(screen.stamp(&s), before);
 }

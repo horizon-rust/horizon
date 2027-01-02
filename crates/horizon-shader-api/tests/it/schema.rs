@@ -776,6 +776,154 @@ fn settings_page_and_item_limits_are_independent() {
 }
 
 #[test]
+fn signed_float_profiles_accept_zero_but_reject_half_steps() {
+    let profile = |bias: f32| {
+        format!(
+            "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+             [[post]]\nfile = \"p.wgsl\"\n\
+             [[options]]\nid = \"bias\"\nname = \"Bias\"\ntype = \"float\"\ndefault = 0.0\nmin = -1.0\nmax = 1.0\nstep = 0.1\n\
+             [[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = {bias:?} }}\n"
+        )
+    };
+    let m = Manifest::parse(&profile(0.0)).unwrap();
+    assert_eq!(m.profiles[0].values, [(0, 0.0)]);
+    for half_step in [-0.05, 0.05] {
+        assert!(refused(&profile(half_step)).contains("not a step"));
+    }
+}
+
+#[test]
+fn reads_profiles_and_refuses_invalid_definitions() {
+    let base = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+                [[post]]\nfile = \"p.wgsl\"\n\
+                [[options]]\nid = \"bloom\"\nname = \"Bloom\"\ntype = \"bool\"\ndefault = true\n\
+                [[options]]\nid = \"samples\"\nname = \"Samples\"\ntype = \"int\"\ndefault = 8\nmin = 2\nmax = 16\n\
+                [[options]]\nid = \"gain\"\nname = \"Gain\"\ntype = \"float\"\ndefault = 0.0\nmin = 0.0\nmax = 1.0\nstep = 0.3\n\
+                [[options]]\nid = \"mode\"\nname = \"Mode\"\ntype = \"choice\"\nvalues = [\"low\", \"high\"]\ndefault = \"high\"\n";
+    let valid = format!(
+        "{base}\
+         [[profiles]]\nid = \"balanced\"\nname = \"Balanced\"\nvalues = {{ bloom = true, samples = 8, gain = 0.3, mode = \"high\" }}\n\
+         [[profiles]]\nid = \"fast\"\nname = \"Fast\"\nvalues = {{ bloom = false, samples = 4, gain = 1.0, mode = \"low\" }}\n\
+         [[profiles]]\nid = \"zero\"\nname = \"Zero\"\nvalues = {{ bloom = false, samples = 2, gain = 0, mode = \"low\" }}\n"
+    );
+    let m = Manifest::parse(&valid).unwrap();
+    assert_eq!(m.profiles.len(), 3);
+    assert_eq!(
+        m.profiles[0].values,
+        [(0, 1.0), (1, 8.0), (2, f64::from(0.3_f32)), (3, 1.0),]
+    );
+    assert_eq!(m.profiles[1].values[2], (2, 1.0));
+    assert_eq!(m.profiles[2].values[2], (2, 0.0));
+    assert!(Manifest::parse(base).unwrap().profiles.is_empty());
+
+    // Float literals that round to a valid f32 slider stop must pass (e.g. 100.01 in 100..=101
+    // step 0.01, and 0.9 in 0..=1 step 0.1), while genuinely off-step values stay rejected.
+    let fp_base = "schema = 1\nid = \"fp\"\nname = \"FP\"\nversion = \"1\"\napi = \"0.2\"\n\
+                   [[post]]\nfile = \"p.wgsl\"\n\
+                   [[options]]\nid = \"bias\"\nname = \"Bias\"\ntype = \"float\"\ndefault = 100.0\nmin = 100.0\nmax = 101.0\nstep = 0.01\n\
+                   [[options]]\nid = \"ratio\"\nname = \"Ratio\"\ntype = \"float\"\ndefault = 0.9\nmin = 0.0\nmax = 1.0\nstep = 0.1\n";
+    let fp_ok = format!(
+        "{fp_base}[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = 100.01, ratio = 0.9 }}\n"
+    );
+    let fp_m = Manifest::parse(&fp_ok).unwrap();
+    assert_eq!(fp_m.profiles[0].values[0].1, f64::from(100.01_f32));
+    // The ninth slider stop of an f32 step of 0.1 is one ULP above 0.9_f32.
+    assert_eq!(fp_m.profiles[0].values[1].1, f64::from(0.90000004_f32));
+    assert!(fp_m.options[1].kind.values_equal(
+        fp_m.options[1].kind.default_constant(),
+        fp_m.profiles[0].values[1].1
+    ));
+    assert!(fp_m.options[1].kind.values_equal(
+        f64::from((9.0_f64 * f64::from(0.1_f32)) as f32),
+        fp_m.profiles[0].values[1].1
+    ));
+    assert!(
+        !fp_m.options[1]
+            .kind
+            .values_equal(0.85, fp_m.profiles[0].values[1].1)
+    );
+    assert!(
+        refused(&format!(
+            "{fp_base}[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = 100.015, ratio = 0.9 }}\n"
+        ))
+        .contains("not a step of")
+    );
+    assert!(
+        refused(&format!(
+            "{fp_base}[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = 100.01, ratio = 0.9 }}\n\
+             [[profiles]]\nid = \"b\"\nname = \"B\"\nvalues = {{ bias = 100.01, ratio = 0.90000004 }}\n"
+        ))
+        .contains("duplicates another profile's values")
+    );
+
+    let cases = [
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = true }\n\
+             [[profiles]]\nid = \"a\"\nname = \"B\"\nvalues = { bloom = false }\n",
+            "declared twice",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"   \"\nvalues = { bloom = true }\n",
+            "needs a name",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {}\n",
+            "can't be empty",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = true }\n\
+             [[profiles]]\nid = \"b\"\nname = \"B\"\nvalues = { samples = 4 }\n",
+            "same set of option ids",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = true, bloom = false }\n",
+            "duplicate key",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { missing = true }\n",
+            "no option \"missing\"",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = 1 }\n",
+            "expected true or false",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { samples = 4.0 }\n",
+            "expected a 32-bit integer",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { samples = 32 }\n",
+            "not in [2, 16]",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { gain = 0.45 }\n",
+            "not a step of",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { gain = 1.5 }\n",
+            "not in [0, 1]",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { mode = 0 }\n",
+            "expected one of the choice strings",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { mode = \"ultra\" }\n",
+            "not one of the declared choices",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { gain = -0.0 }\n\
+             [[profiles]]\nid = \"b\"\nname = \"B\"\nvalues = { gain = 0 }\n",
+            "duplicates another profile's values",
+        ),
+    ];
+    for (extra, needle) in cases {
+        let e = refused(&format!("{base}{extra}"));
+        assert!(e.contains(needle), "{needle:?} not in {e:?}");
+    }
+}
+
+#[test]
 fn a_weather_stage_is_a_stage_of_its_own() {
     let m = Manifest::parse(
         "schema = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\napi = \"0.2\"\n\

@@ -764,6 +764,8 @@ fn the_shader_screen_saves_changed_options_before_reading_the_next_packs() {
         options: Vec::new(),
         values: Vec::new(),
         pages: Vec::new(),
+        profiles: Vec::new(),
+        profiles_stamp: 0,
         traces: false,
     };
     let mut s = Settings {

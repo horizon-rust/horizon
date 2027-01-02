@@ -473,6 +473,8 @@ mod tests {
             options: Vec::new(),
             values: Vec::new(),
             pages: Vec::new(),
+            profiles: Vec::new(),
+            profiles_stamp: 0,
             traces: false,
         };
         let mut s = Settings {

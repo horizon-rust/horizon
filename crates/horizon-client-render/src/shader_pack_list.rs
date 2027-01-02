@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use horizon_shader_api::{OptionKind, OptionPage, PackOption};
+use horizon_shader_api::{OptionKind, OptionPage, OptionProfile, PackOption};
 
 pub const DIR: &str = "shaderpacks";
 
@@ -30,6 +30,10 @@ pub struct Entry {
     pub values: Vec<f64>,
     /// Its options page's `[[pages]]`; empty for one page of every option.
     pub pages: Vec<OptionPage>,
+    /// Named presets (`[[profiles]]`) setting a shared subset of `options` together.
+    pub profiles: Vec<OptionProfile>,
+    /// Precomputed fingerprint of `profiles` so the UI stamp avoids copying them each frame.
+    pub profiles_stamp: u64,
     /// A Horizon pack that declares `[ray_tracing]`.
     pub traces: bool,
 }
@@ -80,6 +84,65 @@ impl Entry {
         let defaults = self.options.iter().map(|o| o.kind.default_constant());
         self.values = defaults.collect();
     }
+
+    /// Index of the declared `[[profiles]]` entry matching the current `values`, if any.
+    pub fn active_profile(&self) -> Option<usize> {
+        self.profiles.iter().position(|profile| {
+            profile.values.iter().all(|&(i, want)| {
+                self.options
+                    .get(i)
+                    .zip(self.values.get(i))
+                    .is_some_and(|(option, &got)| profile_value_matches(&option.kind, got, want))
+            })
+        })
+    }
+
+    /// Applies declared profile `index`, updating only the keys that profile manages.
+    /// Returns whether any value changed.
+    pub fn apply_profile(&mut self, index: usize) -> bool {
+        let Some(profile) = self.profiles.get(index) else {
+            return false;
+        };
+        let mut changed = false;
+        for &(i, want) in &profile.values {
+            if let (Some(option), Some(slot)) = (self.options.get(i), self.values.get_mut(i))
+                && !profile_value_matches(&option.kind, *slot, want)
+            {
+                *slot = want;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Recomputes [`Self::profiles_stamp`] after changing [`Self::profiles`] in place.
+    pub fn refresh_profiles_stamp(&mut self) {
+        self.profiles_stamp = profiles_stamp(&self.profiles);
+    }
+}
+
+/// Computes a fingerprint of `profiles` (IDs, names, and raw value bits) once at load time.
+pub fn profiles_stamp(profiles: &[OptionProfile]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if profiles.is_empty() {
+        return 0;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    profiles.len().hash(&mut hasher);
+    for profile in profiles {
+        profile.id.hash(&mut hasher);
+        profile.name.hash(&mut hasher);
+        profile.values.len().hash(&mut hasher);
+        for &(i, value) in &profile.values {
+            i.hash(&mut hasher);
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn profile_value_matches(kind: &OptionKind, got: f64, want: f64) -> bool {
+    kind.values_equal(got, want)
 }
 
 /// The packs in `dir`, Horizon's first, each kind by title. A missing folder has none.
@@ -119,8 +182,17 @@ fn entry(path: &Path) -> Option<Entry> {
         // Its manifest's name; a pack that can't be read is still listed, under its file
         // name: picking it says why in the chat.
         let manifest = horizon_shader_api::Pack::read_manifest(path).ok();
-        let (key, title, options, pages, traces) = manifest.map_or_else(
-            || (file.clone(), file.clone(), Vec::new(), Vec::new(), false),
+        let (key, title, options, pages, profiles, traces) = manifest.map_or_else(
+            || {
+                (
+                    file.clone(),
+                    file.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    false,
+                )
+            },
             |m| {
                 let traces = m.ray_tracing.is_some();
                 (
@@ -128,10 +200,12 @@ fn entry(path: &Path) -> Option<Entry> {
                     m.name,
                     m.options,
                     m.pages,
+                    m.profiles,
                     traces,
                 )
             },
         );
+        let profiles_stamp = profiles_stamp(&profiles);
         return Some(Entry {
             key,
             file,
@@ -140,6 +214,8 @@ fn entry(path: &Path) -> Option<Entry> {
             options,
             values: Vec::new(),
             pages,
+            profiles,
+            profiles_stamp,
             traces,
         });
     }
@@ -155,6 +231,8 @@ fn entry(path: &Path) -> Option<Entry> {
         options: Vec::new(),
         values: Vec::new(),
         pages: Vec::new(),
+        profiles: Vec::new(),
+        profiles_stamp: 0,
         traces: false,
     })
 }
@@ -717,6 +795,21 @@ mod tests {
     }
 
     #[test]
+    fn zero_preset_still_matches_after_a_signed_slider_round_trip() {
+        let bias = OptionKind::Float {
+            default: 0.0,
+            min: -1.0,
+            max: 1.0,
+            step: 0.1,
+        };
+        let at = slider_position(&bias, bias.default_constant()).unwrap();
+        assert_eq!(at, 0.5);
+        let value = slider_value(&bias, at).unwrap();
+        assert!(profile_value_matches(&bias, value, 0.0));
+        assert!(!profile_value_matches(&bias, value, 0.1));
+    }
+
+    #[test]
     fn sliders_take_the_nearest_step_and_stop_at_the_ends() {
         let float = |default, max, step| OptionKind::Float {
             default,
@@ -742,6 +835,8 @@ mod tests {
             ],
             values: vec![1.0, 2.0, 1.0, 0.0],
             pages: Vec::new(),
+            profiles: Vec::new(),
+            profiles_stamp: 0,
             traces: false,
         };
         assert_eq!(entry.slider_position(0), Some(0.5));
@@ -791,6 +886,8 @@ mod tests {
             }],
             values: vec![0.0],
             pages: Vec::new(),
+            profiles: Vec::new(),
+            profiles_stamp: 0,
             traces: false,
         };
         let steps = float_steps(0.0, 1.0, 0.3) as u32;

@@ -183,8 +183,11 @@ fn classic_screens(o: &crate::shader_options::ShaderOptions) -> Vec<PackScreen> 
 
 fn native_screens(pack: &crate::shader_pack_list::Entry) -> Vec<PackScreen> {
     let count = pack.options.len().min(pack.values.len());
-    let reset = |mut items: Vec<Item>, first: bool| {
+    let controls = |mut items: Vec<Item>, first: bool| {
         if first {
+            if !pack.profiles.is_empty() {
+                items.push(Item::Profile);
+            }
             items.push(Item::Reset);
         }
         items
@@ -197,7 +200,7 @@ fn native_screens(pack: &crate::shader_pack_list::Entry) -> Vec<PackScreen> {
         return vec![PackScreen {
             title: lang::get(GENERAL),
             about: lang::get(PACK_SETTINGS),
-            items: reset(items, true),
+            items: controls(items, true),
             depth: 0,
         }];
     }
@@ -232,7 +235,7 @@ fn native_screens(pack: &crate::shader_pack_list::Entry) -> Vec<PackScreen> {
                     page.name.clone()
                 },
                 about: page.description.clone(),
-                items: reset(items, i == 0),
+                items: controls(items, i == 0),
                 depth: match i {
                     0 => 0,
                     _ if linked.contains(&i) => 1,
@@ -265,10 +268,19 @@ fn parts(item: Item, s: &Settings, screens: &[PackScreen]) -> (String, Option<St
             lang::get("Ray Tracing"),
             Some(lang::get(s.horizon.ray_tracing.label())),
         ),
-        Item::Profile => match classic(s) {
-            Some(o) => shell::name_and_value(&plain(o.profile_label())),
-            None => (String::new(), None),
-        },
+        Item::Profile => {
+            if let Some((_, pack)) = native(s) {
+                let value = match pack.active_profile() {
+                    Some(i) => pack.profiles[i].name.clone(),
+                    None => lang::get("Custom"),
+                };
+                return (lang::get("horizon.shader_options.profile"), Some(value));
+            }
+            match classic(s) {
+                Some(o) => shell::name_and_value(&plain(o.profile_label())),
+                None => (String::new(), None),
+            }
+        }
         Item::Option(i) => {
             if let Some((_, pack)) = native(s) {
                 let i = usize::from(i);
@@ -636,7 +648,16 @@ impl shell::Screen for ShaderScreen {
     /// The rows read the packs, the pick, its options, the Shadow Cache and the loading state.
     fn stamp(&self, s: &Settings) -> u64 {
         let packs: Vec<_> = (s.shader_packs.iter())
-            .map(|p| (&p.key, &p.title, &p.values, p.options.len(), p.pages.len()))
+            .map(|p| {
+                (
+                    &p.key,
+                    &p.title,
+                    &p.values,
+                    p.options.len(),
+                    p.pages.len(),
+                    p.profiles_stamp,
+                )
+            })
             .collect();
         let options = (s.shader_options.as_ref()).map(|o| (&o.pack, &o.chosen, o.changed));
         let h = &s.horizon;
@@ -730,12 +751,33 @@ impl shell::Screen for ShaderScreen {
             }
             // The shell follows a link (`link`).
             Item::Link(_) => Vec::new(),
-            Item::Profile => match s.shader_options.as_mut().filter(|o| o.pack == pack) {
-                Some(o) => {
-                    o.next_profile();
-                    changed
+            Item::Profile => match native {
+                Some(p) => {
+                    let count = s.shader_packs[p].profiles.len();
+                    if count == 0 {
+                        return Vec::new();
+                    }
+                    let next = match s.shader_packs[p].active_profile() {
+                        Some(i) if back => (i + count - 1) % count,
+                        Some(i) => (i + 1) % count,
+                        // Moving from Custom starts at the first preset (last when stepping back).
+                        None if back => count - 1,
+                        None => 0,
+                    };
+                    self.record_native_saved(&s.shader_packs[p]);
+                    if s.shader_packs[p].apply_profile(next) {
+                        changed
+                    } else {
+                        Vec::new()
+                    }
                 }
-                None => Vec::new(),
+                None => match s.shader_options.as_mut().filter(|o| o.pack == pack) {
+                    Some(o) => {
+                        o.next_profile();
+                        changed
+                    }
+                    None => Vec::new(),
+                },
             },
             Item::Reset => match native {
                 Some(p) => {
