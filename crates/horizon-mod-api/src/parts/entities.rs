@@ -276,11 +276,104 @@ impl EntitiesRegistrar for PartRegistrar {
         );
     }
 
+    fn request_living_model_pose(&mut self, entity: &str, layer: Option<String>) {
+        fn valid_id(id: &str) -> bool {
+            id.len() <= 256 && horizon_core::identifier::Identifier::parse_namespaced(id).is_some()
+        }
+        let valid_layer = layer.as_deref().is_none_or(|layer| {
+            layer.len() <= 256
+                && layer.split_once('#').is_some_and(|(model, part)| {
+                    valid_id(model)
+                        && !part.is_empty()
+                        && part.bytes().all(|b| {
+                            b.is_ascii_lowercase()
+                                || b.is_ascii_digit()
+                                || matches!(b, b'_' | b'-' | b'.' | b'/')
+                        })
+                })
+        });
+        if !valid_id(entity) || !valid_layer {
+            self.refused.push(format!(
+                "{} registered invalid living model pose selector {entity:?}, {layer:?}",
+                self.mod_id
+            ));
+            return;
+        }
+        let layer = layer.as_deref().unwrap_or("");
+        let own = self
+            .living_pose_selectors
+            .iter()
+            .filter(|(owner, _, _)| *owner == self.mod_id);
+        if own
+            .clone()
+            .any(|(_, kind, model)| &**kind == entity && &**model == layer)
+        {
+            return;
+        }
+        if own.count() >= 4096 {
+            self.refused.push(format!(
+                "{} registered too many living model pose selectors",
+                self.mod_id
+            ));
+            return;
+        }
+        self.living_pose_selectors
+            .push((self.mod_id, entity.into(), layer.into()));
+    }
+
     fn request_entity_tick_each(&mut self, entity: &str) {
         self.entity_tick_each.push(Some(entity.into()));
     }
 
     fn request_entity_tick_each_entity(&mut self) {
         self.entity_tick_each.push(None);
+    }
+}
+
+#[cfg(test)]
+mod living_model_pose_tests {
+    use super::*;
+
+    struct Invalid;
+    #[mod_api::__subscriptions]
+    impl crate::Hooks for Invalid {
+        fn register(&self, r: &mut dyn Registrar, _: &crate::RegistrationContext) {
+            r.living_model_pose_for("", None);
+            r.living_model_pose_for("minecraft:zombie", Some(""));
+            r.living_model_pose_for("minecraft:zombie", Some("zombie#main"));
+            r.living_model_pose_for("minecraft:zombie", Some("minecraft:zombie#"));
+            r.living_model_pose_for("minecraft:zombie", Some("minecraft:zombie#main#extra"));
+        }
+    }
+    #[test]
+    fn living_pose_rejects_empty_and_invalid_ids() {
+        let mods: crate::Mods = vec![ModEntry::new("invalid", Box::new(Invalid))].into();
+        crate::testing::with_mods(mods.clone(), || {
+            let errors = crate::__private::part_tests::install_parts_fixture(&mods).unwrap_err();
+            assert_eq!(errors.len(), 5, "{errors:?}");
+            assert!(
+                errors
+                    .iter()
+                    .all(|err| err.contains("invalid living model pose selector"))
+            );
+        });
+    }
+    #[test]
+    fn living_pose_registration_checkpoint_rolls_back_only_new_owner_rows() {
+        let mut r = PartRegistrar::new("first");
+        r.request_living_model_pose("minecraft:spider", None);
+        let rollback = r.registration_checkpoint();
+        r.mod_id = "refused";
+        r.request_living_model_pose("minecraft:zombie", None);
+        r.request_living_model_pose("minecraft:spider", Some("minecraft:spider#main".into()));
+        rollback(&mut r);
+        assert_eq!(
+            r.living_pose_selectors,
+            vec![(
+                "first",
+                Box::<str>::from("minecraft:spider"),
+                Box::<str>::from("")
+            )]
+        );
     }
 }

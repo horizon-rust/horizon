@@ -17,7 +17,10 @@ pub trait Hooks {
     /// are refused and leave the part unchanged.
     ///
     /// Takes the client's `LoopContext` and no `Host`. Offered only while at least one mod listens
-    /// to this hook; with no listener nothing is built or allocated.
+    /// to this hook; with no listener nothing is built or allocated. In `Hooks::register`,
+    /// `Registrar::living_model_pose_for` can restrict a mod to specific entity types and
+    /// optionally layers. Unrestricted listeners continue to see every posed model. If all
+    /// listeners are restricted away from a type/layer, no pose edit is built for it.
     #[hook(
         side = "client",
         contract = "listen",

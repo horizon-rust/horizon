@@ -978,3 +978,52 @@ fn living_model_posed_edits_and_resets_parts_refuses_bad_edits_and_skips_when_un
     );
     assert!(seen.nan_refused && seen.unknown_refused && seen.oob_refused);
 }
+
+#[test]
+fn scoped_pose_hook_does_not_edit_unrelated_entities_using_the_same_model() {
+    struct Editor;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Editor {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            r.living_model_pose_for("test:humanoid", Some("minecraft:zombie#main"));
+        }
+        fn living_model_posed(
+            &self,
+            _: &dyn mod_api::LoopContext,
+            event: &mut mod_api::LivingModelPosedEvent<'_>,
+        ) {
+            assert_eq!(event.layer, "minecraft:zombie#main");
+            assert!(
+                event
+                    .model
+                    .set_pose_by_name("head", mod_api::PartPose::rotation(1.0, 0.0, 0.0))
+            );
+        }
+    }
+    let (mut mob, _) = humanoid_zombie();
+    let ctx =
+        crate::test_resources::loop_context(horizon_world::native_load_context::LoopSide::Client);
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new("editor", Box::new(Editor))].into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        mod_platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
+        let model = mob.kind.model.clone();
+        let mut poses = Poses::new(&model);
+        let baseline = poses.pose_of("head").unwrap();
+        // Intentionally keep the scope active to exercise the per-layer gate independently.
+        let _scope = ModelPosedScope::enter(ctx, None);
+        assert!(!mod_api::__private::living_model_pose_listened(
+            &mob.kind.id
+        ));
+        fire_living_model_posed(&mob, 0.5, "zombie#main", &model, &mut poses);
+        assert_eq!(poses.pose_of("head"), Some(baseline));
+        std::sync::Arc::make_mut(&mut mob.kind).id = "test:humanoid".into();
+        assert!(mod_api::__private::living_model_pose_listened(&mob.kind.id));
+        fire_living_model_posed(&mob, 0.5, "zombie#chestplate", &model, &mut poses);
+        assert_eq!(poses.pose_of("head"), Some(baseline));
+        fire_living_model_posed(&mob, 0.5, "zombie#main", &model, &mut poses);
+        assert_eq!(
+            poses.pose_of("head"),
+            Some(mod_api::PartPose::rotation(1.0, 0.0, 0.0).to_array())
+        );
+    });
+}

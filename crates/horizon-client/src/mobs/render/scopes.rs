@@ -106,18 +106,20 @@ pub fn fire_living_model_posed(
     }) else {
         return;
     };
-    let id = id_override.unwrap_or(m.id);
-    let entity = entity_render_state(m, id, alpha);
     let layer = layer_location_name(model_key);
-    let mut edit = build_pose_edit(part, poses);
-    native_living_model_posed(&context, &entity, &layer, &mut edit);
-    if edit.is_modified() {
-        for (name, pose) in edit.edited() {
-            if pose.is_finite() && poses.has(name) {
-                *poses.get(name) = pose.to_array();
+    let _ = mod_api::__private::with_living_model_pose_listeners(&m.kind.id, &layer, || {
+        let id = id_override.unwrap_or(m.id);
+        let entity = entity_render_state(m, id, alpha);
+        let mut edit = build_pose_edit(part, poses);
+        native_living_model_posed(&context, &entity, &layer, &mut edit);
+        if edit.is_modified() {
+            for (name, pose) in edit.edited() {
+                if pose.is_finite() && poses.has(name) {
+                    *poses.get(name) = pose.to_array();
+                }
             }
         }
-    }
+    });
 }
 /// A vertex colour (RGBA8, red in the low byte) times a mod's tint `rgb` (`0xRRGGBB`), each
 /// channel times the tint's over 255; the alpha stays.

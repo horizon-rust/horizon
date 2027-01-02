@@ -78,6 +78,20 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Living model pose selectors",
+      "owner": "Mod API",
+      "design": 32041,
+      "level": "preview",
+      "guidance": "Opt into exact entity-type and optional model-layer selectors from Hooks::register; omit selectors to preserve the existing global listener.",
+      "items": [
+        "handle:Registrar::living_model_pose_for",
+        "method:EntitiesRegistrar::request_living_model_pose"
+      ],
+      "calls": [
+        "Registrar::request_living_model_pose"
+      ]
     }
   ]
 }

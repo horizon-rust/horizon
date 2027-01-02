@@ -17,6 +17,12 @@ mod stubs {
                 &mut self.id
             }
         }
+        // This fixture supplies the generated dispatch's Parts boundary. It has no scoped
+        // pose registrations; actual selector delivery is covered by the wire loopback.
+        pub(in crate::tests) fn living_pose_selected(_: &str) -> bool {
+            true
+        }
+
         pub(in crate::tests) fn own_declaration(
             owner: &str,
             declaration: &mut impl Declaration,

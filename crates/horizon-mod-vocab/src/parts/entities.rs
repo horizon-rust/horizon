@@ -318,6 +318,14 @@ impl dyn Registrar + '_ {
             EntityProviderOf::of(Arc::new(provider)).crossing(key.crossing.as_ref()),
         );
     }
+    /// Restricts this mod's `living_model_posed` listener to an exact, namespaced entity type
+    /// and optionally an exact model layer (for example `Some("minecraft:zombie#main")`).
+    /// Call once per allowed type/layer in `Hooks::register`; multiple registrations form a union.
+    /// No registrations keep the existing unrestricted listener. `None` allows every layer of
+    /// that type. This does not subscribe a mod that has no listener.
+    pub fn living_model_pose_for(&mut self, entity: &str, layer: Option<&str>) {
+        self.request_living_model_pose(entity, layer.map(str::to_owned));
+    }
     /// Request that `entity_tick_pre` and `entity_tick_post` fire right around each ticking
     /// entity of type `entity` (for example `"minecraft:zombie"` or `"minecraft:item"`),
     /// matching NeoForge's `EntityTickEvent.Pre`/`.Post` ordering instead of the family-wide
@@ -363,6 +371,114 @@ pub fn entity_tick_each_for(kind: &str) -> bool {
     })
 }
 
+// The native hook target has no entity-type argument in its published event. Select enabled
+// listener owners before constructing the event, then keep that selection for the dispatch.
+// A nested draw gets its own selection and restores the outer one.
+enum LivingPoseSelection {
+    All,
+    Owners(Vec<&'static str>),
+}
+thread_local! {
+    static LIVING_POSE_OWNERS: RefCell<Option<LivingPoseSelection>> = const { RefCell::new(None) };
+}
+
+fn living_pose_matches(
+    rows: &[(&'static str, Box<str>, Box<str>)],
+    owner: &str,
+    entity: &str,
+    layer: Option<&str>,
+) -> bool {
+    let mut restricted = false;
+    for (id, kind, model) in rows {
+        if *id == owner {
+            restricted = true;
+            if &**kind == entity && (model.is_empty() || layer.is_none_or(|name| &**model == name))
+            {
+                return true;
+            }
+        }
+    }
+    !restricted
+}
+
+/// Whether any enabled listener can edit this entity type (or the native target was patched).
+// hidden: game-side render preflight; exposed only through __private for the renderer.
+#[doc(hidden)]
+pub fn living_model_pose_listened(entity: &str) -> bool {
+    let hook = HookId::LivingModelPosed;
+    if !crate::listened(hook) {
+        return false;
+    }
+    if crate::runtime::patched(hook) {
+        return true;
+    }
+    let state = installed();
+    let rows = state
+        .as_ref()
+        .map_or(&[][..], |state| state.living_pose_selectors.as_slice());
+    crate::runtime::listening(hook)
+        .any(|(_, entry)| living_pose_matches(rows, entry.id, entity, None))
+}
+
+/// Run the native pose target only if this exact layer has a listener or a native mixin.
+/// The selection is process-local; the published event and WASM wire stay unchanged.
+// hidden: game-side dispatch scope preserving owner routing and the existing public hook wire.
+#[doc(hidden)]
+pub fn with_living_model_pose_listeners<R>(
+    entity: &str,
+    layer: &str,
+    run: impl FnOnce() -> R,
+) -> Option<R> {
+    let hook = HookId::LivingModelPosed;
+    if !crate::listened(hook) {
+        return None;
+    }
+    let state = installed();
+    let rows = state
+        .as_ref()
+        .map_or(&[][..], |state| state.living_pose_selectors.as_slice());
+    // Old unrestricted mods pay no per-event owner-vector allocation.
+    let selected = if rows.is_empty() {
+        if !crate::runtime::enabled_listened(hook) {
+            return None;
+        }
+        LivingPoseSelection::All
+    } else {
+        let owners: Vec<_> = crate::runtime::listening(hook)
+            .filter(|(_, entry)| living_pose_matches(rows, entry.id, entity, Some(layer)))
+            .map(|(_, entry)| entry.id)
+            .collect();
+        if owners.is_empty() && !crate::runtime::patched(hook) {
+            return None;
+        }
+        LivingPoseSelection::Owners(owners)
+    };
+    struct Restore(Option<LivingPoseSelection>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIVING_POSE_OWNERS.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(LIVING_POSE_OWNERS.replace(Some(selected)));
+    Some(run())
+}
+
+/// Whether this owner is selected in the current pose target dispatch.
+pub(crate) fn living_pose_selected(owner: &str) -> bool {
+    LIVING_POSE_OWNERS.with_borrow(|selected| match selected {
+        Some(LivingPoseSelection::All) => true,
+        Some(LivingPoseSelection::Owners(owners)) => owners.contains(&owner),
+        // A native caller invoking the old target directly has no type selection.
+        // Preserve the legacy listeners, but do not call a restricted listener without a kind.
+        None => installed().is_none_or(|state| {
+            !state
+                .living_pose_selectors
+                .iter()
+                .any(|(id, _, _)| *id == owner)
+        }),
+    })
+}
+
 /// Registrar operations for entities.
 pub trait EntitiesRegistrar {
     /// Attach `part`, of kind `kind`, to the entity type `entity`
@@ -399,6 +515,13 @@ pub trait EntitiesRegistrar {
         before_game: bool,
         provider: EntityProviderOf,
     );
+
+    /// Restrict this mod's existing living model pose listener, through `living_model_pose_for`.
+    /// No layer means all layers of the exact entity type. Invalid or empty IDs refuse the
+    /// registration; no calls leave the listener unrestricted.
+    fn request_living_model_pose(&mut self, entity: &str, layer: Option<String>) {
+        let _ = (entity, layer);
+    }
 
     /// Record a request for per-entity `entity_tick_pre`/`entity_tick_post` delivery for
     /// entity type `entity`; mods reach it through `entity_tick_each`.

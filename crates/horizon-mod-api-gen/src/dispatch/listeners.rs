@@ -172,6 +172,13 @@ impl HookPlan<'_> {
                     field = hook.owner.as_deref().unwrap(),
                 ),
             ),
+            None if name == "living_model_posed" => (
+                String::new(),
+                format!(
+                    "{{ let mut {entered} = super::runtime::ListenerScope::new(); for (_, owner) in super::listening(HookId::{hook_id}) {{ if !super::parts::living_pose_selected(owner.id) {{ continue; }} let {mod_item} = {entered}.enter(owner, \"{name}\"); if super::contain_listener_refusal(|| {{ {} false }}) {{ break; }} }} }}",
+                    self.call(source, mod_item, "return true"),
+                ),
+            ),
             None if name == "apply_effect_tick" => (
                 String::new(),
                 format!(

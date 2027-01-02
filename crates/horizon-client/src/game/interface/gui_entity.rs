@@ -716,7 +716,7 @@ impl Game<'_> {
         // player's server id for it, as the world draw does. Screen-made kinds
         // carry `u32::MAX` and cloned world mobs their server id, so only the
         // local player matches here.
-        let _model_posed = self.mod_model_posed_scope(mob.id == 0);
+        let _model_posed = self.mod_model_posed_scope(&mob.kind.id, mob.id == 0);
         let dynamic_skin = mob
             .skin
             .as_deref()

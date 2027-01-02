@@ -69,6 +69,7 @@ impl PartRegistrar {
             spawn_placements,
             entity_part_states,
             entity_tick_each,
+            living_pose_selectors,
             biome_regions,
             controllers,
             mod_hooks,

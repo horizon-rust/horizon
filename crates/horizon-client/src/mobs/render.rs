@@ -251,6 +251,11 @@ thread_local! {
 pub struct ModelPosedScope(Option<ModelPosedContext>);
 
 impl ModelPosedScope {
+    /// Suspend an outer pose scope while drawing an unrelated nested entity.
+    pub fn suspend_if_active() -> Option<Self> {
+        MODEL_POSED_SCOPE.with_borrow_mut(|scope| scope.take().map(|previous| Self(Some(previous))))
+    }
+
     /// Enables `living_model_posed` dispatch on this thread until the scope is dropped.
     pub fn enter(
         context: std::sync::Arc<horizon_world::native_load_context::LoopContext>,

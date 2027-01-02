@@ -474,6 +474,26 @@ An armour stand in view gets `render_living_pre` and `render_living_post` too, w
 the parts a mod's gear covers, or cancels the stand's own drawing. `render_worn_equipment` and
 `render_living_tint` aren't asked about it yet.
 
+## Editing a living model's pose
+
+`living_model_posed` runs after the ordinary animation and before the posed model draws.
+A listener that edits only some types can restrict its own delivery at startup, without affecting
+other listeners:
+
+```rust,ignore
+fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+    r.living_model_pose_for("minecraft:spider", None);
+    r.living_model_pose_for("minecraft:drowned", Some("minecraft:drowned#main"));
+}
+```
+
+The entity type is exact, including for a content mod's own type (not the template it uses).
+`None` admits every posed layer of that type; a layer name is the exact namespaced location
+the event reports. Multiple registrations form a union, not multiple calls. Invalid or empty
+IDs refuse registration. A mod that makes no registrations still hears the same events as before.
+The game builds the model edit only when an enabled listener can receive the type and layer
+(or a native mixin patched the target), in the same priority and dependency order.
+
 ## Models the game keeps
 
 `draw.model_part(&tree, sprite, tint)` sends the whole tree with each call. A native mod pays

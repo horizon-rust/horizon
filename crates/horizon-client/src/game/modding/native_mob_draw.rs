@@ -395,11 +395,18 @@ impl Game<'_> {
     }
     /// Enables `living_model_posed` for living models posed while the returned scope is held,
     /// returning `None` when no mod listens so the no-mod path allocates nothing.
-    pub(super) fn mod_model_posed_scope(&self, local: bool) -> Option<render::ModelPosedScope> {
+    pub(super) fn mod_model_posed_scope(
+        &self,
+        kind: &str,
+        local: bool,
+    ) -> Option<render::ModelPosedScope> {
         if !FRAME.with_borrow(|frame| frame.model_posed)
             && !mod_api::__private::listened(HookId::LivingModelPosed)
         {
             return None;
+        }
+        if !mod_api::__private::living_model_pose_listened(kind) {
+            return render::ModelPosedScope::suspend_if_active();
         }
         let id_override = local
             .then(|| u32::try_from(self.own_entity_id()).ok())

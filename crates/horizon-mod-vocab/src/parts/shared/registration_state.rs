@@ -25,6 +25,8 @@ pub(crate) struct Installed {
     /// Entity types requesting per-entity `entity_tick_pre`/`entity_tick_post` delivery
     /// (`Some(kind)` for one type, `None` for every entity).
     pub(crate) entity_tick_each: Vec<Option<Box<str>>>,
+    /// Owner, exact entity type and canonical model layer (empty layer matches all).
+    pub(crate) living_pose_selectors: Vec<(&'static str, Box<str>, Box<str>)>,
     pub(crate) biome_modifiers: Vec<BiomeModifierDeclaration>,
     pub(crate) biome_regions: Vec<BiomeRegionDeclaration>,
     pub(crate) mod_registries: HashMap<String, horizon_mod_runtime::registry_keys::Names>,

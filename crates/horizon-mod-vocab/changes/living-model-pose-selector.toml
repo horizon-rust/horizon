@@ -1,0 +1,3 @@
+ids = ["method:EntitiesRegistrar::request_living_model_pose", "call:Registrar::request_living_model_pose", "handle:Registrar::living_model_pose_for"]
+why = "A client pose listener may restrict itself by exact entity type and optionally model layer, avoiding building edits for unrelated models."
+migrate = "Additive startup import. Existing listeners without registrations remain unrestricted; living_model_posed event and subscription metadata are unchanged."

@@ -104,6 +104,11 @@
     "category": "immutable cache",
     "reason": "Empty or set-once resolved registry lookup returned when no installed Parts inventory supplies one."
   },
+  "parts/entities.rs::LIVING_POSE_OWNERS": {
+    "type": "RefCell<Option<LivingPoseSelection>>",
+    "category": "scoped dispatch state",
+    "reason": "Selected mod owners for one living-model pose dispatch on the current thread. The scope guard restores the previous selection on normal exit or unwind; nested dispatch has its own selection. Installed registrations stay in the installed Parts state."
+  },
   "parts/extension.rs::warn_identity::WARNED": {
     "type": "std::sync::Mutex<Option<HashSet<(String,String)>>>",
     "category": "diagnostic latch",
