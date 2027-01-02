@@ -210,8 +210,10 @@ impl Deflater {
 
     /// Compiles the shaders, which can take seconds the first time.
     pub fn open(gpu: &Arc<Gpu>) -> Result<Self, Error> {
+        let program = program()?;
+        let proof = gpu.proof(&program);
         Ok(Self {
-            kit: Kit::open(gpu, program()?)?,
+            kit: Kit::open(gpu, program, proof)?,
             state: State::default(),
             totals: Totals::default(),
         })

@@ -21,6 +21,9 @@ use std::{
     },
 };
 
+/// Raise it when the CPU lights a chunk differently than before: shaders proven against that have to prove
+/// themselves again.
+const CPU_LIGHT: u32 = 1;
 /// The most sections a column; the Nether's and the End's have 16.
 const SECTIONS: usize = 24;
 const NONE: u32 = u32::MAX;
@@ -123,7 +126,7 @@ fn program(tables: &LightTables) -> Result<Program, Error> {
         ],
         steps,
         seeded: Vec::new(),
-        data: Vec::new(),
+        data: CPU_LIGHT.to_le_bytes().to_vec(),
         frames: FRAMES,
     })
 }

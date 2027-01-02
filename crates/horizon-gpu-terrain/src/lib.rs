@@ -625,6 +625,8 @@ impl Drop for GpuTerrain {
         let compiling = self.shared.state() == State::Opening;
         if let Some(thread) = self.thread.take().filter(|_| !compiling) {
             let _ = thread.join();
+        } else if let Some(proof) = self.shared.proof.get() {
+            proof.leave();
         }
     }
 }
@@ -689,8 +691,12 @@ fn work(
         level,
     } = terrain;
     let gpu = Gpu::get(folder)?;
-    let kit = Kit::open(&gpu, program)?;
-    let _ = shared.proof.set(kit.proof().clone());
+    let proof = gpu.proof(&program);
+    let _ = shared.proof.set(proof.clone());
+    if shared.closing.load(Relaxed) {
+        return Ok(());
+    }
+    let kit = Kit::open(&gpu, program, proof)?;
     shared.comparing.store(compare || !kit.proven(), Relaxed);
     log::info!(
         "Horizon: terrain on {}, ready after {:?}{}",
