@@ -4,6 +4,7 @@
 use super::Game;
 use super::dragon::{CRYSTAL_IDS, Crystal};
 use super::entity::{Blast, Entity as _, finite_velocity_add, for_each_entity_mut};
+use super::lan_particles::ExplosionPush;
 use horizon_client::advancements::EntityView;
 use horizon_client::chunk::LevelShape;
 use horizon_client::join_seq::Joined as _;
@@ -696,8 +697,8 @@ impl Game<'_> {
     }
     /// `ServerExplosion.hurtEntities` for a calculator that damages nothing:
     /// knockback scaled by distance, exposure and the multiplier. Returns the
-    /// guests it pushed and by how much (`hitPlayers`), which their clients
-    /// apply from the burst's packet.
+    /// pushes the guests' clients add themselves: their own and the vehicle's
+    /// they drive.
     fn wind_knockback(
         &mut self,
         center: [f64; 3],
@@ -705,7 +706,7 @@ impl Game<'_> {
         multiplier: f32,
         src: Source,
         blocks: &[[i32; 3]],
-    ) -> Vec<(u32, [f64; 3])> {
+    ) -> Vec<ExplosionPush> {
         // ServerExplosion.shouldAffectBlocklikeEntities
         let blocklike = !src.breeze
             && !src.wind_charge
@@ -717,7 +718,13 @@ impl Game<'_> {
         // each swapped in as the player. In a guest's turn (a mace's wind
         // burst) the player is that guest.
         let own = self.wind_push_player(center, radius, multiplier, src, blocks);
-        let mut pushed: Vec<_> = self.lan_acting.zip(own).into_iter().collect();
+        let pushes_player = |(conn, push)| ExplosionPush {
+            conn,
+            vehicle: None,
+            push,
+        };
+        let own = self.lan_acting.zip(own).map(pushes_player);
+        let mut pushed: Vec<_> = own.into_iter().collect();
         {
             let guests = self.wind_reach_guests(center, radius);
             for conn in guests {
@@ -725,7 +732,7 @@ impl Game<'_> {
                     g.wind_push_player(center, radius, multiplier, src, blocks)
                 });
                 if let Some(Some(push)) = push {
-                    pushed.push((conn, push));
+                    pushed.push(pushes_player((conn, push)));
                 }
             }
         }
@@ -746,6 +753,7 @@ impl Game<'_> {
         let source = self.creatures.wind_source;
         let (done, announced) = (self.ordered.done, self.ordered.announced);
         let mut waiting_ids = BTreeSet::new();
+        let driven = self.vehicles_clients_move();
         let mut entities = self.take_entities();
         for_each_entity_mut!(entities, entity => {
             // ServerLevel ticks entities in the order they joined. One that
@@ -761,7 +769,19 @@ impl Game<'_> {
                 done,
                 announced,
             );
-            if push_waits_for_tick(waiting, key, source) {
+            let driver = driven.iter().find(|&&(vehicle, _)| vehicle == entity.id());
+            if let Some(&(vehicle, conn)) = driver {
+                // The push goes to the driver, whose client moves the vehicle.
+                if let Some(push) =
+                    self.wind_push_on(&*entity, center, radius, multiplier, &burst, blocks)
+                {
+                    pushed.push(ExplosionPush {
+                        conn,
+                        vehicle: Some(vehicle),
+                        push: [push.x, push.y, push.z],
+                    });
+                }
+            } else if push_waits_for_tick(waiting, key, source) {
                 waiting_ids.insert(entity.id());
             } else if let Some(push) =
                 self.wind_push_on(&*entity, center, radius, multiplier, &burst, blocks)

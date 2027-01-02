@@ -281,7 +281,11 @@ fn a_blast_reaches_only_nearby_guests_after_their_individual_pushes() {
     let names = vec!["minecraft:gust_emitter_small".into()];
     let (mut hub, near, far) = test_hub("BlastAudienceTest", names, None);
     let center = [5.0, 64.0, 5.0];
-    let pushed = [(1, [0.5, 0.0, 0.0])];
+    let pushed = [None, Some(77)].map(|vehicle| ExplosionPush {
+        conn: 1,
+        vehicle,
+        push: [0.5, 0.0, 0.0],
+    });
     send_hub_wind_burst(&hub, [-59.0, 64.0, 5.0], 1.0, 7, &pushed);
     assert!(near.try_recv().is_err() && far.try_recv().is_err());
 
@@ -292,11 +296,13 @@ fn a_blast_reaches_only_nearby_guests_after_their_individual_pushes() {
 
     hub.guests.update(1, |g| g.position = [68.5, 64.0, 5.0]);
     send_hub_wind_burst(&hub, center, 1.0, 7, &pushed);
-    let C::AddEntityMotion(motion) = next_packet(&near) else {
-        panic!("the pushed guest must receive motion first");
-    };
-    assert_eq!(motion.id, hub.guests[0].entity_id);
-    assert!((motion.impulse[0] - 0.5).abs() < 0.001);
+    for id in [hub.guests[0].entity_id, 77] {
+        let C::AddEntityMotion(motion) = next_packet(&near) else {
+            panic!("the guest's and its vehicle's push must come first");
+        };
+        assert_eq!(motion.id, id);
+        assert!((motion.impulse[0] - 0.5).abs() < 0.001);
+    }
     for rx in [&near, &far] {
         let C::Explode(blast) = next_packet(rx) else {
             panic!("both guests should now receive the blast");
