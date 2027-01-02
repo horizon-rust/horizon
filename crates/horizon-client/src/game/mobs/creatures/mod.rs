@@ -309,6 +309,8 @@ pub(super) struct Creatures {
     vehicle_views: horizon_client::mobs::VehicleViews,
     /// Per-tick scratch retained between creature ticks.
     event_buf: Vec<MobEvent>,
+    /// Membership across a vehicle pre-pass or a batch of death callbacks.
+    live_ids: horizon_client::fast_hash::FxHashSet<u32>,
     /// The pre-tick `on_climbable` answers, retained between creature ticks
     /// like `seen_buf`: sized by the mob count, so a fresh `Vec` would
     /// allocate and free it every tick.
@@ -432,6 +434,7 @@ impl Creatures {
     pub(in crate::game) fn trim_scratch(&mut self, mobs: usize) {
         horizon_core::room::vec(&mut self.seen_buf, mobs);
         horizon_core::room::vec(&mut self.event_buf, mobs);
+        horizon_core::room::set(&mut self.live_ids, mobs);
         horizon_core::room::vec(&mut self.climb_buf, mobs);
     }
 }

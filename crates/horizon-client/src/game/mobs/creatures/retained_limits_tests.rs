@@ -101,6 +101,8 @@ fn same_mob_guest_attack_survives_movement_panic() {
                 // Who::Player names the selected player; retain its guest binding
                 // instead of targeting the faraway host for this attack.
                 game.lan.as_mut().unwrap().mob_players.insert(71, 12);
+                // No row owns this stale binding. A failed pass still prunes it.
+                game.lan.as_mut().unwrap().mob_players.insert(9999, 12);
                 let host_before = game.player.as_ref().unwrap().health.health();
                 let guest_before = game.lan.as_ref().unwrap().hub.guests[0].health;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -108,6 +110,7 @@ fn same_mob_guest_attack_survives_movement_panic() {
                 }));
                 assert_eq!(result.unwrap_err().downcast_ref::<u32>(), Some(&89));
                 assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+                assert!(!game.lan.as_ref().unwrap().mob_players.contains_key(&9999));
                 let pending = &game.creatures.pending[game.dim.id()];
                 assert!(
                     pending.batches.iter().any(|batch| {

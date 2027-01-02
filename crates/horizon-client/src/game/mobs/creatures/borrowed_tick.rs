@@ -434,6 +434,23 @@ impl Game<'_> {
         if dispatch_panic.is_none() {
             pass.slots.finish_pass(self, &mut mobs, pass.effects.pushes);
         }
+        // Without a host rebuild the original slots and retention flags still
+        // describe the survivors. On a callback or panic use the actual rows:
+        // a callback can replace a mob without changing the list length.
+        if !pass.views.bindings.is_empty() {
+            let index = &mut pass.slots.index;
+            if dispatch_panic.is_some() || pass.slots.positions.is_some() {
+                index.clear();
+                index.extend(mobs.iter().enumerate().map(|(i, m)| (m.id, i as u32)));
+                pass.views.bindings.retain(|id, _| index.contains_key(id));
+            } else {
+                pass.views.bindings.retain(|id, _| {
+                    index
+                        .get(id)
+                        .is_some_and(|&slot| pass.slots.keep[slot as usize])
+                });
+            }
+        }
         // A host callback can replace or append snapshot rows by identity.
         // Start the next vehicle from the live list after such a rebuild.
         if pass.slots.positions.is_some() {

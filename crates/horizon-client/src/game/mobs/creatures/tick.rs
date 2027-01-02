@@ -167,8 +167,8 @@ impl Game<'_> {
                 }
             }
         }
-        let before_ids: horizon_client::fast_hash::FxHashSet<u32> =
-            self.mobs.iter().map(|m| m.id).collect();
+        let mut before_ids = std::mem::take(&mut self.creatures.live_ids);
+        before_ids.extend(self.mobs.iter().map(|m| m.id));
         self.vehicles_ticking(false);
         let result = (|| -> Result<horizon_client::fast_hash::FxHashSet<u32>> {
             self.settle_hurt_teleports()?;
@@ -184,6 +184,8 @@ impl Game<'_> {
                 self.creatures.spawned_during_pre_tick.insert(m.id);
             }
         }
+        before_ids.clear();
+        self.creatures.live_ids = before_ids;
         let ran = result?;
         self.creatures
             .pre_ticked_mobs
@@ -475,11 +477,6 @@ impl Game<'_> {
         if let Some(host) = self.lan.as_mut()
             && (!guests.is_empty() || !bindings.is_empty())
         {
-            // A set: a scan of every mob for each binding is quadratic, and a
-            // server's loaded mobs run into the thousands.
-            let live: horizon_client::fast_hash::FxHashSet<u32> =
-                mobs.iter().map(|m| m.id).collect();
-            bindings.retain(|id, _| live.contains(id));
             host.mob_players = bindings;
         }
         // The mobs added during the tick (into the emptied `self.mobs`) go after the ticked ones,
@@ -616,18 +613,21 @@ impl Game<'_> {
         // so rebuild when its callback changes the list.
         // No death means no callback or membership lookup needs the live set.
         if !dead.is_empty() {
-            let mut live: horizon_client::fast_hash::FxHashSet<u32> =
-                self.mobs.iter().map(|m| m.id).collect();
+            let mut live = std::mem::take(&mut self.creatures.live_ids);
+            live.extend(self.mobs.iter().map(|m| m.id));
             for m in dead {
                 let before = self.mobs.len();
                 self.mob_died(&m);
                 if self.mobs.len() != before {
-                    live = self.mobs.iter().map(|m| m.id).collect();
+                    live.clear();
+                    live.extend(self.mobs.iter().map(|m| m.id));
                 }
                 if !live.contains(&m.id) {
                     self.last_hurt_by_player.remove(&m.id);
                 }
             }
+            live.clear();
+            self.creatures.live_ids = live;
         }
         let mut fuse_corpses = Vec::new();
         for mut m in corpses {
