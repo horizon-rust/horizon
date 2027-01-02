@@ -140,3 +140,42 @@ fn a_pearl_thrown_through_a_ghast_fireball_strikes_it() {
         other => panic!("the pearl flew through the fireball: {other:?}"),
     }
 }
+
+/// A snowball whose way a ghast's fireball crosses is spent on that fireball:
+/// `Projectile.hitTargetOrDeflectSelf` asks every projectile for the pickable
+/// ones it meets, not only a pearl or an arrow, where a snowball used to fly
+/// through one.
+#[test]
+#[ignore = "daily"]
+fn a_snowball_is_spent_on_a_ghast_fireball_in_its_way() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
+        let at = Vec3::new(0.5, 64.5, 0.5);
+        let fireball = Projectile::fireball(
+            ProjectileKind::LargeFireball { power: 1 },
+            at,
+            None,
+            [0.0, 0.0, 0.0],
+        );
+        game.spawn_mob_projectile(fireball);
+        let fireball_id = game.creatures.projectiles.last().unwrap().id;
+        game.spawn_mob_projectile(Projectile::new(ProjectileKind::Snowball, at, None));
+        let snowball_id = game.creatures.projectiles.last().unwrap().id;
+
+        game.tick_projectiles_now().unwrap();
+
+        let ids: Vec<u32> = game.creatures.projectiles.iter().map(|p| p.id).collect();
+        assert!(
+            !ids.contains(&snowball_id),
+            "the snowball flew through the fireball: {ids:?}"
+        );
+        assert!(
+            ids.contains(&fireball_id),
+            "a snowball does not destroy the fireball it turns: {ids:?}"
+        );
+    });
+}
