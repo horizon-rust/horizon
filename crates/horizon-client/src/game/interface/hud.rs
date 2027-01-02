@@ -346,7 +346,11 @@ impl Game<'_> {
             let indicator = if self.pvp_hides_attack_indicator() {
                 0
             } else {
-                self.settings.attack_indicator
+                // Where fingers aim there is no crosshair to have it.
+                horizon_client_ui::touch::attack_indicator(
+                    self.settings.attack_indicator,
+                    !self.touch_hides_crosshair(),
+                )
             };
             let delay = horizon_client::attack_strength::delay(self.main_hand_attack_speed());
             let strength = self.hand_strength.scale(0.0, self.main_hand_attack_speed());
@@ -354,6 +358,7 @@ impl Game<'_> {
             // Hud.extractCrosshair: a spectator only sees it over something to open.
             if self.camera_type.is_first_person()
                 && (!spectator || self.spectator_crosshair())
+                && !self.touch_hides_crosshair()
                 && !self.debug_crosshair()
                 && !self.overlay_holds_view()
             {

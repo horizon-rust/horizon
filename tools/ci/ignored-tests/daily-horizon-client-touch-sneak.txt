@@ -1,2 +1,6 @@
 # Touch sneak with the controller's Toggle Sneak on, on a Game with prepared resources.
 horizon-client game::pad::parity_tests::a_touch_sneak_tap_lets_go_with_the_pads_toggle_sneak_on lib daily resources
+# The touch joystick beside a controller, and where a tap aims.
+horizon-client game::android_touch::tests::the_joystick_on_the_screen_is_no_controller lib daily resources
+horizon-client game::android_touch::tests::a_tap_aims_where_the_finger_is_until_its_tick lib daily resources
+horizon-client game::android_touch::tests::turning_the_phone_turns_the_view_while_playing lib daily resources

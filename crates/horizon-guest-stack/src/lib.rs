@@ -373,6 +373,7 @@ const REQUIRED: usize = GUEST_STACK_BYTES + HOST_HEADROOM;
 /// stack: `check_current` keeps it.
 #[cfg(any(
     target_os = "linux",
+    target_os = "android",
     target_os = "freebsd",
     target_vendor = "apple",
     windows
@@ -396,13 +397,14 @@ fn below(frame: usize, room: usize, refusal: Measured) -> Measured {
 }
 
 /// A refusal where nothing could be measured: the reason, and the requirement.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn unmeasured(why: &str) -> Measured {
     refuse(format!("{why}; needs {} KiB", REQUIRED / 1024))
 }
 
 #[cfg(any(
     target_os = "linux",
+    target_os = "android",
     target_os = "freebsd",
     target_vendor = "apple",
     windows
@@ -470,6 +472,11 @@ fn inspect(frame: usize) -> Measured {
             }
             Some(false) => {}
         }
+    }
+    // Android's main thread is the app's own, which never enters a guest: every thread that does
+    // is one the game started.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
         let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
         // SAFETY: pthread_self is live and attr is writable. Destroy only on success.
         unsafe {
@@ -595,6 +602,7 @@ fn inspect(frame: usize) -> Measured {
     }
     #[cfg(not(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "freebsd",
         target_vendor = "apple",
         windows
@@ -605,6 +613,7 @@ fn inspect(frame: usize) -> Measured {
     ));
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "freebsd",
         target_vendor = "apple",
         windows

@@ -189,6 +189,34 @@ fn a_tap_aims_where_it_lands_and_a_drag_only_turns() {
 }
 
 #[test]
+fn each_of_two_quick_taps_aims_where_it_landed() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    for (id, at) in [(1, [0.6, 0.4]), (2, [0.3, 0.5])] {
+        t.update(id, at, true, false);
+        t.update(id, at, false, true);
+    }
+    t.poll_state();
+    assert_eq!((t.take_tap(), t.aim), (Some(false), Some([0.6, 0.4])));
+    // The tick that acts on the first one hasn't come yet.
+    t.hold_taps = true;
+    t.poll_state();
+    assert_eq!(t.take_tap(), None);
+    t.hold_taps = false;
+    t.poll_state();
+    assert_eq!((t.take_tap(), t.aim), (Some(false), Some([0.3, 0.5])));
+}
+
+#[test]
+fn a_shortcut_goes_by_where_the_finger_lifts() {
+    let mut t = TouchControls::default();
+    let pause = t.placement(Control::Pause).center;
+    t.update(1, pause, true, false);
+    t.update(1, [0.5, 0.5], false, true);
+    assert!(!t.poll_state().held(Button::Start));
+}
+
+#[test]
 fn the_attack_button_can_turn_the_camera_while_mining() {
     for enabled in [true, false] {
         let mut t = TouchControls::default();
@@ -282,4 +310,68 @@ fn the_marker_follows_a_look_finger_only_in_tap_schemes() {
     t.settings.mode = Mode::Crosshair;
     t.update(1, [0.6, 0.4], true, false);
     assert_eq!(t.pointer(), None);
+}
+
+/// The shortcuts are at the top edge, where camera drags and the system's swipes start.
+#[test]
+fn shortcuts_act_only_when_the_finger_lifts_on_their_button() {
+    for control in [
+        Control::Debug,
+        Control::Chat,
+        Control::Pause,
+        Control::Settings,
+        Control::Perspective,
+    ] {
+        let acted = |t: &mut TouchControls| {
+            let paused = t.poll_state().held(Button::Start);
+            [
+                (Control::Debug, t.debug_requested),
+                (Control::Chat, t.chat_requested),
+                (Control::Pause, paused),
+                (Control::Settings, t.settings_requested),
+                (Control::Perspective, t.perspective_requested),
+            ]
+            .into_iter()
+            .filter_map(|(c, on)| on.then_some(c as usize))
+            .collect::<Vec<_>>()
+        };
+        let mut t = TouchControls::default();
+        let at = t.settings.placement(control).center;
+        t.update(1, at, true, false);
+        t.update(1, [at[0], 0.5], false, false);
+        t.update(1, [at[0], 0.5], false, true);
+        assert!(acted(&mut t).is_empty(), "dragged off");
+        t.update(2, at, true, false);
+        t.cancel(2);
+        assert!(acted(&mut t).is_empty(), "taken by the system");
+        t.update(3, at, true, false);
+        assert!(acted(&mut t).is_empty(), "still held");
+        t.update(3, at, false, true);
+        assert_eq!(acted(&mut t), [control as usize]);
+    }
+}
+
+#[test]
+fn a_drag_known_only_as_the_finger_lifts_is_no_tap() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    t.update(1, [0.6, 0.4], true, false);
+    t.update(1, [0.8, 0.4], false, true);
+    t.poll_state();
+    assert_eq!(t.take_tap(), None);
+}
+
+#[test]
+fn a_tap_beside_a_hold_aims_where_it_landed() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    t.update(1, [0.7, 0.4], true, false);
+    age(&mut t, 1, 400);
+    t.update(2, [0.4, 0.3], true, false);
+    t.update(2, [0.4, 0.3], false, true);
+    t.poll_state();
+    assert_eq!(t.aim, Some([0.4, 0.3]));
+    assert_eq!(t.take_tap(), Some(false));
+    t.poll_state();
+    assert_eq!(t.aim, Some([0.7, 0.4]));
 }

@@ -2,10 +2,14 @@
 //! field through the same sinks the keyboard and `horizon-ctl type` use.
 //! The window only asks the OS for an input method while such a field has
 //! focus, so movement keys keep arriving as plain key events.
-use super::{Game, Screen, books::BookScreen, editor_overlay::EditorOverlay};
+use super::event_loop::EventLoopCtl;
+use super::{
+    Game, Screen, books::BookScreen, editor_overlay::EditorOverlay, text_entry::TextEntry,
+};
 use horizon_client::{
     hud::HudBatch,
     preedit::{self, PreeditEvent},
+    typing::{self, Typed},
 };
 
 impl Game<'_> {
@@ -46,10 +50,13 @@ impl Game<'_> {
     }
 
     /// Allow the input method only while a text box has focus.
-    pub(super) fn sync_ime(&mut self) {
+    pub(super) fn sync_ime(&mut self, event_loop: &dyn EventLoopCtl) {
+        self.platform_typed(event_loop);
         // While the on-screen keyboard is up it is the keyboard: the system
         // input method stays off, so the two never stack (part 9b).
         let want = self.text_field_focused() && self.pad.menu.osk.is_none();
+        #[cfg(target_os = "android")]
+        let want = want && self.touch_wants_keyboard();
         // ios: while a controller plays, its own on-screen keyboard types and the system one
         // stays away; a finger on the screen takes over from the pad and brings it up.
         #[cfg(target_os = "ios")]
@@ -57,7 +64,9 @@ impl Game<'_> {
         if want != self.ime_allowed
             && let Some(window) = &self.window
         {
-            window.set_ime_allowed(want);
+            if !typing::show(want) {
+                window.set_ime_allowed(want);
+            }
             self.ime_allowed = want;
             // The field lost the focus (or a new one took it): the composition
             // and the candidate window's place belong to the old one.
@@ -65,6 +74,53 @@ impl Game<'_> {
             if !want {
                 preedit::reset();
             }
+        }
+    }
+
+    /// What the platform's own keyboard typed since the last frame, or before a touch or a key that
+    /// may give another box the focus ([`typing`]). Without a text box it goes nowhere: the one it
+    /// was for has closed.
+    pub(super) fn platform_typed(&mut self, event_loop: &dyn EventLoopCtl) {
+        for typed in typing::take() {
+            if !self.text_field_focused() {
+                continue;
+            }
+            match typed {
+                Typed::Text(text) => self.ime_commit(&text),
+                Typed::Backspace => {
+                    self.text_entry(TextEntry::Backspace);
+                }
+                Typed::Enter if self.title_takes_enter() => self.title_enter(event_loop),
+                Typed::Enter => {
+                    self.text_entry(TextEntry::Enter);
+                }
+            }
+        }
+    }
+
+    /// Whether nothing lies over the title screen that has its text box.
+    fn title_takes_enter(&mut self) -> bool {
+        self.title_input_active()
+            && !self.dialog_open()
+            && !self.prompt_open()
+            && self.active_editor_overlay().is_none()
+            && !self.pad_mod_field_focused()
+            && !self.mod_browser_typing()
+    }
+
+    /// Enter on a title screen, as the keyboard's: it joins, creates or renames.
+    fn title_enter(&mut self, event_loop: &dyn EventLoopCtl) {
+        let size = self.gui_size();
+        let Some(title) = self.title.as_mut() else {
+            return;
+        };
+        let (action, sound) = title.confirm_key_size(size);
+        self.save_title_options();
+        if sound {
+            self.audio.play_button_click();
+        }
+        if let Err(e) = self.title_action(event_loop, action) {
+            log::warn!("Horizon: on-screen keyboard: {e}");
         }
     }
 

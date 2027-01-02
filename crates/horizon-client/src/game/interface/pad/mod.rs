@@ -182,7 +182,7 @@ mod guide;
 #[cfg(feature = "controllers")]
 mod hardware;
 #[cfg(test)]
-mod parity_tests;
+pub(super) mod parity_tests;
 mod radial_play;
 #[cfg(test)]
 mod source_tests;
@@ -268,7 +268,7 @@ impl<Id: Copy + Eq> Played<Id> {
 #[cfg(not(feature = "controllers"))]
 mod hardware {
     use super::{super::Game, Pads};
-    use horizon_client::gamepad::{PadState, Pulse, Rumble};
+    use horizon_client::gamepad::{PadState, Pulse, Rumble, platform};
     use serde_json::{Value, json};
 
     impl Pads {
@@ -328,7 +328,12 @@ mod hardware {
         pub(super) fn pad_output_off(&mut self) {}
         pub(super) fn pad_output_frame(&mut self) {}
         pub(in crate::game) fn pad_close_output(&mut self) {}
-        pub(super) fn pad_vibrate(&mut self, _: Rumble, _: Pulse) {}
+        /// Through the platform, where it can: the controller, or the phone that is played by touch.
+        pub(super) fn pad_vibrate(&mut self, _: Rumble, pulse: Pulse) {
+            let c = &self.settings.controller;
+            let pulse = pulse.scaled(c.vibration_strength, c.impulse_strength);
+            platform::vibrate(pulse, self.pad.in_use);
+        }
         pub(super) fn pad_devices_status(&self) -> Value {
             json!({ "backend": false, "controllers": [] })
         }
@@ -605,7 +610,8 @@ impl Game<'_> {
             self.touch_yield();
         }
         let touch_state = self.touch_poll_state();
-        let mut state = hardware.merge(&self.pad.injected).merge(&touch_state);
+        let pads = hardware.merge(&self.pad.injected);
+        let mut state = pads.merge(&touch_state);
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }
@@ -624,7 +630,8 @@ impl Game<'_> {
             }
             return;
         }
-        let mut activity = self.pad.activity.observe(&state, &self.settings.controller);
+        // The on-screen joystick is no pad: moving it must not bring up the pad's glyphs and focus.
+        let mut activity = self.pad.activity.observe(&pads, &self.settings.controller);
         for (i, (stick, deadzone)) in [
             (&mut state.left, self.settings.controller.move_deadzone),
             (&mut state.right, self.settings.controller.look_deadzone),
@@ -637,7 +644,7 @@ impl Game<'_> {
             if self.pad.blocked_sticks[i].blocks(*stick, held) || !self.pad_focused() {
                 *stick = [0.0; 2];
                 self.pad.peaks[i] = [0.0; 2];
-            } else if was_blocked && held {
+            } else if was_blocked && held && [pads.left, pads.right][i] != [0.0; 2] {
                 // A fresh push can clear the block before Activity sees enough
                 // movement from its own last sample. Reclaim the pointer now.
                 activity = true;
@@ -1267,10 +1274,12 @@ impl Game<'_> {
     }
 
     /// Vibrate the active pad, when vibration is on and the pad is the one
-    /// playing (a pad lying idle while the mouse plays stays still).
+    /// playing (a pad lying idle while the mouse plays stays still). A touched
+    /// screen is the pad of who plays on it.
     pub(super) fn pad_rumble(&mut self, rumble: Rumble) {
         let settings = &self.settings.controller;
-        if !settings.enabled || !settings.vibration || !self.pad.in_use {
+        let playing = settings.enabled && self.pad.in_use || self.touch_play_active();
+        if !settings.vibration || !playing {
             return;
         }
         // Bedrock's own switch, off for a player who doesn't want every block to tick. It

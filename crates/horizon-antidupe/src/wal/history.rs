@@ -16,10 +16,25 @@ pub(super) fn archive(dir: &Path, generation: u64) -> io::Result<()> {
     let history = dir.join("history");
     fs::create_dir_all(&history)?;
     sync_dir(dir)?;
-    match fs::hard_link(
-        dir.join(WAL_FILE),
-        history.join(format!("{generation}.wal")),
-    ) {
+    let kept = history.join(format!("{generation}.wal"));
+    // The log stays where it is, and Android has no links: there a whole copy takes the name.
+    #[cfg(target_os = "android")]
+    let kept = if kept.try_exists()? {
+        // Archived before a crash that came ahead of the new log.
+        Ok(())
+    } else {
+        let copy = history.join(format!("{generation}.wal.tmp"));
+        let kept = fs::copy(dir.join(WAL_FILE), &copy)
+            .and_then(|_| fs::File::open(&copy)?.sync_all())
+            .and_then(|()| horizon_core::publish::publish_new(&copy, &kept));
+        if kept.is_err() {
+            let _ = fs::remove_file(&copy);
+        }
+        kept
+    };
+    #[cfg(not(target_os = "android"))]
+    let kept = fs::hard_link(dir.join(WAL_FILE), kept);
+    match kept {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err),

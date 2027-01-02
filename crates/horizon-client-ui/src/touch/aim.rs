@@ -46,20 +46,23 @@ pub fn item_uses_on_tap(item: &str) -> bool {
 /// Items that are aimed rather than pointed at a block: while one is held, the
 /// tap schemes show the crosshair and shoot along it.
 pub fn projectile_crosshair(item: &str) -> bool {
-    matches!(
-        item,
-        "minecraft:bow"
-            | "minecraft:crossbow"
-            | "minecraft:trident"
-            | "minecraft:snowball"
-            | "minecraft:egg"
-            | "minecraft:ender_pearl"
-            | "minecraft:experience_bottle"
-            | "minecraft:splash_potion"
-            | "minecraft:lingering_potion"
-            | "minecraft:wind_charge"
-            | "minecraft:fishing_rod"
-    )
+    // A spear's stab goes along the view, whatever the tap was on.
+    item.strip_prefix("minecraft:")
+        .is_some_and(|id| id.ends_with("_spear"))
+        || matches!(
+            item,
+            "minecraft:bow"
+                | "minecraft:crossbow"
+                | "minecraft:trident"
+                | "minecraft:snowball"
+                | "minecraft:egg"
+                | "minecraft:ender_pearl"
+                | "minecraft:experience_bottle"
+                | "minecraft:splash_potion"
+                | "minecraft:lingering_potion"
+                | "minecraft:wind_charge"
+                | "minecraft:fishing_rod"
+        )
 }
 
 /// The camera turn in degrees (yaw, pitch) for a drag of `delta`, normalized to
@@ -166,6 +169,8 @@ mod tests {
             "egg",
             "wind_charge",
             "trident",
+            "wooden_spear",
+            "netherite_spear",
         ] {
             let id = format!("minecraft:{id}");
             assert!(!item_uses_on_tap(&id), "{id}");

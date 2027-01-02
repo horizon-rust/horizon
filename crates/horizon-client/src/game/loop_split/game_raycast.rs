@@ -264,9 +264,15 @@ impl Game<'_> {
         if let Some(e) = self.spectated_camera_snapshot() {
             let [x, y, z] = e.position;
             let eye = [x, y + f64::from(e.eye_height), z];
-            return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
+            let look = self
+                .touch_aim()
+                .unwrap_or_else(|| pick_view_vector(e.y_rot, e.x_rot));
+            return Some((eye, look));
         }
-        Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
+        let look = self
+            .touch_aim()
+            .unwrap_or_else(|| pick_view_vector(self.yaw, self.pitch));
+        Some((self.eye_position()?, look))
     }
     /// `Player.blockInteractionRange`: the block pick's and mining's reach.
     pub(super) fn reach(&self) -> f64 {

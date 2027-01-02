@@ -189,8 +189,8 @@ impl TouchControls {
         self.sprint_latched = false;
         self.pending = Default::default();
         self.aim = None;
-        self.tap_aim = None;
-        self.pending_tap = None;
+        self.taps.clear();
+        self.tap = None;
         self.last_marker = None;
         self.holding = false;
         self.holding_use = false;

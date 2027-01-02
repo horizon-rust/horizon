@@ -3,7 +3,7 @@
 //! `PadState` the pad path already merges; the built-in buttons fire
 //! their labeled actions directly, so controller rebindings cannot
 //! rename them, and pause is Escape. Camera drags turn through
-//! `look_turn`, hotbar taps select a slot, and custom buttons, the player's from `horizon-touch.json` and mods'
+//! `look_turn`, as the phone's own turning does (`tilt`), hotbar taps select a slot, and custom buttons, the player's from `horizon-touch.json` and mods'
 //! through the merged feed, drain as key and action tokens.
 //!
 //! Last device wins: a touch press makes touch the active input and the
@@ -11,15 +11,19 @@
 //! next touch. Nothing draws before the first touch (the seen latch), so a
 //! desktop with no touch surface sees no change.
 //!
-//! Out of this slice, named gaps: world tap
-//! and hold schemes (the crosshair scheme is forced, tap schemes wait),
-//! the layout editor (6a/6b/11c), aux keys and touch keyboard (9b), and
-//! gyro aim (12).
+//! In the tap schemes (`Mode`, `horizon-touch.json`) a finger on the world is
+//! the aim: a short tap attacks the entity under it, or else uses the held
+//! item or the block there, and a hold mines, or eats or draws a bow. `Game::aim`
+//! asks [`Game::touch_aim`], so every pick follows the finger; the view
+//! itself does not turn. In third person the crosshair's buttons come back.
+//!
+//! Out of this slice, named gaps: the layout editor in the game (6a/6b/11c;
+//! the Android app has one), and aux keys and touch keyboard (9b).
 use super::{Game, Screen};
 use horizon_client::actions::Action;
 use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
-use horizon_client_ui::touch::{TouchControls, projectile_crosshair};
+use horizon_client_ui::touch::{TouchControls, projectile_crosshair, screen_direction};
 #[cfg(target_os = "android")]
 use horizon_client_ui::touch::{camera_delta, hotbar_slot};
 use std::collections::HashMap;
@@ -50,6 +54,11 @@ pub(super) struct PlayTouch {
     /// this one finger's release would remove another's hold.
     keys: HashMap<KeyCode, usize>,
     mouse: [usize; 2],
+    /// Where the finger on the world points, as a direction from the eyes.
+    aim: Option<[f64; 3]>,
+    /// The tick a short world tap came in: its aim stays until that tick's
+    /// clicks have acted on it.
+    tapped: Option<u64>,
 }
 
 /// The labeled action each built-in touch button fires, whatever the
@@ -127,13 +136,9 @@ impl Game<'_> {
     /// persisted. Recomputed on each use so rebinds and newly registered
     /// mod buttons are picked up without a refresh hook of our own.
     fn touch_refresh(&mut self, size: [u32; 2]) {
-        let mut settings = self.merged_touch_settings();
-        // World tap and hold schemes are a later parity step: force the
-        // crosshair scheme so a saved tap layout cannot fire world actions
-        // this wiring does not aim.
-        settings.crosshair_gestures = false;
-        self.touch_play.controls.settings = settings;
-        self.touch_play.controls.force_crosshair = true;
+        self.touch_play.controls.settings = self.merged_touch_settings();
+        // What a finger covers in third person is not what the eyes see.
+        self.touch_play.controls.force_crosshair = !self.camera_type.is_first_person();
         self.touch_play.controls.viewport(size[0], size[1]);
     }
 
@@ -175,6 +180,15 @@ impl Game<'_> {
             self.touch_play.controls.ignore(touch.id);
             return;
         }
+        if touch.phase == TouchPhase::Cancelled {
+            self.touch_play.controls.cancel(touch.id);
+            return;
+        }
+        if touch.phase == TouchPhase::Started {
+            // What a hold does is settled as the finger lands, maybe right after another slot
+            // was picked.
+            self.touch_sync_flags();
+        }
         let (started, ended) = match touch.phase {
             TouchPhase::Started => (true, false),
             TouchPhase::Moved => (false, false),
@@ -200,6 +214,8 @@ impl Game<'_> {
             && self.screen == Screen::Playing
             && !self.screen_over_playing()
             && self.player.is_some();
+        // Taken on a screen too: how the phone moved meanwhile must not turn the view after it.
+        let [yaw, pitch] = horizon_client::tilt::take();
         if !self.touch_play_active()
             || !playing
             || !self.focused
@@ -214,11 +230,38 @@ impl Game<'_> {
         let size = self.play_touch_surface();
         self.touch_refresh(size);
         self.touch_sync_flags();
+        if [yaw, pitch] != [0.0; 2] {
+            self.look_turn(yaw / 0.15, pitch / 0.15);
+        }
+        if self
+            .touch_play
+            .tapped
+            .is_some_and(|tick| tick != self.ticks)
+        {
+            self.touch_play.tapped = None;
+        }
+        // One tap a tick, so that each acts where it landed: the next one waits.
+        self.touch_play.controls.hold_taps = self.touch_play.tapped.is_some();
         let state = self.touch_play.controls.poll_state();
-        // World taps are out of this slice; never let one queue up.
-        let _ = self.touch_play.controls.take_tap();
+        let tapped = self.touch_play.controls.take_tap().is_some();
+        // A tap still waiting for its tick keeps its aim, whatever finger comes next.
+        if tapped || self.touch_play.tapped.is_none() {
+            let point = self.touch_play.controls.aim;
+            self.touch_play.aim = point.and_then(|point| self.touch_direction(point, size));
+        }
         self.touch_drain();
         self.touch_dispatch_buttons(&state);
+        if tapped {
+            self.touch_play.tapped = Some(self.ticks);
+            let action = if self.crosshair_entity(true).is_some() {
+                "key.attack"
+            } else {
+                "key.use"
+            };
+            // The press is a click that waits for the tick; nothing stays held.
+            self.touch_action(action, true);
+            self.touch_action(action, false);
+        }
         // Only the axes join the pad merge: the buttons already fired
         // their labeled actions above, so controller rebindings cannot
         // rename them and a held finger is not a held controller button.
@@ -227,6 +270,36 @@ impl Game<'_> {
             right: state.right,
             ..PadState::default()
         }
+    }
+
+    /// Where a finger on the world aims, in place of the view's middle.
+    pub(in crate::game) fn touch_aim(&self) -> Option<[f64; 3]> {
+        self.touch_play.aim.filter(|_| self.touch_play_active())
+    }
+
+    /// Whether fingers aim, so that no crosshair shows.
+    pub(in crate::game) fn touch_hides_crosshair(&self) -> bool {
+        let controls = &self.touch_play.controls;
+        self.touch_play_active() && !controls.crosshair() && !controls.projectile_crosshair
+    }
+
+    /// The direction from the eyes through `point` (0..1 of the surface); none for the middle,
+    /// where the view itself points, unless a finger there is what aims.
+    fn touch_direction(&self, point: [f32; 2], size: [u32; 2]) -> Option<[f64; 3]> {
+        if point == [0.5, 0.5] && !self.touch_hides_crosshair() {
+            return None;
+        }
+        let (yaw, pitch) = self
+            .spectated_camera_snapshot()
+            .map_or((self.yaw, self.pitch), |e| (e.y_rot, e.x_rot));
+        let view = |pitch: f32| {
+            let v = horizon_world::view_direction::view_vector(pitch, yaw);
+            [v.x, v.y, v.z]
+        };
+        let fov = self.fov_degrees(1.0, self.eye_position()?);
+        let aspect = f64::from(size[0].max(1)) / f64::from(size[1].max(1));
+        let (forward, up) = (view(pitch), view(pitch - 90.0));
+        Some(screen_direction(forward, up, point, aspect, f64::from(fov)))
     }
 
     /// Whether a touch button, built-in or custom, holds `action` now.
@@ -388,6 +461,8 @@ impl Game<'_> {
         // before clearing left those releases to be discarded by the
         // next poll, sticking the key.
         self.touch_play.controls.clear();
+        self.touch_play.aim = None;
+        self.touch_play.tapped = None;
         self.touch_drain();
         self.touch_dispatch_buttons(&PadState::default());
         self.touch_cancel_jump();
@@ -412,6 +487,7 @@ impl Game<'_> {
 
     /// The live facts the controls draw and hit-test by.
     fn touch_sync_flags(&mut self) {
+        let break_progress = self.mining.as_ref().map_or(0.0, |m| m.progress);
         let stack = self.inventory.get(self.selected).and_then(Option::as_ref);
         let held = stack.map(|s| &*s.item);
         let shield = held == Some("minecraft:shield")
@@ -435,6 +511,7 @@ impl Game<'_> {
         controls.auxiliary_only = false;
         controls.inventory_mode = false;
         controls.hold_uses_item = hold_uses_item;
+        controls.break_progress = break_progress;
     }
 
     /// Custom button tokens and the shortcut request flags, fired through
@@ -508,8 +585,82 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Game;
+    use super::super::pad::parity_tests::{NoEventLoop, playing};
     use super::{Button, PadState, TOUCH_BUTTONS, touch_button_down};
-    use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
+    use horizon_client::motion::PlayerMotion;
+    use horizon_client_ui::touch::{Mode, Settings, camera_delta, hotbar_slot};
+    use horizon_core::geometry::Vec3;
+
+    fn touching(test: impl FnOnce(&mut Game)) {
+        playing(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.touch_play.seen = true;
+            game.touch_play.active = true;
+            test(game);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn the_joystick_on_the_screen_is_no_controller() {
+        touching(|game| {
+            game.poll_pads(&NoEventLoop);
+            let controls = &mut game.touch_play.controls;
+            controls.update(1, [0.13, 0.76], true, false);
+            controls.update(1, [0.13, 0.64], false, false);
+            game.poll_pads(&NoEventLoop);
+            assert!(game.pad.state.left[1] > 0.5, "the finger walks forwards");
+            assert!(!game.pad.in_use, "but no controller's buttons show");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_tap_aims_where_the_finger_is_until_its_tick() {
+        touching(|game| {
+            game.touch_settings.mode = Mode::Tap;
+            (game.yaw, game.pitch) = (0.0, 0.0);
+            // The field of view opens from nothing over the first ticks.
+            for _ in 0..20 {
+                game.tick_fov();
+            }
+            game.poll_pads(&NoEventLoop);
+            assert!(game.touch_hides_crosshair());
+            // Right of the middle and below it. Facing south, right is west.
+            let controls = &mut game.touch_play.controls;
+            controls.update(1, [0.6, 0.6], true, false);
+            controls.update(1, [0.6, 0.6], false, true);
+            game.poll_pads(&NoEventLoop);
+            let [x, y, z] = game.aim().unwrap().1;
+            assert!(x < -0.05 && y < -0.05 && z > 0.9, "{x} {y} {z}");
+            game.poll_pads(&NoEventLoop);
+            assert!(game.touch_aim().is_some(), "the tick has yet to act on it");
+            game.ticks += 1;
+            game.poll_pads(&NoEventLoop);
+            assert_eq!(game.touch_aim(), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn turning_the_phone_turns_the_view_while_playing() {
+        touching(|game| {
+            (game.yaw, game.pitch) = (0.0, 0.0);
+            horizon_client::tilt::turn(20.0, 10.0);
+            horizon_client::tilt::turn(10.0, 5.0);
+            game.poll_pads(&NoEventLoop);
+            assert!((game.yaw - 30.0).abs() < 0.01, "{}", game.yaw);
+            assert!((game.pitch - 15.0).abs() < 0.01, "{}", game.pitch);
+            // Moved with a screen open: the view stays, then and after it.
+            game.screen = super::Screen::Chat;
+            horizon_client::tilt::turn(40.0, 0.0);
+            game.poll_pads(&NoEventLoop);
+            game.screen = super::Screen::Playing;
+            game.poll_pads(&NoEventLoop);
+            assert!((game.yaw - 30.0).abs() < 0.01, "{}", game.yaw);
+        });
+    }
 
     #[test]
     fn camera_degrees_convert_to_turn_units() {

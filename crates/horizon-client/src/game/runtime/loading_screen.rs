@@ -44,7 +44,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
     #[cfg(target_os = "macos")]
     app_nap::keep_away();
     let mut app = app_hook::app_for(game);
-    let result = EventLoop::new()?.run_app(&mut app);
+    let result = event_loop::window_loop()?.run_app(&mut app);
     game = app.into_game();
     narrator::stop();
     leave_fullscreen_after(&result, &mut game.settings);
@@ -426,6 +426,8 @@ impl Loading {
             horizon_client::window::minimize_on_focus_lost(window);
         }
         follow_keymap(&mut event);
+        #[cfg(target_os = "android")]
+        let event = window_handler::back_as_escape(event);
         if let Err(error) = self.menu_event(event_loop, event) {
             self.error = Some(error);
             stop_for_error(event_loop);

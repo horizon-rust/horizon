@@ -20,4 +20,6 @@ pub mod modifiers;
 pub mod mouse;
 pub mod radial;
 pub mod snap;
+pub mod tilt;
+pub mod typing;
 pub mod window;

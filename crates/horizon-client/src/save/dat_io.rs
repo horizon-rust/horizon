@@ -160,9 +160,9 @@ pub fn set_aside_player_json(path: &Path) -> std::io::Result<PathBuf> {
         .and_then(|s| s.to_str())
         .ok_or_else(|| std::io::Error::other("invalid player file name"))?;
     let backup = path.with_file_name(format!("{stem}_corrupted_{}.json", backup_stamp()));
-    fs::hard_link(path, &backup)?;
+    horizon_core::publish::publish_new(path, &backup)?;
     sync_folder(path)?;
-    fs::remove_file(path)?;
+    horizon_core::publish::remove(path)?;
     Ok(backup)
 }
 
