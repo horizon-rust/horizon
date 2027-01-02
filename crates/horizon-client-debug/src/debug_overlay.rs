@@ -497,14 +497,9 @@ pub struct ProcessMemory {
 }
 
 impl ProcessMemory {
-    /// From `/proc/self/status` and `/proc/meminfo` on Linux, the process's
-    /// counters on Windows; `None` elsewhere.
+    /// From `horizon_threads::process_memory::usage()` (Linux, Android, Windows, macOS, and iOS;
+    /// `None` elsewhere). On iOS `used` is `phys_footprint` and `max` reflects the Jetsam limit.
     pub fn read() -> Option<Self> {
-        if cfg!(target_os = "linux") {
-            let status = std::fs::read_to_string("/proc/self/status").ok()?;
-            let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-            return Self::parse(&status, &meminfo);
-        }
         let [used, allocated, max] = horizon_threads::process_memory::usage()?;
         Some(Self {
             used,
@@ -512,6 +507,7 @@ impl ProcessMemory {
             max: max.max(1),
         })
     }
+    #[cfg(test)]
     fn parse(status: &str, meminfo: &str) -> Option<Self> {
         let kib = |text: &str, key: &str| -> Option<u64> {
             let line = text.lines().find(|l| l.starts_with(key))?;
@@ -911,6 +907,16 @@ mod tests {
             0 < m.used && m.used <= m.allocated && m.allocated <= m.max,
             "{m:?}"
         );
+        let mut d = Displayer::default();
+        MemoryMeter::default().report(&mut d);
+        assert_eq!(d.facts_of(Group::Memory).len(), 2);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    #[test]
+    fn the_memory_lines_show_on_unix() {
+        let m = ProcessMemory::read().expect("platform reports the process's memory");
+        assert!(0 < m.used && 0 < m.allocated && m.used <= m.max, "{m:?}");
         let mut d = Displayer::default();
         MemoryMeter::default().report(&mut d);
         assert_eq!(d.facts_of(Group::Memory).len(), 2);

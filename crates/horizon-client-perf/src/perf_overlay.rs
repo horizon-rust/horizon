@@ -11,7 +11,25 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 const HISTORY: usize = 160;
+const MEMORY_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+fn format_memory_line([used, _resident, max]: [u64; 3]) -> (StackStr<64>, u32) {
+    let used_mib = used / (1024 * 1024);
+    let max = max.max(1);
+    let max_mib = max / (1024 * 1024);
+    let pct = used.saturating_mul(100) / max;
+    let mut line = StackStr::<64>::new();
+    let _ = write!(line, "ram {used_mib}/{max_mib} MiB ({pct}%)");
+    let color = if pct >= 90 {
+        rgba(240, 90, 80, 255)
+    } else if pct >= 80 {
+        rgba(240, 200, 90, 255)
+    } else {
+        rgba(200, 200, 200, 255)
+    };
+    (line, color)
+}
 
 thread_local! {
     static OVERLAY_GLYPH_SCRATCH: RefCell<HudGlyphScratch> = RefCell::new(HudGlyphScratch::new());
@@ -139,8 +157,22 @@ pub struct FrameGraph {
     /// The resolution scale Dynamic Resolution has the world at, in percent, while it is on:
     /// the numbers above were measured at a resolution that moves.
     pub dynamic_scale: Option<u32>,
+    /// Cached `[used, resident, max]` process memory bytes, sampled at most twice a second
+    /// while the overlay is visible.
+    memory: Option<(Instant, Option<[u64; 3]>)>,
 }
 impl FrameGraph {
+    /// Sample process memory at most twice a second for the overlay's RAM line.
+    /// Call only when the overlay is visible so `Overlay::Off` has zero overhead.
+    pub fn refresh_memory(&mut self) {
+        let now = Instant::now();
+        if let Some((at, _)) = self.memory
+            && now.duration_since(at) < MEMORY_SAMPLE_INTERVAL
+        {
+            return;
+        }
+        self.memory = Some((now, horizon_threads::process_memory::usage()));
+    }
     /// One presented frame's times. `wait_ms`: the render thread blocked on the GPU or the
     /// display (acquiring, presenting, the submit thread), in the frame but in neither the
     /// CPU's time nor the GPU's. GPU timestamps arrive asynchronously, a frame or more
@@ -215,12 +247,16 @@ impl FrameGraph {
         });
         let times_width =
             time_widths.iter().map(|&(lw, _, sw)| lw + sw).sum::<f32>() + atlas.font.width(" ms");
-        let rows = lines.len() + 1;
+        let memory_line = self.memory.and_then(|(_, m)| m).map(format_memory_line);
+        let memory_width = memory_line
+            .as_ref()
+            .map_or(0.0, |(line, _)| atlas.font.width(line.as_str()));
+        let rows = lines.len() + 1 + usize::from(memory_line.is_some());
         let width = 120.0f32.max(
             lines
                 .iter()
                 .map(|l| atlas.font.width(l))
-                .fold(times_width, f32::max)
+                .fold(times_width.max(memory_width), f32::max)
                 + 6.0,
         );
         let x = batch.width - width - 2.0;
@@ -260,6 +296,17 @@ impl FrameGraph {
                 batch.text_with_scratch(atlas, value, tx - vw, y, grey, true, &mut scratch);
             }
             batch.text_with_scratch(atlas, " ms", tx, y, grey, true, &mut scratch);
+            if let Some((ref ram, color)) = memory_line {
+                batch.text_with_scratch(
+                    atlas,
+                    ram.as_str(),
+                    x + 3.0,
+                    y + 10.0,
+                    color,
+                    true,
+                    &mut scratch,
+                );
+            }
         });
         if mode != Overlay::Graph {
             return;
@@ -379,5 +426,19 @@ mod tests {
         clock.on_skipped(Some(NotDrawn::AcquireTimeout));
         assert_eq!(shown(&mut clock, 120_032), None);
         assert_eq!(shown(&mut clock, 120_048), Some(Duration::from_millis(16)));
+    }
+
+    #[test]
+    fn memory_line_formats_and_highlights_pressure() {
+        let mib = 1024 * 1024;
+        let (ok, ok_color) = format_memory_line([2048 * mib, 2200 * mib, 4096 * mib]);
+        assert_eq!(ok.as_str(), "ram 2048/4096 MiB (50%)");
+        assert_eq!(ok_color, rgba(200, 200, 200, 255));
+        let (warn, warn_color) = format_memory_line([3400 * mib, 3500 * mib, 4096 * mib]);
+        assert_eq!(warn.as_str(), "ram 3400/4096 MiB (83%)");
+        assert_eq!(warn_color, rgba(240, 200, 90, 255));
+        let (crit, crit_color) = format_memory_line([3800 * mib, 3900 * mib, 4096 * mib]);
+        assert_eq!(crit.as_str(), "ram 3800/4096 MiB (92%)");
+        assert_eq!(crit_color, rgba(240, 90, 80, 255));
     }
 }

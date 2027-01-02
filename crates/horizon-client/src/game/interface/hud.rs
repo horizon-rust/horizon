@@ -81,8 +81,11 @@ impl Game<'_> {
         // Gui.extractRenderState: the debug overlay comes after the screen
         // and the toasts, so it is over everything, menus included.
         self.draw_debug_overlay(batch, size);
-        self.frame_graph
-            .draw(self.settings.horizon.overlay, batch, &self.gui.atlas);
+        let overlay = self.settings.horizon.overlay;
+        if overlay != horizon_client_render::graphics::Overlay::Off {
+            self.frame_graph.refresh_memory();
+        }
+        self.frame_graph.draw(overlay, batch, &self.gui.atlas);
         self.draw_pad_over_hud(batch);
         #[cfg(target_os = "android")]
         self.draw_touch_controls(size, batch);
