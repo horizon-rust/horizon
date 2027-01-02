@@ -390,6 +390,40 @@ fn check_restart(name: &'static str) {
 }
 
 #[test]
+fn context_set_before_registration_is_kept_in_samples() {
+    const NAME: &str = "t-context-before-registration";
+    thread::spawn(|| {
+        set_tick(42);
+        set_span(7);
+        set_entity_type(3);
+        set_chunk(-4, 5);
+        set_block(6);
+        set_dim(8);
+        assert!(sampled_thread(NAME));
+        let state = REGISTRY
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.name == NAME)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            state.context(),
+            Context {
+                tick: 42,
+                span: 7,
+                entity_type: 3,
+                chunk: (-4, 5),
+                block: 6,
+                dim: 8,
+            }
+        );
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn final_drain_includes_a_producer_admitted_before_disarm() {
     const NAME: &str = "t-late-publish";
     on_registered_thread(NAME, || {
@@ -410,7 +444,7 @@ fn final_drain_includes_a_producer_admitted_before_disarm() {
         }
         let ring = state.ring().unwrap();
         let slot = ring.reserve(0).unwrap();
-        slot.write(TAG_TICK, 0, 17, Regs::default());
+        slot.write(TAG_TICK, 0, 17, Regs::default(), Context::default());
         ring.publish(&slot);
         drop(producer);
         assert_eq!(stop.join().unwrap(), [17]);
@@ -700,8 +734,10 @@ fn a_spinning_thread_has_wall_samples_that_are_running() {
 }
 
 /// Set in the child process `a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing` starts.
+#[cfg(target_os = "linux")]
 const ZERO_RT_TIME_CHILD: &str = "HORIZON_TEST_ZERO_RT_TIME_CHILD";
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "daily"]
 fn a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing() {

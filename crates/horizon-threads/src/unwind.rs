@@ -4,12 +4,18 @@
 pub const MAX_FRAMES: usize = 64;
 
 /// The interrupted registers; `lr` is the link register on aarch64 and 0 elsewhere.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    windows
+))]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Regs {
     pub(crate) pc: usize,
     pub(crate) fp: usize,
     pub(crate) sp: usize,
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) lr: usize,
 }
 
@@ -108,7 +114,23 @@ impl StackBounds {
         })
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    /// The calling thread's stack: its reserved range, of which everything above the stack pointer is committed.
+    #[cfg(windows)]
+    pub fn current() -> Option<Self> {
+        let (mut lo, mut hi) = (0, 0);
+        // SAFETY: both out-pointers are live locals.
+        unsafe {
+            windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits(&mut lo, &mut hi)
+        };
+        (hi > lo).then_some(Self { lo, hi })
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    )))]
     pub fn current() -> Option<Self> {
         None
     }
@@ -243,6 +265,21 @@ pub(crate) fn walk_native(regs: Regs, bounds: StackBounds, out: &mut [usize]) ->
         let at = (fp - base) / 8;
         Some((words[at], words[at + 1]))
     })
+}
+
+/// Whether frame records can be read from a thread the caller stopped: on Windows the sampler reads the threads it
+/// suspended itself, so nothing can deny it.
+#[cfg(windows)]
+pub(crate) fn native_reader_available() -> bool {
+    true
+}
+
+/// Writes the interrupted PC followed by return addresses, innermost first, of a thread the caller has suspended:
+/// its stack above `sp` stays put until it resumes, so the records are read directly.
+#[cfg(windows)]
+pub(crate) fn walk_native(regs: Regs, bounds: StackBounds, out: &mut [usize]) -> usize {
+    // SAFETY: the caller suspended the thread this snapshot came from and resumes it only after this returns.
+    unsafe { walk(regs.pc, regs.fp, regs.sp, bounds, out) }
 }
 
 /// The calling thread's frame pointer register.

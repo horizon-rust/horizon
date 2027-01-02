@@ -13,12 +13,14 @@ fn cpu_ns() -> u64 {
     sampler::thread_cpu_ns()
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn spin_fast(cpu_ms: u64) {
     spin(cpu_ms);
     black_box(0);
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn spin_slow(cpu_ms: u64) {
     spin(cpu_ms);
@@ -220,12 +222,14 @@ fn ticks_with_one_slow() {
         sampler::set_tick(tick);
         let started = cpu_ns();
         if tick == 4 {
-            spin_slow(120);
+            spin_slow(if cfg!(windows) { 220 } else { 120 });
         } else {
             spin_fast(8);
         }
         sampler::tick_end(cpu_ns() - started);
     }
+    // Keep the worker alive long enough for the writer's periodic drain to publish status on coarse timers.
+    thread::sleep(Duration::from_millis(120));
 }
 
 #[test]
@@ -343,21 +347,25 @@ fn a_wall_session_also_records_cpu_samples_without_mixing_them() {
     });
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn caller_a() {
     black_box(11u64);
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn caller_b() {
     black_box(22u64);
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn spin_fast_unit() {
     spin_fast(0);
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn spin_slow_unit() {
     spin_slow(0);
@@ -483,16 +491,13 @@ fn symbolizing_names_real_functions_and_leaks_no_path() {
         0x10,
     ];
     let symbols = symbolize(targets);
-    assert!(
-        symbols.frames(targets[0])[0]
-            .name
-            .ends_with("tests::spin_fast")
-    );
-    assert!(
-        symbols.frames(targets[1])[0]
-            .name
-            .ends_with("tests::spin_slow")
-    );
+    let (fast, slow) = if cfg!(windows) {
+        ("spin_fast", "spin_slow")
+    } else {
+        ("tests::spin_fast", "tests::spin_slow")
+    };
+    assert!(symbols.frames(targets[0])[0].name.ends_with(fast));
+    assert!(symbols.frames(targets[1])[0].name.ends_with(slow));
     assert_eq!(symbols.frames(0x10)[0].name, "[unmapped 0x10]");
     assert!(symbols.frames(0x99).is_empty());
     let secrets = [

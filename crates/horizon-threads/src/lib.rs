@@ -9,7 +9,11 @@ pub mod allocator_stats;
 #[cfg(target_os = "windows")]
 pub mod boot_paint;
 pub mod callgrind;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    all(windows, target_arch = "x86_64")
+))]
 #[path = "sampler/eh.rs"]
 mod eh;
 #[cfg(target_os = "macos")]
@@ -20,7 +24,8 @@ pub mod file_publish;
 pub mod heap_census;
 /// Which heap, that is which thread, holds the memory: measuring only (#19332).
 pub mod heap_owner;
-#[cfg(target_os = "linux")]
+/// The allocator samples allocations on Linux and Windows x86-64 while a capture runs (`heap_sample`).
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub mod heap_sample;
 pub mod jobs;
 pub mod memory_budget;
@@ -28,14 +33,18 @@ pub mod message_wait;
 #[cfg(windows)]
 pub mod process_job;
 pub mod process_memory;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub mod profile;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub mod sampler;
 pub mod server_core;
 pub mod sizing;
 pub mod stack_dump;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    all(windows, target_arch = "x86_64")
+))]
 #[path = "profile/symbols.rs"]
 mod symbols;
 /// Alt+Space and a bare Alt never open the window's system menu, as in GLFW.
@@ -368,36 +377,37 @@ pub fn chunk_decoder_current() -> bool {
     asked && favour_current()
 }
 
-/// The CPU time the calling thread has used, where only an OS call gives it
-/// precisely. Windows counts it exactly only in cycles of the time-stamp
-/// counter (`QueryThreadCycleTime`; `GetThreadTimes` moves in scheduler ticks
-/// of ~15.6 ms), so the counter's rate is measured once against the wall
-/// clock and cycles convert to time. `None` elsewhere: unix callers read
-/// `CLOCK_THREAD_CPUTIME_ID` themselves.
+/// The CPU time the calling thread has used, from Windows' `GetThreadTimes` (100 ns units). `None` elsewhere:
+/// unix callers read `CLOCK_THREAD_CPUTIME_ID` themselves.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn thread_cpu() -> Option<std::time::Duration> {
-    use std::{
-        sync::OnceLock,
-        time::{Duration, Instant},
-    };
-    use windows_sys::Win32::System::{
-        Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime,
-    };
-    // Time-stamp counter cycles per nanosecond.
-    static RATE: OnceLock<f64> = OnceLock::new();
-    let rate = *RATE.get_or_init(|| {
-        // SAFETY: RDTSC has no preconditions on x86_64.
-        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
-        let (wall, start) = (Instant::now(), tsc());
-        std::thread::sleep(Duration::from_millis(20));
-        (tsc() - start) as f64 / wall.elapsed().as_nanos() as f64
-    });
-    let mut cycles = 0;
-    // SAFETY: GetCurrentThread's pseudo handle needs no closing; a valid out pointer.
-    if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) } == 0 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+
+    let (mut creation, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: the pseudo handle is valid for the calling thread and all output pointers are live.
+    if unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
         return None;
     }
-    Some(Duration::from_nanos((cycles as f64 / rate) as u64))
+    let filetime =
+        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    Some(std::time::Duration::from_nanos(
+        (filetime(kernel) + filetime(user)) * 100,
+    ))
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -814,10 +824,16 @@ pub fn catch_stop_signals() {}
 /// World generation, meshing and the tick allocate and free small blocks on
 /// every worker at once; the system heaps serialise them (Windows' heap was
 /// 16% of a chunk's generation time), mimalloc keeps a heap per thread.
-/// On Linux it samples allocations while a capture runs (`heap_sample`).
-#[cfg(all(target_os = "linux", not(feature = "test-allocation-count")))]
+/// On Linux and Windows x86-64 it samples allocations while a capture runs (`heap_sample`).
+#[cfg(all(
+    any(target_os = "linux", all(windows, target_arch = "x86_64")),
+    not(feature = "test-allocation-count")
+))]
 pub type Allocator = heap_sample::SamplingAllocator;
-#[cfg(all(not(target_os = "linux"), not(feature = "test-allocation-count")))]
+#[cfg(all(
+    not(any(target_os = "linux", all(windows, target_arch = "x86_64"))),
+    not(feature = "test-allocation-count")
+))]
 pub type Allocator = mimalloc::MiMalloc;
 /// The game's mimalloc allocator.
 #[cfg(not(feature = "test-allocation-count"))]

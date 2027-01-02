@@ -1,13 +1,28 @@
-//! In-process symbolization: the running binary's own DWARF line tables (inlined frames included), then its symbol table.
+//! In-process symbolization: the running binary's own DWARF line tables (inlined frames included), then its symbol
+//! table. On Windows, each module's PDB instead (`pdb`).
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::borrow::Cow;
 use std::collections::HashMap;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::fs::File;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use addr2line::gimli::{self, EndianSlice, RunTimeEndian};
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
 
-use crate::eh::{Loaded, loaded_modules};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::eh::Loaded;
+use crate::eh::loaded_modules;
+
+#[cfg(windows)]
+#[path = "symbols/pdb.rs"]
+mod pdb;
+#[cfg(windows)]
+use pdb::resolve_module;
+#[cfg(windows)]
+pub use pdb::symbol_quality;
 
 /// One function at an address; `file` is a base name only, so no home directory reaches a report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,7 +36,6 @@ pub struct Sym {
 #[derive(Default)]
 pub struct Symbols {
     frames: HashMap<u64, Vec<Sym>>,
-    #[cfg(target_os = "linux")]
     offsets: HashMap<u64, u64>,
 }
 
@@ -31,7 +45,6 @@ impl Symbols {
     }
 
     /// `addr` relative to the start of its module, or 0 when it is in none.
-    #[cfg(target_os = "linux")]
     pub fn module_offset(&self, addr: u64) -> u64 {
         self.offsets.get(&addr).copied().unwrap_or(0)
     }
@@ -39,9 +52,8 @@ impl Symbols {
 
 /// What the running binary can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(target_os = "linux")]
 pub enum SymbolQuality {
-    /// Line tables: file, line and inlined functions.
+    /// Line tables: file, line and inlined functions (DWARF, or a PDB with line information on Windows).
     Dwarf,
     /// Function names only.
     Symtab,
@@ -49,7 +61,7 @@ pub enum SymbolQuality {
 }
 
 /// How well [`symbolize`] can name the functions of the running executable.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn symbol_quality() -> SymbolQuality {
     let opened = std::env::current_exe().and_then(File::open).ok();
     // SAFETY: the mapping is read-only and dropped before this returns; see `resolve_module`.
@@ -77,9 +89,11 @@ fn base_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 /// A function symbol: start, size (0 when unknown) and name.
 struct FnSym(u64, u64, String);
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn function_symbols(file: &object::File) -> Vec<FnSym> {
     let mut found: Vec<FnSym> = file
         .symbols()
@@ -91,12 +105,14 @@ fn function_symbols(file: &object::File) -> Vec<FnSym> {
     found
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn from_symbol_table(symbols: &[FnSym], svma: u64) -> Option<&str> {
     let at = symbols.partition_point(|s| s.0 <= svma).checked_sub(1)?;
     let s = &symbols[at];
     (s.1 == 0 || svma < s.0 + s.1).then_some(s.2.as_str())
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn resolve_module(module: &Loaded, addrs: &[u64], out: &mut Symbols) {
     let Some(file) = File::open(&module.path).ok() else {
         return;
@@ -167,7 +183,6 @@ fn resolve_module(module: &Loaded, addrs: &[u64], out: &mut Symbols) {
             })
             .collect();
         out.frames.insert(addr, resolved);
-        #[cfg(target_os = "linux")]
         out.offsets.insert(addr, svma);
     }
 }
