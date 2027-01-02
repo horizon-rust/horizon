@@ -321,3 +321,40 @@ mod tests {
         );
     }
 }
+
+/// Optional world-generation acceleration supplied by a higher-level host.
+/// The world crate stays independent of any accelerator backend.
+pub mod batch_provider {
+    use horizon_core::density::DensityBatchProvider;
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, OnceLock},
+    };
+
+    /// Factory installed by the host at startup. Returning `None` preserves CPU sampling.
+    pub type Factory = fn(
+        &BTreeMap<String, String>,
+        &BTreeMap<String, String>,
+        &str,
+        i64,
+    ) -> Option<Arc<dyn DensityBatchProvider>>;
+
+    static FACTORY: OnceLock<Factory> = OnceLock::new();
+
+    /// Install the host's optional batch-provider factory. The first host wins.
+    pub fn install(factory: Factory) -> bool {
+        FACTORY.set(factory).is_ok()
+    }
+
+    /// Build an optional provider for this settings pipeline.
+    pub fn create(
+        noises: &BTreeMap<String, String>,
+        densities: &BTreeMap<String, String>,
+        settings_json: &str,
+        seed: i64,
+    ) -> Option<Arc<dyn DensityBatchProvider>> {
+        FACTORY
+            .get()
+            .and_then(|factory| factory(noises, densities, settings_json, seed))
+    }
+}

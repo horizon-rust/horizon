@@ -165,6 +165,12 @@ impl GeneratorData {
             settings.legacy,
             coordinate_map,
         )?;
+        library.set_batch_provider(crate::worldgen::batch_provider::create(
+            &data.noises,
+            &data.densities,
+            &settings_json.to_string(),
+            seed,
+        ));
         let router = library.compile_router(router)?;
         let debug_density = debug_functions
             .into_iter()
