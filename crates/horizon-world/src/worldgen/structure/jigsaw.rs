@@ -384,9 +384,7 @@ impl PoolElement {
                     (
                         "feature",
                         match serde_json::from_str::<Value>(feature) {
-                            Ok(inline @ Value::Object(_)) => {
-                                super::processor::json_to_nbt(&inline)
-                            }
+                            Ok(inline @ Value::Object(_)) => super::processor::json_to_nbt(&inline),
                             _ => text(feature),
                         },
                     ),
