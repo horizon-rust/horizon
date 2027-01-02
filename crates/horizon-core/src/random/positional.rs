@@ -21,6 +21,7 @@ impl LegacyPositionalRandom {
         Self { seed, base }
     }
     /// What it was made with.
+    #[doc(hidden)]
     pub const fn seed(&self) -> i64 {
         self.seed
     }
@@ -53,6 +54,7 @@ impl XoroshiroPositionalRandom {
         Self { lo, hi }
     }
     /// Its two halves, low first.
+    #[doc(hidden)]
     pub const fn halves(&self) -> (u64, u64) {
         (self.lo, self.hi)
     }

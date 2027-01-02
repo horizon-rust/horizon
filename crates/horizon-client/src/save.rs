@@ -28,6 +28,7 @@ mod gpu_deflate;
 pub mod together;
 pub use conversion::{decode_rest_strict, decode_saved_full_strict};
 pub mod far_changes;
+mod far_decode;
 mod far_lod;
 mod far_summaries;
 use far_lod::{SavedFar, SavedLodSampler};

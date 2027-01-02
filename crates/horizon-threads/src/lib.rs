@@ -907,15 +907,39 @@ pub fn configure_allocator() {
     }
 }
 
-/// Keep free pages for a second before they go back to the OS, as mimalloc does by itself, or return them at
-/// once again ([`configure_allocator`]). A pregeneration frees and takes the same memory all the time: this
+/// Whether freed pages are kept for a moment ([`keep_pages_briefly`]).
+static KEEP_BRIEFLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether they are kept for a second ([`delay_page_release`]).
+static KEEP_A_SECOND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep free pages for a second before they go back to the OS, as mimalloc does by itself, or as
+/// briefly as before again. A pregeneration frees and takes the same memory all the time: this
 /// saves it 3 % of its CPU time for about 60 MB.
 pub fn delay_page_release(keep: bool) {
-    static KEPT: AtomicBool = AtomicBool::new(false);
-    if KEPT.swap(keep, Ordering::Relaxed) != keep {
-        // SAFETY: sets an integer option, which mimalloc reads at each purge.
-        unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, if keep { 1000 } else { 0 }) };
+    if KEEP_A_SECOND.swap(keep, std::sync::atomic::Ordering::Relaxed) != keep {
+        set_purge_delay();
     }
+}
+
+/// From now on keep a freed page for 10 ms before it goes back: for a dedicated server, which
+/// reads, encodes and drops thousands of chunks a second with a far `max_view_distance`. Each
+/// chunk's buffers went back to the OS only to be faulted in anew for the next one, about 7 % of
+/// such a server's processor time; kept this long they cost it some 2 % more memory.
+pub fn keep_pages_briefly() {
+    KEEP_BRIEFLY.store(true, std::sync::atomic::Ordering::Relaxed);
+    set_purge_delay();
+}
+
+fn set_purge_delay() {
+    let ms: std::ffi::c_long = if KEEP_A_SECOND.load(std::sync::atomic::Ordering::Relaxed) {
+        1000
+    } else if KEEP_BRIEFLY.load(std::sync::atomic::Ordering::Relaxed) {
+        10
+    } else {
+        0
+    };
+    // SAFETY: an integer option, which mimalloc reads at each purge.
+    unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, ms) };
 }
 
 /// Keep the pages freed from now on until the returned value is dropped, which gives them back:
@@ -935,11 +959,10 @@ pub struct KeptPages(());
 
 impl Drop for KeptPages {
     fn drop(&mut self) {
-        // First the delay, so that what other threads free from here on goes back at once. The
+        // First the delay, so that what other threads free from here on goes back as it did. The
         // release then gives back what was kept (our mimalloc looks for it with a delay of 0 too),
         // and each later one what a thread that still saw the old delay left behind.
-        // SAFETY: as in `keep_free_pages`.
-        unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, 0) };
+        set_purge_delay();
         release_everywhere();
     }
 }
