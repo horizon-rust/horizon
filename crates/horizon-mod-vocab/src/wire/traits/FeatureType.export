@@ -1,0 +1,1 @@
+A registered worldgen feature's placement callback, run on the generation worker or live level.

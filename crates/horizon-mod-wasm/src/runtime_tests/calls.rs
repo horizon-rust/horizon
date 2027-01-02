@@ -100,6 +100,33 @@ fn import(call: (&str, &str)) -> &'static str {
 }
 
 #[test]
+fn feature_traps_are_errors_but_clean_refusals_do_not_disable_the_worker() {
+    crate::test_stack::on_guest_stack(|| {
+        let bytes = member(
+            &[],
+            &[entry("FeatureType::place")],
+            // A normal refusal (empty reason), an Ok(true) reply, then a Wasm trap.
+            "global.get $calls i32.const 1 i32.eq if i64.const 4294967295 return end
+             global.get $calls i32.const 2 i32.eq if
+                 i32.const 2048 i32.const 256 i32.store16
+                 i64.const 8796093022210 return end
+             unreachable",
+        );
+        let module = load(&[("test", &bytes)]).unwrap().remove(0);
+        let id = crate::boundary::EXPORT_NAMES
+            .iter()
+            .find(|(_, name)| *name == "FeatureType::place")
+            .unwrap()
+            .0;
+        let worker = module.downgrade();
+        let place = || worker.call_feature(Frame::default(), id, Id(7), |w| w.put(&[0i32; 3]));
+        assert!(!place().unwrap());
+        assert!(place().unwrap());
+        assert!(place().unwrap_err().to_string().contains("unreachable"));
+    });
+}
+
+#[test]
 fn a_call_linked_by_name_reaches_the_games_method() {
     crate::test_stack::on_guest_stack(|| {
         let name = import(NEXT_LONG);

@@ -682,7 +682,8 @@ fails when:
   `crates/horizon-mod-vocab/changes/` may change its own guest dispatch arm; every other arm must still match (by
   record rank), and the surface report checks that the bump's breaking change is noted. A new host call may add its own guest forwarder: a wasm guest links a call
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
-  after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
+  after one it brings in, as long as they keep their order. A new imported context trait may add its own guest impl,
+  including the local stand-ins for its methods that return a trait object rather than cross a call. A handler trait (a mod's object the game calls back,
   `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms; so may one
   the vocabulary newly registers with `handler!` (a new capability's handler), with its provider-generic codec
   lines, held impls and arms. An existing host call may also gain a missing handler for one of its

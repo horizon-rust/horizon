@@ -1198,6 +1198,27 @@ class CompareTests(unittest.TestCase):
                                                 {"wire_guest_generated.rs": after}, allow_added=True)
                 self.assertEqual(status, expected, text)
 
+    def test_a_new_imported_context_keeps_its_local_trait_object_views(self):
+        wire = self.forwarders(self.BASE_CALLS)
+        context = (
+            "impl mod_api::prelude::FeatureContext for Guest {\n"
+            "fn metadata(&self) -> &'static dyn crate :: BlockMetadata { &Guest }\n"
+            "fn random(&mut self) -> &mut dyn crate :: feature :: RandomSource "
+            "{ ::std::boxed::Box::leak(::std::boxed::Box::new(Guest)) }\n"
+            "fn block(&mut self, p0: [i32; 3]) -> bool { let mut w = crate::wire::guest::begin(); "
+            'let r = host_import!("FeatureContext::block#aa", 1101u32, w); r.take().expect("wrong type") }\n'
+            "}\n"
+        )
+        status, text = self.run_compare({"wire_guest_generated.rs": wire},
+                                        {"wire_guest_generated.rs": wire + context}, allow_added=True)
+        self.assertEqual(status, 0, text)
+        self.assertIn("Host calls added (accepted): FeatureContext::block", text)
+        # The same local stand-in added to an existing context still fails.
+        view = "fn metadata(&self) -> &'static dyn crate :: BlockMetadata { &Guest }\n"
+        existing = wire.replace("\n}\n", "\n" + view + "}\n", 1)
+        self.assertEqual(self.run_compare({"wire_guest_generated.rs": wire},
+                                          {"wire_guest_generated.rs": existing}, allow_added=True)[0], 1)
+
     def test_an_added_native_only_unsupported_stub_passes_with_the_flag(self):
         stub = ('#[cfg(not(target_arch = "wasm32"))]\n'
                 'fn tool_break_block(&mut self, p0: u32) -> bool '
@@ -1217,6 +1238,30 @@ class CompareTests(unittest.TestCase):
         edited = head_wire.replace("fn existing_native(&self) -> bool", "fn existing_native(&self) -> u32")
         self.assertEqual(self.run_compare({"wire_guest_generated.rs": base_wire},
                                           {"wire_guest_generated.rs": edited}, allow_added=True)[0], 1)
+
+    def test_wiring_an_existing_unsupported_stub_keeps_its_signature(self):
+        stub = ('#[cfg(not(target_arch = "wasm32"))]\n'
+                'fn add_feature_type(&mut self, p0: &str, p1: u32) -> bool '
+                '{ crate::wire::guest::unsupported("Registrar::add_feature_type") }\n')
+        forward = ('fn add_feature_type(&mut self, p0: &str, p1: u32) -> bool '
+                   '{ let mut w = crate::wire::guest::begin(); w.put(p0);w.put_owned(p1); '
+                   'let r = host_import!("Registrar::add_feature_type#9b10f1c2a592897e", 1101u32, w); '
+                   'r.take().expect("wrong type") }\n')
+        base_wire = self.forwarders(self.BASE_CALLS).replace("\n}\n", "\n" + stub + "}\n", 1)
+        head_wire = base_wire.replace(stub, forward)
+        status, text = self.run_compare({"wire_guest_generated.rs": base_wire},
+                                        {"wire_guest_generated.rs": head_wire}, allow_added=True)
+        self.assertEqual(status, 0, text)
+        self.assertEqual(self.run_compare({"wire_guest_generated.rs": base_wire},
+                                          {"wire_guest_generated.rs": head_wire}, allow_added=False)[0], 1)
+        for label, changed in {
+            "changed signature": forward.replace("p1: u32", "p1: i64"),
+            "wrong call": forward.replace("Registrar::add_feature_type", "Registrar::other"),
+        }.items():
+            with self.subTest(label=label):
+                edited = base_wire.replace(stub, changed)
+                self.assertEqual(self.run_compare({"wire_guest_generated.rs": base_wire},
+                                                  {"wire_guest_generated.rs": edited}, allow_added=True)[0], 1)
 
     def test_a_loops_json_difference_fails_with_the_flag(self):
         status, _ = self.run_compare({"loops.json": NO_LOOPS}, {"loops.json": json.dumps({"loops": [], "x": 1})}, allow_added=True)

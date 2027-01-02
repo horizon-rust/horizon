@@ -701,13 +701,14 @@ pub(crate) enum LoadCallFailure {
 enum CallOutcome<R> {
     Answered(R),
     Failed(String),
+    Fault(String),
     Undecodable(String),
 }
 impl<R> CallOutcome<R> {
     fn into_option(self) -> Option<R> {
         match self {
             Self::Answered(value) => Some(value),
-            Self::Failed(_) | Self::Undecodable(_) => None,
+            Self::Failed(_) | Self::Fault(_) | Self::Undecodable(_) => None,
         }
     }
 }
@@ -871,7 +872,9 @@ impl WeakWasmMod {
                 pending.committed = true;
                 return None;
             }
-            Ok(CallOutcome::Failed(_) | CallOutcome::Undecodable(_)) => return None,
+            Ok(CallOutcome::Failed(_) | CallOutcome::Fault(_) | CallOutcome::Undecodable(_)) => {
+                return None;
+            }
         }
         pending.committed = true;
         Some(token)
@@ -907,7 +910,9 @@ impl WeakWasmMod {
         ) {
             Ok(CallOutcome::Answered(())) => module.resources.slots().finish_release(slot),
             Err(_) => self.resources.prepared_releases.push((slot, generation)),
-            Ok(CallOutcome::Failed(_) | CallOutcome::Undecodable(_)) => module.disable(),
+            Ok(CallOutcome::Failed(_) | CallOutcome::Fault(_) | CallOutcome::Undecodable(_)) => {
+                module.disable()
+            }
         }
     }
     /// Refusals answer unavailable without stopping the group; faults stop all members.
@@ -921,6 +926,33 @@ impl WeakWasmMod {
         reply: impl FnOnce(&mut Reader<'_>) -> Result<R, WireError>,
     ) -> Option<R> {
         self.upgrade()?.call(class, frame, id, handler, args, reply)
+    }
+    /// Do not turn a trap into an ordinary false placement, or a busy group into a fault
+    /// of the feature. Both discard the journal, but only the former disables the type.
+    pub(crate) fn call_feature(
+        &self,
+        frame: Frame,
+        id: u32,
+        handler: Id,
+        args: impl FnOnce(&mut Writer),
+    ) -> Result<bool, mod_api::FeatureError> {
+        let Some(module) = self.upgrade() else {
+            return Ok(false);
+        };
+        match module.try_call(
+            CallMode::Ordinary(CallClass::Worker),
+            frame,
+            id,
+            Some(handler),
+            args,
+            |r| r.take(),
+        ) {
+            Ok(CallOutcome::Answered(answer)) => answer,
+            Ok(CallOutcome::Fault(why) | CallOutcome::Undecodable(why)) => Err(
+                mod_api::FeatureError::new(std::io::Error::other(format!("wasm feature: {why}"))),
+            ),
+            Ok(CallOutcome::Failed(_)) | Err(_) => Ok(false),
+        }
     }
     /// Payload ingress must retain ownership instead of waiting for a busy group.
     pub(crate) fn call_payload<R>(
@@ -1609,7 +1641,9 @@ impl WasmMod {
             reply,
         ) {
             Ok(CallOutcome::Answered(value)) => Ok(value),
-            Ok(CallOutcome::Failed(why)) => Err(LoadCallFailure::Failed(why)),
+            Ok(CallOutcome::Failed(why) | CallOutcome::Fault(why)) => {
+                Err(LoadCallFailure::Failed(why))
+            }
             Ok(CallOutcome::Undecodable(why)) => Err(LoadCallFailure::Undecodable(why)),
             Err(Busy::Refused) => Err(LoadCallFailure::Failed(take_refusal())),
             Err(Busy::Payload(holder)) => Err(LoadCallFailure::Failed(format!(
@@ -1935,7 +1969,7 @@ impl WasmMod {
                     );
                 }
                 note(reason.clone());
-                Ok(CallOutcome::Failed(reason))
+                Ok(CallOutcome::Fault(reason))
             }
         }
     }

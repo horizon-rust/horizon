@@ -55,8 +55,7 @@ pub trait FeaturesRegistrar {
     /// Register feature type `name`, its config schema and its placer; mods reach it through
     /// `register_feature_type`.
     ///
-    /// Not on wasm: FeatureType is not bound by the generated worker interface. A wasm mod's data
-    /// pack can name a type a native mod registered.
+    /// Native and Wasm callbacks share the same per-placement journal.
     fn add_feature_type(
         &mut self,
         name: &str,
@@ -64,10 +63,7 @@ pub trait FeaturesRegistrar {
         ty: Arc<dyn FeatureType>,
     ) {
         let _ = (config, ty);
-        panic!(
-            "feature type {name:?}: a wasm mod cannot register a feature type, only name one a \
-             native mod registered in its data pack's features"
-        );
+        panic!("this registrar cannot register feature type {name:?}");
     }
 
     /// Register placement modifier type `name`, its config schema and its rule; mods reach it
