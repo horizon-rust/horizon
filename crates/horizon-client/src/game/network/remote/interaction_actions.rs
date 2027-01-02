@@ -51,6 +51,26 @@ impl Game<'_> {
             entity,
         );
     }
+    /// A mod's use of the item in `hand` with no block under it (`send_use_item`): vanilla's
+    /// `useItem` and the hand dip of `startUseItem`, without the crosshair.
+    pub(in crate::game) fn remote_mod_use_item(
+        &mut self,
+        hand: Hand,
+    ) -> std::result::Result<mod_api::InteractionResult, mod_api::SendUseItemError> {
+        self.with_interaction_swing_scope(|game| {
+            game.with_use_animations(|game| {
+                let (result, sent) = game.remote_use_item_result(hand)?;
+                if result.consumes_action() {
+                    game.heights.item_used(hand);
+                }
+                if sent {
+                    Ok(result)
+                } else {
+                    Err(mod_api::SendUseItemError::NotSent)
+                }
+            })
+        })
+    }
     pub(in crate::game) fn remote_use(&mut self, attempt: mod_api::InteractionAttempt) {
         self.with_interaction_swing_scope(|game| {
             game.with_use_animations(|game| game.remote_use_inner(attempt));

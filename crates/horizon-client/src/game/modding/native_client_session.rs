@@ -1043,6 +1043,22 @@ impl Game<'_> {
         }))
     }
 
+    /// Uses the held item by itself, as `MultiPlayerGameMode.useItem`.
+    pub(super) fn send_use_item(
+        &mut self,
+        offhand: bool,
+    ) -> Result<mod_api::InteractionResult, mod_api::SendUseItemError> {
+        if self.native_session().is_none() {
+            return Err(mod_api::SendUseItemError::NoWorld);
+        }
+        let hand = if offhand {
+            crate::game::Hand::Off
+        } else {
+            crate::game::Hand::Main
+        };
+        self.remote_mod_use_item(hand)
+    }
+
     /// Asks the server to move the camera to the player `uuid` names, as the spectator menu's
     /// Teleport to Player does (`ServerboundTeleportToEntityPacket`): the halves are the
     /// UUID's most and least significant 64 bits. Refused, sending nothing, with no logged-in
@@ -2576,6 +2592,64 @@ pub(super) mod tests {
             .unwrap();
             assert_eq!(game.client_player_info(100), None);
             assert_eq!(game.client_player_infos().unwrap().len(), 99);
+        });
+    }
+
+    /// `send_use_item`: nothing for no world, a spectator's or an empty hand, else vanilla's
+    /// `useItem` predicted before the call returns, whatever the crosshair is on.
+    #[ignore = "daily"]
+    #[test]
+    fn send_use_item_uses_the_held_item_alone() {
+        use horizon_protocol::packets::play::Serverbound as S;
+        use mod_api::{InteractionResult, SendUseItemError};
+        with_client_game(|game| {
+            assert_eq!(game.send_use_item(false), Err(SendUseItemError::NoWorld));
+            let (mut reader, _writer) = crate::game::remote::tests::connect_menu_test(game);
+            crate::game::remote::tests::spawn_menu_test(game);
+            game.inventory[game.selected] = None;
+            game.offhand = None;
+            assert_eq!(game.send_use_item(false), Err(SendUseItemError::EmptyHand));
+            assert_eq!(game.send_use_item(true), Err(SendUseItemError::EmptyHand));
+            game.inventory[game.selected] = Some(ItemStack::new("minecraft:stick", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
+            game.offhand = Some(ItemStack::new("minecraft:shield", 1));
+            game.using = None;
+            assert_eq!(game.send_use_item(true), Ok(InteractionResult::Consume));
+            assert!(game.using.is_some(), "the shield is raised at once");
+            // BowItem.use FAILs with no arrow, though another use is running.
+            game.selected = 3;
+            game.inventory[3] = Some(ItemStack::new("minecraft:bow", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Fail));
+            // TridentItem.use FAILs on its last point, though another use is running.
+            let mut trident = ItemStack::new("minecraft:trident", 1);
+            trident.damage = 249;
+            game.inventory[3] = Some(trident);
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Fail));
+            // InstrumentItem.use: the horn sounds and cools down, though the shield is up.
+            game.inventory[3] = Some(ItemStack::new("minecraft:goat_horn", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Consume));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
+            // EnderEyeItem.use PASSes on an End portal frame.
+            let registry = &game.pack.assets.registry;
+            let frame = registry
+                .default_state("minecraft:end_portal_frame")
+                .unwrap();
+            let chunk = horizon_client::chunk::Chunk::empty(0, 0);
+            game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+            game.world.set(0, 64, 2, frame).unwrap();
+            game.forced_hit = Some(crate::game::Hit {
+                pos: [0, 64, 2],
+                face: [0, 1, 0],
+                point: [0.5, 65.0, 2.5],
+                inside: false,
+            });
+            game.inventory[3] = Some(ItemStack::new("minecraft:ender_eye", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
+            // ensureHasSentCarriedItem: the new slot goes out before the use.
+            let mut sent = std::iter::from_fn(|| reader.recv().ok())
+                .filter_map(|(id, body)| S::decode(id, &body).ok());
+            assert!(sent.any(|p| matches!(p, S::SetCarriedItem(c) if c.slot == 3)));
+            assert!(matches!(sent.next(), Some(S::UseItem(_))));
         });
     }
 

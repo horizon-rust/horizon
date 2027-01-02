@@ -556,14 +556,29 @@ impl Game<'_> {
     /// False when the use FAILs here: a bow or an uncharged crossbow with
     /// nothing to shoot.
     pub(super) fn remote_start_held_use_body(&mut self, held: &ItemStack) -> bool {
-        if self.using.is_some() {
-            return true;
-        }
         let bundle = self.items().get(&held.item).is_some_and(|i| i.bundle);
         let bow = self
             .items()
             .get(&held.item)
             .is_some_and(|i| i.is("minecraft:bow"));
+        // A use already running is kept (`startUsingItem` does nothing), but each item's own
+        // answer stands: a bow or an uncharged crossbow with nothing to shoot and a trident
+        // that can't be thrown FAIL, and an eye of ender PASSes on an End portal frame.
+        if self.using.is_some() {
+            let loaded = held.data().is_some_and(|d| !d.charged.is_empty());
+            return match &*held.item {
+                _ if bow => self.creative || self.get_projectile(held).is_some(),
+                "minecraft:crossbow" => loaded || self.get_projectile(held).is_some(),
+                "minecraft:trident" => self.use_trident(held),
+                "minecraft:ender_eye" => !self.aims_at_end_portal_frame(),
+                // InstrumentItem.use plays and cools down, the other use going on.
+                "minecraft:goat_horn" => {
+                    self.remote_use_instrument(held);
+                    true
+                }
+                _ => true,
+            };
+        }
         let start = match &*held.item {
             // BundleItem.use: always starts; the server drops the contents.
             _ if bundle => true,
