@@ -118,7 +118,7 @@ fn a_hurting_projectile_in_a_gone_chunk_is_discarded_on_the_server_only() {
     assert!(arrow.tick(&Chunkless).0);
 }
 /// A level whose maximum block Y the test sets: `floor(y)` at or past `top`
-/// is `getMaxY() + 30` or more.
+/// is more than `getMaxY() + 30`.
 struct Topped {
     top: f64,
 }

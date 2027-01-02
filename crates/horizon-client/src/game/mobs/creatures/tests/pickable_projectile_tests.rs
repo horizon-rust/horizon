@@ -144,26 +144,55 @@ fn a_pearl_thrown_through_a_ghast_fireball_strikes_it() {
 /// A snowball whose way a ghast's fireball crosses is spent on that fireball:
 /// `Projectile.hitTargetOrDeflectSelf` asks every projectile for the pickable
 /// ones it meets, not only a pearl or an arrow, where a snowball used to fly
-/// through one.
+/// through one. The fireball is then turned (`ProjectileDeflection.AIM_DEFLECT`):
+/// it takes the snowball's owner and flies along that owner's look.
 #[test]
 #[ignore = "daily"]
 fn a_snowball_is_spent_on_a_ghast_fireball_in_its_way() {
+    use horizon_client::mobs::Mob;
+
     crate::game::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         game.world.chunks.insert(
             (0, 0),
             std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
         );
-        let at = Vec3::new(0.5, 64.5, 0.5);
-        let fireball = Projectile::fireball(
+        // The fireball floats a block off the snowball's start, so the snowball
+        // enters its box through a face (as a thrown projectile does), not from
+        // inside it with no speed.
+        let fireball_at = Vec3::new(1.0, 64.5, 0.5);
+        game.spawn_mob_projectile(Projectile::fireball(
             ProjectileKind::LargeFireball { power: 1 },
-            at,
+            fireball_at,
             None,
             [0.0, 0.0, 0.0],
-        );
-        game.spawn_mob_projectile(fireball);
+        ));
         let fireball_id = game.creatures.projectiles.last().unwrap().id;
-        game.spawn_mob_projectile(Projectile::new(ProjectileKind::Snowball, at, None));
+
+        // The snowball's owner: a ghast at the snowball's start, looking along
+        // +x (yaw -90, pitch 0). `AIM_DEFLECT` turns the fireball onto that look.
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:ghast")
+            .unwrap()
+            .clone();
+        game.mobs.push(Mob::new(
+            9002,
+            kind,
+            Vec3::new(0.0, 64.5, 0.5),
+            -90.0,
+        ));
+        // A little above the fireball's centre: the snowball's gravity drops it
+        // about 0.015 blocks over the half-block flight, and it must still meet
+        // the fireball's box through its west face.
+        let mut snowball = Projectile::new(
+            ProjectileKind::Snowball,
+            Vec3::new(0.0, 64.7, 0.5),
+            Some(Who::Mob(9002)),
+        );
+        snowball.velocity = Vec3::new(1.0, 0.0, 0.0);
+        game.spawn_mob_projectile(snowball);
         let snowball_id = game.creatures.projectiles.last().unwrap().id;
 
         game.tick_projectiles_now().unwrap();
@@ -173,9 +202,24 @@ fn a_snowball_is_spent_on_a_ghast_fireball_in_its_way() {
             !ids.contains(&snowball_id),
             "the snowball flew through the fireball: {ids:?}"
         );
-        assert!(
-            ids.contains(&fireball_id),
-            "a snowball does not destroy the fireball it turns: {ids:?}"
+        // The fireball survives the snowball and is turned onto the ghast's look.
+        let fireball = game
+            .creatures
+            .projectiles
+            .iter()
+            .find(|p| p.id == fireball_id)
+            .expect("the fireball is not destroyed by the snowball");
+        assert_eq!(
+            fireball.owner,
+            Some(Who::Mob(9002)),
+            "the fireball takes the snowball's owner"
+        );
+        // yaw -90, pitch 0 is the positive-x unit vector (Entity.getLookAngle),
+        // and AIM_DEFLECT sets the fireball's movement to the owner's look.
+        let look = horizon_world::view_direction::view_vector(0.0, -90.0);
+        assert_eq!(
+            fireball.velocity, look,
+            "the fireball flies along the owner's look"
         );
     });
 }
