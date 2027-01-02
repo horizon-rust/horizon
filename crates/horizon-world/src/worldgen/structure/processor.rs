@@ -1521,6 +1521,7 @@ pub fn place_in_world<W: FeatureWorld + PlacementContext>(
         .registry
         .default_state("minecraft:barrier")
         .unwrap();
+    let air = resources.registry.default_state("minecraft:air").unwrap();
     let mut to_fill = Vec::new();
     let mut locked = Vec::new();
     let mut placed = Vec::new();
@@ -1551,10 +1552,10 @@ pub fn place_in_world<W: FeatureWorld + PlacementContext>(
             continue;
         }
         placed.push(info.pos);
-        // A block without a block entity, such as the air an unknown id reads
-        // as, ignores the template's data.
+        // Air, which an unknown id reads as, has no block entity to load the
+        // template's data.
         if let Some(mut nbt) = info.nbt
-            && resources.transforms.holds_block_entity(state)
+            && state != air
         {
             if resources.transforms.loot_container(state) {
                 let seed = match loot_random.as_deref_mut() {

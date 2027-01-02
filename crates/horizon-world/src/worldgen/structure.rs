@@ -197,11 +197,6 @@ impl StateTransforms {
     pub fn entity_type(&self, state: BlockStateId) -> Option<&Arc<str>> {
         self.entity_types.get(&state)
     }
-    /// Whether a placed `state` takes block entity data. States past the
-    /// vanilla table are mods' blocks, which the table doesn't describe.
-    pub(crate) fn holds_block_entity(&self, state: BlockStateId) -> bool {
-        self.entity_types.contains_key(&state) || state.0 as usize >= self.full.len()
-    }
     pub fn rotate(&self, state: BlockStateId, rotation: Rotation) -> BlockStateId {
         match rotation {
             Rotation::None => state,
