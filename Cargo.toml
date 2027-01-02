@@ -136,7 +136,8 @@ large_enum_variant = "allow"
 # Drop this and the folder once a wgpu release has these fixes.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }
-# wgpu-core 31.0.1 (THIRD_PARTY_NOTICES.md).
+# wgpu-core 31.0.1, which lists a bound ray scene once until the next build (THIRD_PARTY_NOTICES.md).
+# Drop this and the folder once a wgpu release has the fix.
 wgpu-core = { path = "third_party/wgpu-core" }
 # naga 31.0.1, with GLSL, SPIR-V and pipeline override fixes (THIRD_PARTY_NOTICES.md).
 naga = { path = "third_party/naga" }

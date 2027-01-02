@@ -394,6 +394,23 @@ pub(crate) enum AsAction {
     ),
 }
 
+impl AsAction {
+    /// Lists `tlas` as bound, unless it already is and nothing was built since.
+    ///
+    /// Submit walks every [`Blas`] of the [`Tlas`] for each entry, and a bind group
+    /// is bound again with each change of a group below it.
+    pub(crate) fn bind_tlas(actions: &mut Vec<Self>, tlas: &Arc<Tlas>) {
+        let known = actions
+            .iter()
+            .rev()
+            .take_while(|action| !matches!(action, Self::Build(_)))
+            .any(|action| matches!(action, Self::BindTlas(bound) if Arc::ptr_eq(bound, tlas)));
+        if !known {
+            actions.push(Self::BindTlas(tlas.clone()));
+        }
+    }
+}
+
 /// Like [`BlasTriangleGeometry`], but with owned data.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", apply(serde_object_reference_struct))]
