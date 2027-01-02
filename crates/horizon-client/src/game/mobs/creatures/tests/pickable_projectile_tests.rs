@@ -171,18 +171,9 @@ fn a_snowball_is_spent_on_a_ghast_fireball_in_its_way() {
 
         // The snowball's owner: a ghast at the snowball's start, looking along
         // +x (yaw -90, pitch 0). `AIM_DEFLECT` turns the fireball onto that look.
-        let kind = game
-            .res
-            .mob_types()
-            .get("minecraft:ghast")
-            .unwrap()
-            .clone();
-        game.mobs.push(Mob::new(
-            9002,
-            kind,
-            Vec3::new(0.0, 64.5, 0.5),
-            -90.0,
-        ));
+        let kind = game.res.mob_types().get("minecraft:ghast").unwrap().clone();
+        game.mobs
+            .push(Mob::new(9002, kind, Vec3::new(0.0, 64.5, 0.5), -90.0));
         // A little above the fireball's centre: the snowball's gravity drops it
         // about 0.015 blocks over the half-block flight, and it must still meet
         // the fireball's box through its west face.
