@@ -423,18 +423,17 @@ fn windows_proxy() -> Option<WindowsProxy> {
 /// The proxy address to reach `url` through: the launcher's setting, else the environment's,
 /// else Windows' manual proxy setting, unless `url` is a local address or bypassed.
 pub fn spec_for(url: &str) -> Option<String> {
-    let scheme = horizon_port_pack::net::scheme_of(url)?;
-    if horizon_port_pack::net::direct(url) {
+    horizon_port_pack::net::scheme_of(url)?;
+    // Publish settings on the first request even when startup hasn't announced them yet.
+    setting();
+    horizon_port_pack::net::spec_for(url)
+}
+
+fn system_proxy_for(url: &str) -> Option<String> {
+    if has_proxy_env() {
         return None;
     }
-    setting()
-        .or_else(|| horizon_port_pack::net::env_for(scheme))
-        .or_else(|| {
-            (!has_proxy_env())
-                .then(windows_proxy)
-                .flatten()
-                .and_then(|win| win.spec_for(url, scheme))
-        })
+    windows_proxy()?.spec_for(url, horizon_port_pack::net::scheme_of(url)?)
 }
 
 /// Sanitized Windows manual proxy label for the Settings row when it is the active source.
@@ -580,6 +579,7 @@ fn publish(set: &MutexGuard<'static, ProxyState>) {
         *SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(config.clone());
         horizon_port_pack::net::set_tls_config(Some(config));
     }
+    horizon_port_pack::net::register_system_proxy(system_proxy_for);
     horizon_port_pack::net::set_proxy(proxy);
 }
 
@@ -1019,6 +1019,39 @@ v+c=
         announce(None, None);
         assert_eq!(trusted, Ok(200));
         assert!(get().is_err(), "removing the certificate must take effect");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn modpack_downloads_use_the_launchers_windows_proxy_and_exceptions() {
+        // Isolate the shared launcher settings, registry cache and inherited proxy variables.
+        const CHILD: &str = "HORIZON_TEST_MODPACK_WINDOWS_PROXY";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+                child.env_remove(name);
+            }
+            let status = child
+                .env(CHILD, "1")
+                .env("NO_PROXY", "direct.example")
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        announce(None, None);
+        let proxy = parse_windows_proxy("https=proxy.example:8080", Some("*.internal.example"));
+        *WINDOWS_PROXY.lock().unwrap() = Some((Instant::now(), proxy));
+        let jar = "https://cdn.modrinth.com/mod.jar";
+        let imported = horizon_port_pack::net::spec_for;
+        assert_eq!(imported(jar).as_deref(), Some("http://proxy.example:8080"));
+        assert_eq!(imported(jar), spec_for(jar));
+        assert_eq!(imported("https://mirror.internal.example/mod.jar"), None);
+        assert_eq!(imported("https://direct.example/mod.jar.sha1"), None);
+        assert_eq!(imported("https://localhost/mod.jar"), None);
+        announce(Some("http://manual.example:3128".into()), None);
+        assert_eq!(imported(jar).as_deref(), Some("http://manual.example:3128"));
     }
 
     #[test]

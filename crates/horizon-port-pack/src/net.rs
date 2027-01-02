@@ -13,11 +13,20 @@
 //! change when they need it.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use ureq::rustls;
 
 /// What the launcher set, when it did.
 static PROXY: Mutex<Option<String>> = Mutex::new(None);
+
+type SystemProxy = fn(&str) -> Option<String>;
+static SYSTEM_PROXY: OnceLock<SystemProxy> = OnceLock::new();
+
+/// Install the launcher's system proxy resolver once. Resolve each URL separately
+/// so host exceptions and changes to the system settings apply to imports too.
+pub fn register_system_proxy(resolve: SystemProxy) {
+    SYSTEM_PROXY.get_or_init(|| resolve);
+}
 
 /// Agents kept for reuse, named by the part that asked and the proxy they use: a fresh `Agent`
 /// starts a new connection pool, so building one per request costs a handshake per file.
@@ -46,14 +55,15 @@ pub fn set_proxy(spec: Option<String>) {
 }
 
 /// The proxy address `url` is fetched through: what the launcher set, else the environment's for
-/// its scheme, unless `url` is a host that must be reached directly.
+/// its scheme, then the system fallback, unless the host must be reached directly.
 pub fn spec_for(url: &str) -> Option<String> {
     if direct(url) {
         return None;
     }
-    lock(&PROXY)
-        .clone()
+    let setting = lock(&PROXY).clone();
+    setting
         .or_else(|| env_for(scheme_of(url).unwrap_or("https")))
+        .or_else(|| SYSTEM_PROXY.get()?(url))
 }
 
 /// An agent for downloading `url`: through the proxy when one is set, unless `url` is a host that
