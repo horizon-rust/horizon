@@ -193,7 +193,7 @@ MOD_API_FILES = {"crates/horizon-client/src/game.rs", "crates/horizon-client/src
                  ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/surface_report.py",
                  "tools/ci/mod_api_baseline.py", "tools/ci/api_lifecycle.py", "tools/ci/api-lifecycle.json",
                  "tools/ci/pr_mod_compat.py", "tools/ci/mod_catalog.py", "crates/horizon-stage/examples/catalog_fit.rs",
-                 "tools/ci/surface.toml", "crates/horizon-core/src/nbt.rs",
+                 "tools/ci/surface.toml", "tools/layering/mod_vocab_state.json", "crates/horizon-core/src/nbt.rs",
                  # The toolchain the generator parses with and the layouts are compiled by.
                  "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml"}
 # The lower-crate internals a native mod may declare, one path per line (internals.json lists them): a file that
@@ -233,6 +233,7 @@ PLATFORM_CODE = (r"target_(os|vendor|family|env|arch|endian)|macos|cfg.*[^a-z_](
 # tests/test_ci_rust_changes.py, which finds every such declaration in crates/.
 MACOS_MODULES = {
     "crates/horizon-client/src/game/interface/pad/hardware/steam_sdl/macos.rs",
+    "crates/horizon-gpu-compute/src/unsupported.rs",
     "crates/horizon-mod-package/src/local_control/windows.rs",
     "crates/horizon-mod-package/src/local_control/windows_tests.rs",
     "crates/horizon-narrator/src/speech/mac.rs",
