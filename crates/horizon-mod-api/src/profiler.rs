@@ -1,6 +1,7 @@
-//! Host-only Level 1 timings. Totals are inclusive: nested calls also contribute to their parent.
-//! No arguments or game data are retained. Start/stop must run outside mod calls; stop drains
-//! in-flight guards. Repeated start is a no-op; repeated stop preserves the last report.
+//! Host-only Level 1 timings. Per-thread inline aggregation keeps both inclusive and exclusive
+//! (`self`) totals without a flat per-thread call cap. No arguments or game data are retained.
+//! Start/stop must run outside mod calls; stop drains in-flight guards. Repeated start is a
+//! no-op; repeated stop preserves the last report.
 #[path = "profiler/firefox.rs"]
 mod firefox;
 use crate::content::crash::ModCall;
@@ -11,8 +12,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 const THREADS: usize = 64;
-const CALLS: usize = 4096;
-// This cannot index any real record, even after capacity exhaustion.
+const STACK_DEPTH: usize = 64;
+// This cannot index any real stack frame, even after depth/thread exhaustion.
 const OVERFLOW: usize = usize::MAX;
 pub(crate) static ENABLED: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicUsize = AtomicUsize::new(0);
@@ -31,11 +32,12 @@ pub(crate) struct Record {
     pub part: Option<&'static str>,
     pub nanoseconds: u64,
 }
-/// Inclusive nanoseconds; bucket 0 contains 0 and 1, bucket n contains [2^n, 2^(n+1)).
-#[derive(Debug)]
+/// Inclusive and exclusive (`self`) nanoseconds; bucket 0 contains 0 and 1, bucket n contains [2^n, 2^(n+1)).
+#[derive(Clone, Debug)]
 pub(crate) struct Aggregate {
     pub count: u64,
     pub total: u128,
+    pub self_total: u128,
     pub min: u64,
     pub max: u64,
     pub histogram: [u64; 64],
@@ -45,9 +47,41 @@ impl Default for Aggregate {
         Self {
             count: 0,
             total: 0,
+            self_total: 0,
             min: 0,
             max: 0,
             histogram: [0; 64],
+        }
+    }
+}
+impl Aggregate {
+    fn add(&mut self, inclusive_ns: u64, self_ns: u64) {
+        self.min = if self.count == 0 {
+            inclusive_ns
+        } else {
+            self.min.min(inclusive_ns)
+        };
+        self.count += 1;
+        self.total += u128::from(inclusive_ns);
+        self.self_total += u128::from(self_ns);
+        self.max = self.max.max(inclusive_ns);
+        self.histogram[(63 - inclusive_ns.max(1).leading_zeros()) as usize] += 1;
+    }
+    fn merge(&mut self, other: &Self) {
+        if other.count == 0 {
+            return;
+        }
+        self.min = if self.count == 0 {
+            other.min
+        } else {
+            self.min.min(other.min)
+        };
+        self.count += other.count;
+        self.total += other.total;
+        self.self_total += other.self_total;
+        self.max = self.max.max(other.max);
+        for (dst, src) in self.histogram.iter_mut().zip(&other.histogram) {
+            *dst += *src;
         }
     }
 }
@@ -55,10 +89,11 @@ type Key = (&'static str, &'static str, Option<&'static str>);
 #[derive(Default, Debug)]
 pub(crate) struct Report {
     pub calls: BTreeMap<Key, Aggregate>,
-    /// Capacity exhaustion is explicit, never silently presented as a complete profile.
+    /// Capacity exhaustion (threads or nesting depth) is explicit, never silently hidden.
     pub dropped: usize,
 }
 impl Report {
+    #[cfg(test)]
     fn completed(&mut self, stored: StoredRecord) {
         if stored.completed {
             self.record(stored.record);
@@ -66,51 +101,65 @@ impl Report {
             self.dropped += 1;
         }
     }
+    #[cfg(test)]
     fn record(&mut self, record: Record) {
-        let a = self
-            .calls
+        self.calls
             .entry((record.mod_id, record.hook, record.part))
-            .or_default();
-        a.min = if a.count == 0 {
-            record.nanoseconds
-        } else {
-            a.min.min(record.nanoseconds)
-        };
-        a.count += 1;
-        a.total += u128::from(record.nanoseconds);
-        a.max = a.max.max(record.nanoseconds);
-        a.histogram[(63 - record.nanoseconds.max(1).leading_zeros()) as usize] += 1;
+            .or_default()
+            .add(record.nanoseconds, record.nanoseconds);
     }
-    /// Mods sorted by total time, then hooks/parts by total within each mod.
+    fn merge_table(&mut self, calls: &BTreeMap<Key, Aggregate>) {
+        for (key, agg) in calls {
+            self.calls.entry(*key).or_default().merge(agg);
+        }
+    }
+    /// Mods sorted by self time (no double-counting nested hooks), then hooks/parts by self time.
     pub fn summary(&self) -> String {
         use std::fmt::Write;
         let mut mods = BTreeMap::<_, u128>::new();
+        let mut grand_self = 0u128;
         for ((id, _, _), a) in &self.calls {
-            *mods.entry(*id).or_default() += a.total;
+            *mods.entry(*id).or_default() += a.self_total;
+            grand_self += a.self_total;
         }
         let mut mods: Vec<_> = mods.into_iter().collect();
-        mods.sort_by_key(|(id, total)| (std::cmp::Reverse(*total), *id));
+        mods.sort_by_key(|(id, self_total)| (std::cmp::Reverse(*self_total), *id));
         let mut text = format!(
-            "Inclusive native/wasm call timings (ns); dropped: {}\n",
+            "Mod call timings (self={} total; dropped: {}; avg/p95/max inclusive)\n",
+            fmt_ns(grand_self),
             self.dropped
         );
-        for (id, total) in mods {
-            writeln!(text, "{id}: {total}").unwrap();
+        for (id, self_total) in mods {
+            let pct = share_pct(self_total, grand_self);
+            writeln!(text, "{id}: self={} ({pct:.1}%)", fmt_ns(self_total)).unwrap();
             let mut calls: Vec<_> = self
                 .calls
                 .iter()
                 .filter(|((m, _, _), _)| *m == id)
                 .collect();
-            calls.sort_by_key(|(key, a)| (std::cmp::Reverse(a.total), **key));
+            calls.sort_by_key(|(key, a)| {
+                (
+                    std::cmp::Reverse(a.self_total),
+                    std::cmp::Reverse(a.total),
+                    **key,
+                )
+            });
             for ((_, hook, part), a) in calls {
+                let avg = if a.count == 0 {
+                    0
+                } else {
+                    a.total / u128::from(a.count)
+                };
+                let p95 = histogram_percentile(&a.histogram, a.count, 95, 100).min(a.max);
                 writeln!(
                     text,
-                    "  {hook} [{}]: count={} total={} min={} max={}",
+                    "  {hook} [{}]: count={} self={} avg={} p95={} max={}",
                     part.unwrap_or("-"),
                     a.count,
-                    a.total,
-                    a.min,
-                    a.max
+                    fmt_ns(a.self_total),
+                    fmt_ns(avg),
+                    fmt_ns(u128::from(p95)),
+                    fmt_ns(u128::from(a.max)),
                 )
                 .unwrap();
             }
@@ -118,17 +167,67 @@ impl Report {
         text
     }
 }
+fn fmt_ns(ns: u128) -> String {
+    if ns < 1_000 {
+        format!("{ns}ns")
+    } else if ns < 1_000_000 {
+        format!("{:.2}us", ns as f64 / 1_000.0)
+    } else if ns < 1_000_000_000 {
+        format!("{:.2}ms", ns as f64 / 1_000_000.0)
+    } else {
+        format!("{:.2}s", ns as f64 / 1_000_000_000.0)
+    }
+}
+fn share_pct(part: u128, whole: u128) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        (part as f64 / whole as f64) * 100.0
+    }
+}
+fn histogram_percentile(histogram: &[u64; 64], count: u64, num: u64, den: u64) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    let target = (u128::from(count) * u128::from(num)).div_ceil(u128::from(den));
+    let mut seen = 0u128;
+    for (bucket, &hits) in histogram.iter().enumerate() {
+        seen += u128::from(hits);
+        if seen >= target {
+            return if bucket == 0 {
+                1
+            } else {
+                1u64.checked_shl(bucket as u32 + 1)
+                    .map_or(u64::MAX, |v| v - 1)
+            };
+        }
+    }
+    0
+}
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct StoredRecord {
     record: Record,
     completed: bool,
 }
-struct Buffer {
-    next: AtomicUsize,
-    records: Vec<UnsafeCell<Option<StoredRecord>>>,
+struct Frame {
+    mod_id: &'static str,
+    hook: &'static str,
+    part: Option<&'static str>,
+    start_ns: u64,
+    child_ns: u64,
+    completed: bool,
 }
-// Each index is reserved once with fetch_add. Only its reserving guard writes it; stop
-// reads only after all guards have left. Buffers are never reused within an epoch.
+struct ThreadBuffer {
+    stack: Vec<Frame>,
+    calls: BTreeMap<Key, Aggregate>,
+}
+struct Buffer {
+    inner: UnsafeCell<ThreadBuffer>,
+}
+// Each thread slot is assigned once via next_thread.fetch_add and touched only by
+// its owning thread during an active epoch (ModGuard is !Send via NativeFrame); stop
+// reads only after ACTIVE reaches 0.
 #[allow(
     unsafe_code,
     reason = "Thread-owned buffers are read only after profiling drains."
@@ -170,8 +269,10 @@ fn start_with_clock(clock: fn() -> u64) -> bool {
         clock,
         buffers: (0..THREADS)
             .map(|_| Buffer {
-                next: AtomicUsize::new(0),
-                records: (0..CALLS).map(|_| UnsafeCell::new(None)).collect(),
+                inner: UnsafeCell::new(ThreadBuffer {
+                    stack: Vec::with_capacity(STACK_DEPTH),
+                    calls: BTreeMap::new(),
+                }),
             })
             .collect(),
     });
@@ -302,20 +403,13 @@ pub(crate) fn stop_report() -> Report {
         ..Report::default()
     };
     for buffer in &pool.buffers {
-        for record in buffer
-            .records
-            .iter()
-            .take(buffer.next.load(SeqCst).min(CALLS))
-        {
-            // All writers have finished, including guards unwound by panics.
-            #[allow(
-                unsafe_code,
-                reason = "Profiling has drained all writers before reading records."
-            )]
-            if let Some(record) = unsafe { *record.get() } {
-                report.completed(record);
-            }
-        }
+        // All writers have finished, including guards unwound by panics.
+        #[allow(
+            unsafe_code,
+            reason = "Profiling has drained all writers before reading thread tables."
+        )]
+        let thread = unsafe { &*buffer.inner.get() };
+        report.merge_table(&thread.calls);
     }
     report
 }
@@ -361,29 +455,27 @@ pub(crate) fn enter(call: ModCall) -> Option<Guard> {
             slot
         }
     });
-    // Each entry reserves one unique record before user code runs. The clock
-    // field temporarily holds the start timestamp, and leave completes it.
-    // Exhaustion is explicit: the sentinel still owns one ACTIVE reference.
+    // Each thread exclusively owns its buffer slot. Calls aggregate inline on leave;
+    // only thread or stack-depth exhaustion returns the OVERFLOW sentinel (which still
+    // owns one ACTIVE reference).
     let record = match pool.buffers.get(slot) {
         Some(buffer) => {
-            let record = buffer.next.fetch_add(1, SeqCst);
-            if record < CALLS {
-                #[allow(
-                    unsafe_code,
-                    reason = "Entry uniquely owns this reserved record; stop waits for ACTIVE."
-                )]
-                unsafe {
-                    *buffer.records[record].get() = Some(StoredRecord {
-                        record: Record {
-                            mod_id: call.id,
-                            hook: call.hook,
-                            part: call.part,
-                            nanoseconds: (pool.clock)(),
-                        },
-                        completed: false,
-                    });
-                }
-                record
+            #[allow(
+                unsafe_code,
+                reason = "Each slot belongs to a single thread; stop waits for ACTIVE."
+            )]
+            let thread = unsafe { &mut *buffer.inner.get() };
+            if thread.stack.len() < STACK_DEPTH {
+                let index = thread.stack.len();
+                thread.stack.push(Frame {
+                    mod_id: call.id,
+                    hook: call.hook,
+                    part: call.part,
+                    start_ns: (pool.clock)(),
+                    child_ns: 0,
+                    completed: false,
+                });
+                index
             } else {
                 pool.dropped.fetch_add(1, SeqCst);
                 OVERFLOW
@@ -419,7 +511,7 @@ pub(crate) fn leave(timing: mod_vocab::dispatch_scope::Timing) {
         ACTIVE.fetch_sub(1, SeqCst);
         return;
     }
-    if timing.slot >= THREADS || timing.record >= CALLS {
+    if timing.slot >= THREADS || timing.record >= STACK_DEPTH {
         return;
     }
     let pointer = POOL.load(SeqCst);
@@ -431,20 +523,41 @@ pub(crate) fn leave(timing: mod_vocab::dispatch_scope::Timing) {
         reason = "The authentic timing token owns an ACTIVE reference to this epoch."
     )]
     let pool = unsafe { &*pointer };
-    if let Some(record) = pool
-        .buffers
-        .get(timing.slot)
-        .and_then(|buffer| buffer.records.get(timing.record))
-    {
+    let mut traced = None;
+    if let Some(buffer) = pool.buffers.get(timing.slot) {
         #[allow(
             unsafe_code,
-            reason = "Only this token writes its reserved record; stop waits for ACTIVE."
+            reason = "Each slot belongs to a single thread; stop waits for ACTIVE."
         )]
-        if let Some(record) = unsafe { &mut *record.get() } {
-            record.record.nanoseconds = (pool.clock)().saturating_sub(record.record.nanoseconds);
-            record.completed = true;
-            trace_note(&record.record);
+        let thread = unsafe { &mut *buffer.inner.get() };
+        if let Some(frame) = thread.stack.get_mut(timing.record) {
+            let elapsed = (pool.clock)().saturating_sub(frame.start_ns);
+            let self_ns = elapsed.saturating_sub(frame.child_ns);
+            let record = Record {
+                mod_id: frame.mod_id,
+                hook: frame.hook,
+                part: frame.part,
+                nanoseconds: elapsed,
+            };
+            frame.completed = true;
+            thread
+                .calls
+                .entry((record.mod_id, record.hook, record.part))
+                .or_default()
+                .add(elapsed, self_ns);
+            if timing.record > 0
+                && let Some(parent) = thread.stack.get_mut(timing.record - 1)
+            {
+                parent.child_ns = parent.child_ns.saturating_add(elapsed);
+            }
+            while thread.stack.last().is_some_and(|f| f.completed) {
+                thread.stack.pop();
+            }
+            traced = Some(record);
         }
+    }
+    if let Some(record) = traced {
+        trace_note(&record);
     }
     ACTIVE.fetch_sub(1, SeqCst);
 }
@@ -497,7 +610,7 @@ mod tests {
         stop();
         TIME.with(|time| time.set(0));
         assert!(start_with_clock(tick));
-        let mut guards: Vec<_> = (0..CALLS)
+        let mut guards: Vec<_> = (0..STACK_DEPTH)
             .map(|_| enter_native_mod(call("nested", "frame", None)))
             .collect();
         let overflowing = enter_native_mod(call("overflow", "frame", None));
@@ -515,11 +628,11 @@ mod tests {
         let report = stop_report();
         assert_eq!(report.dropped, 1);
         let nested = &report.calls[&("nested", "frame", None)];
-        assert_eq!(nested.count, CALLS as u64);
-        // The deterministic clock yields odd inclusive durations 1 .. 8191.
-        // A sentinel aliasing any real record breaks these bounds.
+        assert_eq!(nested.count, STACK_DEPTH as u64);
+        // The deterministic clock yields odd inclusive durations 1 .. 2*STACK_DEPTH-1.
+        // A sentinel aliasing any real frame breaks these bounds.
         assert_eq!(nested.min, 1);
-        assert_eq!(nested.max, (2 * CALLS - 1) as u64);
+        assert_eq!(nested.max, (2 * STACK_DEPTH - 1) as u64);
         assert!(!report.calls.contains_key(&("overflow", "frame", None)));
     }
 
@@ -607,14 +720,14 @@ mod tests {
         }
         let report = stop();
         // Unrelated crate tests may enter other native hooks while this session runs.
-        for (key, count, total) in [
-            (("a", "outer", None), 1, 3),
-            (("b", "inner", Some("Part")), 1, 1),
-            (("c", "panic", None), 1, 1),
-            (("d", "thread", None), 2, 2),
+        for (key, count, total, self_total) in [
+            (("a", "outer", None), 1, 3, 2),
+            (("b", "inner", Some("Part")), 1, 1, 1),
+            (("c", "panic", None), 1, 1, 1),
+            (("d", "thread", None), 2, 2, 2),
         ] {
             let a = &report.calls[&key];
-            assert_eq!((a.count, a.total), (count, total));
+            assert_eq!((a.count, a.total, a.self_total), (count, total, self_total));
         }
         assert_eq!(TIME.with(Cell::get), 6);
         assert_eq!(report.dropped, 0);
@@ -664,15 +777,13 @@ mod tests {
             1
         );
         assert!(start_with_clock(tick));
-        for _ in 0..=CALLS {
-            drop(enter_native_mod(call("capacity", "bounded", None)));
+        // Flat sequential calls must never hit the old 4,096 per-thread record cliff.
+        for _ in 0..10_000 {
+            drop(enter_native_mod(call("capacity", "unbounded", None)));
         }
         let report = stop();
-        assert_eq!(
-            report.calls[&("capacity", "bounded", None)].count,
-            CALLS as u64
-        );
-        assert!(report.dropped >= 1);
+        assert_eq!(report.calls[&("capacity", "unbounded", None)].count, 10_000);
+        assert_eq!(report.dropped, 0);
     }
     #[test]
     #[ignore = "daily"]
@@ -795,7 +906,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn profiler_two_full_threads() {
-        capacity(2, CALLS, "profiler_two_full_threads");
+        capacity(2, 5_000, "profiler_two_full_threads");
     }
     #[test]
     #[ignore = "daily"]
@@ -838,5 +949,41 @@ mod tests {
         let text = report.summary();
         assert!(text.find("z:").unwrap() < text.find("m:").unwrap());
         assert!(text.find("first [P]").unwrap() < text.find("second [-]").unwrap());
+        assert!(text.contains("self="));
+        assert!(text.contains("avg="));
+        assert!(text.contains("p95="));
+        assert!(text.contains("max="));
+    }
+
+    #[test]
+    fn profiler_summary_sorts_by_self_time_and_formats_units() {
+        let mut report = Report::default();
+        // Outer spent 10 ms inclusive, only 1 ms self (9 ms inside inner).
+        report
+            .calls
+            .entry(("outer_mod", "tick", None))
+            .or_default()
+            .add(10_000_000, 1_000_000);
+        // Inner spent 9 ms self.
+        report
+            .calls
+            .entry(("inner_mod", "tick", None))
+            .or_default()
+            .add(9_000_000, 9_000_000);
+        let text = report.summary();
+        assert!(
+            text.find("inner_mod:").unwrap() < text.find("outer_mod:").unwrap(),
+            "mods must sort by self time so nested hooks are not double-counted:\n{text}"
+        );
+        assert!(text.contains("inner_mod: self=9.00ms (90.0%)"));
+        assert!(text.contains("outer_mod: self=1.00ms (10.0%)"));
+        assert_eq!(fmt_ns(42), "42ns");
+        assert_eq!(fmt_ns(1_500), "1.50us");
+        assert_eq!(fmt_ns(2_500_000), "2.50ms");
+        assert_eq!(fmt_ns(1_250_000_000), "1.25s");
+        assert_eq!(histogram_percentile(&[0; 64], 0, 95, 100), 0);
+        let mut hist = [0; 64];
+        hist[0] = 2;
+        assert_eq!(histogram_percentile(&hist, 2, 95, 100), 1);
     }
 }
