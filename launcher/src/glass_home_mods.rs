@@ -26,7 +26,8 @@ impl Launcher {
             .unwrap_or_default();
         let folder = self
             .selected_instance()
-            .map(|i| i.home.join(native_mods::INSTALLED));
+            // The instance's folder: its mods are in two folders under it.
+            .map(|i| i.home.clone());
         let open_folder = |id: &'static str, empty: bool| {
             let folder = folder.clone();
             let button = if empty {
@@ -821,6 +822,23 @@ fn forget_missing_result(result: Result<bool, String>, name: &str) -> Result<(),
     }
 }
 
+/// Copies `from` into `dir` as `name`, never over a file already there.
+fn copy_new(
+    from: &std::path::Path,
+    dir: &std::path::Path,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut source = std::fs::File::open(from)?;
+    let to = dir.join(name);
+    let mut copy = std::fs::File::create_new(&to)?;
+    std::io::copy(&mut source, &mut copy)
+        .map(drop)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&to);
+        })
+}
+
 /// Add Mods: mod files picked from disk, copied into the selected instance.
 fn add_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
     Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -829,8 +847,8 @@ fn add_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
 }
 
 impl Launcher {
-    /// Asks for mod files and copies them in: a `.hnmod` into `horizon-native-mods/`, any other
-    /// (a wasm or content `.hmod`) into `horizon-mods/`.
+    /// Asks for mod files and copies them in: a package with native code into
+    /// `horizon-native-mods/`, any other into `horizon-mods/`.
     fn choose_mod_files(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -858,17 +876,34 @@ impl Launcher {
             let Some(name) = path.file_name() else {
                 continue;
             };
-            let native = path
+            let shown = name.to_string_lossy();
+            if path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("hnmod"));
+                .is_some_and(|e| e.eq_ignore_ascii_case("hnmod"))
+            {
+                crate::glass_toast::say(trf(
+                    "{name} is a native mod in the old .hnmod format, which this Horizon no longer loads. Install its current version from the Mods page, or ask its author to republish it as .hmod.",
+                    &[("name", &shown)],
+                ));
+                continue;
+            }
+            // An unreadable file goes with the others, where the list says what is wrong.
+            let native = horizon_platform::mod_package::manifest::Package::read(&path)
+                .is_ok_and(|p| p.manifest.native.is_some());
             let dir = home.join(if native {
                 native_mods::INSTALLED
             } else {
                 horizon_platform::mod_package::mod_list::DIR
             });
-            match std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&path, dir.join(name))) {
-                Ok(_) => added += 1,
-                Err(e) => crate::glass_toast::say(format!("{}: {e}", name.to_string_lossy())),
+            match copy_new(&path, &dir, name) {
+                Ok(()) => added += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    crate::glass_toast::say(trf(
+                        "{name} is already in this instance. Remove it first.",
+                        &[("name", &shown)],
+                    ))
+                }
+                Err(e) => crate::glass_toast::say(format!("{shown}: {e}")),
             }
         }
         if added > 0 {
@@ -1067,5 +1102,22 @@ mod tests {
             forget_missing_result(Err("disk error".into()), "back"),
             Err("disk error".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::copy_new;
+
+    #[test]
+    fn adding_a_mod_never_overwrites_one_already_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("a.hmod");
+        std::fs::write(&from, b"new").unwrap();
+        let mods = dir.path().join("mods");
+        copy_new(&from, &mods, "a.hmod".as_ref()).unwrap();
+        std::fs::write(&from, b"newer").unwrap();
+        assert!(copy_new(&from, &mods, "a.hmod".as_ref()).is_err());
+        assert_eq!(std::fs::read(mods.join("a.hmod")).unwrap(), b"new");
     }
 }

@@ -682,7 +682,7 @@ impl Launcher {
         }
         self.account_menu = !self.account_menu;
         if self.account_menu {
-            self.accounts = Accounts::load();
+            self.replace_accounts(Accounts::load());
             self.load_profile_heads();
         }
         cx.notify();

@@ -128,7 +128,8 @@ fn join(line: &str) -> Option<(NaiveTime, String)> {
     let to = connector(line)?.1.strip_prefix("Connecting to ")?;
     let (host, port) = to.trim_end().rsplit_once(", ")?;
     let ip = match (port, host.contains(':')) {
-        ("25565", _) => host.to_string(),
+        ("25565", false) => host.to_string(),
+        ("25565", true) => format!("[{host}]"),
         (_, true) => format!("[{host}]:{port}"),
         (_, false) => format!("{host}:{port}"),
     };

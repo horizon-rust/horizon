@@ -824,14 +824,15 @@ impl Launcher {
                                         )
                                     }),
                             )
-                            .child(
+                            // The decision about the worlds goes with the message.
+                            .children(self.worlds_stop(mine).is_none().then(|| {
                                 button("native-dismiss-error", tr("Dismiss"), Kind::Ghost, &t)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.native_error = None;
                                         this.client_error = None;
                                         cx.notify();
-                                    })),
-                            )
+                                    }))
+                            }))
                             .child(
                                 button("native-show-log", tr("View build log"), Kind::Ghost, &t)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

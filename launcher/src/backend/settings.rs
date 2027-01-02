@@ -178,6 +178,10 @@ pub struct Settings {
     /// drops it when it saves: the themes then only start from their own accents again.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub theme_accents: std::collections::BTreeMap<String, crate::themes::Accent>,
+    /// The player picked an accent for Horizon's own look: it then wins over the instance's
+    /// colour, Violet too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accent_chosen: bool,
     /// A hosted server's port is opened on the router by itself while it runs (`router_port`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub router_port: bool,
@@ -597,6 +601,8 @@ impl Settings {
                 );
             }
             drop_bad::<Option<u64>>(fields, "cache_limit_gib");
+            drop_bad::<Option<String>>(fields, "news_hidden_until");
+            drop_bad::<bool>(fields, "accent_chosen");
             // Consents keep the entries that are digest lists; a map that isn't one goes whole.
             match fields.get_mut("native_mod_consents") {
                 Some(serde_json::Value::Object(consents)) => consents.retain(|_, digests| {
@@ -1268,5 +1274,16 @@ mod tests {
             Settings::parse(r#"{"show_outdated_versions": "yes", "install_new_versions": false}"#);
         assert!(!parsed.show_outdated_versions);
         assert!(!parsed.auto_install());
+    }
+}
+
+#[cfg(test)]
+mod news_tests {
+    use super::Settings;
+
+    #[test]
+    fn a_bad_hidden_news_day_keeps_the_other_settings() {
+        let s = Settings::parse(r#"{"game_args":"--x","news_hidden_until":7}"#);
+        assert_eq!((s.game_args.as_str(), s.news_hidden_until), ("--x", None));
     }
 }

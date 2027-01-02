@@ -793,7 +793,7 @@ pub(crate) fn release_list() -> Result<crate::dist::Snapshot, String> {
 /// The newest releases of the game and the launcher as GitHub shows them, newest first, for the
 /// notes and dates the signed list leaves out. Only shown: nothing is installed from these.
 pub fn recent_notes() -> Result<Vec<Release>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=100");
+    let url = format!("{}?per_page=100", horizon_addresses::GITHUB_RELEASES_API);
     let list = get(&url)?.into_json().map_err(|e| e.to_string())?;
     Ok(recent_notes_in(&list))
 }

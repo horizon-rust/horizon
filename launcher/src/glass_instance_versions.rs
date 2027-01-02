@@ -190,9 +190,28 @@ impl Launcher {
             SHOWN_IN_DIALOG
         };
         let mut cards = Vec::new();
+        // A pin neither listed nor on disk still says what this instance is set to.
+        if let Some(tag) = (pin.as_deref())
+            .filter(|tag| !published.iter().any(|t| t == tag))
+            .filter(|tag| !self.installed.iter().any(|t| t == tag))
+        {
+            let card = crate::glass::plate(radius::PANEL)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .p(px(20.))
+                .child(
+                    ui::text(16., FontWeight::SEMIBOLD, ink::FULL).child(self.version_label(tag)),
+                )
+                .child(choose(format!("horizon-version-{tag}"), true, &t));
+            cards.push(edge(card, true));
+        }
         for (i, tag) in published.iter().enumerate() {
             let on = pin.as_deref() == Some(tag.as_str());
-            if i >= cap && !on && !self.older_versions {
+            // A failed install stays in sight, with its Try again.
+            let failed = (self.install_error.as_ref()).is_some_and(|(t, _)| t == tag);
+            if i >= cap && !on && !failed && !self.older_versions {
                 continue;
             }
             let Some(release) = releases.iter().find(|r| &r.tag == tag) else {

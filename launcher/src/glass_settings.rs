@@ -56,12 +56,7 @@ const INDEX: [&[&str]; 10] = [
         "Check now",
         "Nightly",
     ],
-    &[
-        "Game architecture",
-        "Arguments",
-        "Update mods automatically",
-        "Memory",
-    ],
+    &["Game architecture", "Update mods automatically", "Memory"],
     &["Proxy", "Custom certificate"],
     &["Storage", "Disk space", "Cache"],
     &["Data collection", "Telemetry", "Crash reports"],
@@ -255,7 +250,12 @@ impl Launcher {
         };
         let field = self.settings_search_field(&query, cx);
         // The list floats beside the cards, with no card of its own.
+        // Scrolls by itself: a search can find more than the window is high.
         let nav = div()
+            .id("settings-nav")
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .flex_none()

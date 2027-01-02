@@ -47,6 +47,7 @@ impl Launcher {
     /// a launcher theme.
     pub(super) fn instance_tint(&self) -> Option<u32> {
         let own = self.settings.accent != Accent::VIOLET
+            || self.settings.accent_chosen
             || themes::theme(self.settings.theme.as_deref()).is_some();
         (!own).then(|| frame::colour_of(self.selected_instance()?))?
     }
@@ -211,6 +212,7 @@ impl Launcher {
                 .child(chip(rgb))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.settings.accent = accent;
+                    this.settings.accent_chosen |= this.settings.theme.is_none();
                     this.save_settings();
                     this.restyle = true;
                     cx.notify();
@@ -324,6 +326,7 @@ impl Launcher {
         let hex = format!("#{}", typed.trim_start_matches('#'));
         if let Some(accent) = Accent::parse(&hex).filter(|a| *a != self.settings.accent) {
             self.settings.accent = accent;
+            self.settings.accent_chosen |= self.settings.theme.is_none();
             self.save_settings();
             self.restyle = true;
             cx.notify();
@@ -433,6 +436,7 @@ impl Launcher {
             return;
         }
         self.settings.accent = accent;
+        self.settings.accent_chosen |= self.settings.theme.is_none();
         self.theme = self.settings_theme(window);
         cx.notify();
     }
@@ -442,6 +446,7 @@ impl Launcher {
 fn reset_look(s: &mut Settings) {
     s.appearance = Default::default();
     s.accent = Accent::VIOLET;
+    s.accent_chosen = false;
     s.theme = None;
     s.theme_accents.clear();
 }

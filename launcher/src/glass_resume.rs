@@ -256,7 +256,18 @@ impl Launcher {
                 continue;
             }
             seen.push(ip);
-            let listed = (self.multiplayer.list.iter()).find(|(s, _)| same_address(&s.ip, ip));
+            // The log has only where the game connected: the saved address may add a
+            // `user@` id, which Resume has to pass again.
+            let listed = (self.multiplayer.list.iter())
+                .find(|(s, _)| same_address(&s.ip, ip))
+                .or_else(|| {
+                    let to = horizon_platform::servers::parse_address(ip)?;
+                    (self.multiplayer.list.iter()).find(|(s, _)| {
+                        horizon_platform::servers::parse_address(&s.ip).is_some_and(
+                            |(host, port)| port == to.1 && host.eq_ignore_ascii_case(&to.0),
+                        )
+                    })
+                });
             let (server, icon) = match listed {
                 Some((s, icon)) => (s.clone(), icon.clone()),
                 // A world opened to this computer, gone with its game.

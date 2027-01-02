@@ -819,6 +819,7 @@ impl Launcher {
         let blue = |a: f32| Hsla::from(gpui::rgb(0x5cc9f2)).opacity(a);
         let hide = (self.settings.partner_seen_secs >= partner::SEEN_BEFORE_HIDE).then(|| {
             button("partner-servers-hide", "Hide", Kind::Ghost, &t)
+                .text_color(white(0.7))
                 .absolute()
                 .top(px(10.))
                 .right(px(10.))
@@ -857,7 +858,11 @@ impl Launcher {
             .border_color(blue(0.6))
             .hover(|s| s.bg(blue(0.1)))
             .child(ui::icon("copy-01", 16., blue(1.)))
-            .child(ui::text(14., FontWeight::MEDIUM, ink::FULL).child(partner::CODE))
+            .child(
+                ui::text(14., FontWeight::MEDIUM, ink::FULL)
+                    .text_color(white(1.))
+                    .child(partner::CODE),
+            )
             .on_click(|_: &ClickEvent, _, cx| {
                 copy_to_clipboard(cx, gpui::ClipboardItem::new_string(partner::CODE.into()));
             });
@@ -876,7 +881,7 @@ impl Launcher {
                     .items_center()
                     .gap(px(10.))
                     .child(partner::wordmark(18.))
-                    .child(ui::card_heading(tr("Partner"))),
+                    .child(ui::card_heading(tr("Partner")).text_color(white(0.7))),
             )
             .child(
                 div()
@@ -886,6 +891,7 @@ impl Launcher {
                     .gap_x(px(6.))
                     .child(
                         ui::text(22., FontWeight::MEDIUM, ink::FULL)
+                            .text_color(white(1.))
                             .child(tr("Your Minecraft Server,")),
                     )
                     .child(
@@ -894,9 +900,10 @@ impl Launcher {
                             .child(tr("24/7 Online.")),
                     ),
             )
-            .child(ui::card_note(tr(
-                "Get your server now in under ~60 seconds!",
-            )))
+            .child(
+                ui::card_note(tr("Get your server now in under ~60 seconds!"))
+                    .text_color(white(0.7)),
+            )
             .child(
                 div()
                     .mt(px(10.))

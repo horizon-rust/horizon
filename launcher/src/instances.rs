@@ -743,7 +743,11 @@ fn list_with_packs(
     packs: Vec<registry_pack::Installed>,
 ) -> Vec<Instance> {
     let mut own = own;
-    own.retain(|id| store.instances.get(id).is_none_or(|m| m.java.is_none()));
+    own.retain(|slug| {
+        // The `horizon` folder's record is under the default's id.
+        let id = if slug == DEFAULT { OWN_HORIZON } else { slug };
+        store.instances.get(id).is_none_or(|m| m.java.is_none())
+    });
     // A copy can be played by folder but cannot replace Home if the last
     // selectable instance disappears while the default is hidden.
     let show_default = !store.default_hidden

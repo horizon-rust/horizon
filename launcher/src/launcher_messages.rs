@@ -219,6 +219,8 @@ impl Launcher {
             Msg::ReleaseNotes(notes) => {
                 self.release_notes = notes;
                 self.note_releases();
+                // The notes' dates order the versions.
+                self.refresh_installed();
             }
             Msg::PackDone(result) => self.pack_done(result),
             Msg::ImportedPacks(asked, packs) => self.packs_read(asked, packs),

@@ -830,7 +830,7 @@ impl Launcher {
         let t = self.theme;
         let lang = game_language();
         let (name, line) = about(id, c, lang);
-        let back = button("shop-back", "← Back to the shop", Kind::Ghost, &t).on_click(
+        let back = button("shop-item-back", "← Back to the shop", Kind::Ghost, &t).on_click(
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.shop.selected = None;
                 this.shop.said = None;

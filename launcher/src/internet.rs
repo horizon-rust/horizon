@@ -212,9 +212,10 @@ impl Launcher {
         self.internet.asking_token = false;
         self.internet.message = match account::keychain().set(tailscale::TOKEN_KEY, &token) {
             Ok(()) if account::keychain().persistent() => None,
-            Ok(()) => Some(Ok(
-                "No keychain here: the token is kept until the launcher closes.".into(),
-            )),
+            Ok(()) => Some(Ok(tr(
+                "No keychain here: the token is kept until the launcher closes.",
+            )
+            .into())),
             Err(e) => Some(Err(e)),
         };
         self.internet.token = Some(Some(token));
@@ -430,7 +431,7 @@ impl Launcher {
 
     fn internet_message(&self, panel: Div) -> Div {
         match &self.internet.message {
-            Some(Ok(_)) => panel,
+            Some(Ok(note)) => panel.child(crate::glass_ui::card_note(note.clone())),
             Some(Err(e)) => panel.child(crate::glass_ui::error_line(e.clone())),
             None => panel,
         }

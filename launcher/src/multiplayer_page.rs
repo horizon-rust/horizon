@@ -20,6 +20,8 @@ pub(super) struct Multiplayer {
     /// `latest.log`'s time when the logs were last read: they are read again only once the
     /// game has written since.
     logged: Option<Option<std::time::SystemTime>>,
+    /// The number of the latest read of the logs: an older one's answer is dropped.
+    history: u64,
     fresh: bool,
     /// Whether a read of `home` has arrived: until then the list is empty, not read.
     arrived: bool,
@@ -127,6 +129,8 @@ impl Launcher {
             (cx.background_executor())
                 .spawn(async move { horizon_launcher::server_history::joined(&logs) })
         });
+        self.multiplayer.history += u64::from(joined.is_some());
+        let history = self.multiplayer.history;
         let task = cx.background_executor().spawn(async move {
             server_list::List::load(&home)
                 .servers()
@@ -155,7 +159,8 @@ impl Launcher {
             };
             let joined = joined.await;
             let _ = this.update(cx, |this, cx| {
-                if this.multiplayer.home.as_ref() == Some(&of) {
+                let latest = this.multiplayer.history == history;
+                if latest && this.multiplayer.home.as_ref() == Some(&of) {
                     this.multiplayer.joined = joined;
                     cx.notify();
                 }

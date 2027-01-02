@@ -143,6 +143,9 @@ pub const DIST_BASES: &[&str] = &["https://dl.playhorizon.dev/{tag}/{file}"];
 pub const HORIZON_MIXINS_SOURCE: &str =
     "https://codeload.github.com/horizon-rust/horizon-mixins/tar.gz";
 
+/// The releases as GitHub's API lists them: the launcher's What's new reads their notes.
+pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/horizon-rust/horizon/releases";
+
 /// Where the fork publishes each game build's mod SDK (`sdk-<build id>`) and the game releases
 /// whose `sdk.json` names their build; a release's tag and file follow. `HORIZON_SDK_BASE`
 /// overrides it.

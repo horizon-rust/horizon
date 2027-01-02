@@ -2077,5 +2077,7 @@
   "Decrease": "Decrease",
   "Increase": "Increase",
   "Fewer": "Fewer",
-  "Language: {language}": "Language: {language}"
+  "Language: {language}": "Language: {language}",
+  "{name} is already in this instance. Remove it first.": "{name} is already in this instance. Remove it first.",
+  "No keychain here: the token is kept until the launcher closes.": "No keychain here: the token is kept until the launcher closes."
 }

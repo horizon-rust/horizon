@@ -2077,5 +2077,7 @@
   "Decrease": "减少",
   "Fewer": "更少",
   "Increase": "增加",
-  "Language: {language}": "语言：{language}"
+  "Language: {language}": "语言：{language}",
+  "{name} is already in this instance. Remove it first.": "{name} 已在此实例中。请先将其移除。",
+  "No keychain here: the token is kept until the launcher closes.": "此处没有钥匙串：令牌仅保留到启动器关闭为止。"
 }
