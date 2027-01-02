@@ -287,6 +287,10 @@ fn a_blast_reaches_only_nearby_guests_after_their_individual_pushes() {
         push: [0.5, 0.0, 0.0],
     });
     send_hub_wind_burst(&hub, [-59.0, 64.0, 5.0], 1.0, 7, &pushed);
+    // Exactly 64 blocks away: the pushes, but no blast.
+    for _ in &pushed {
+        assert!(matches!(next_packet(&near), C::AddEntityMotion(_)));
+    }
     assert!(near.try_recv().is_err() && far.try_recv().is_err());
 
     hub.guests.update(1, |g| g.position = [69.0, 64.0, 5.0]);

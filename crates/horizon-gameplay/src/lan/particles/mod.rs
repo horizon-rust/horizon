@@ -501,7 +501,8 @@ pub struct ExplosionPush {
     pub push: [f64; 3],
 }
 
-/// Notify players within 64 blocks, sending each player's pushes before the blast.
+/// Sends each pushed player their pushes wherever they are (`ServerExplosion.hurtEntities`), then
+/// the blast to the players within 64 blocks (`ServerLevel.explode`).
 pub fn send_hub_explosion(
     hub: &Hub,
     center: [f64; 3],
@@ -511,6 +512,14 @@ pub fn send_hub_explosion(
     block_particles: &[ExplosionParticle],
     pushed: &[ExplosionPush],
 ) {
+    for push in pushed {
+        if let Some(g) = hub.guests.iter().find(|g| g.conn == push.conn) {
+            g.send(&C::AddEntityMotion(play::AddEntityMotion {
+                id: push.vehicle.map_or(g.entity_id, |id| id as i32),
+                impulse: push.push,
+            }));
+        }
+    }
     // The blast already ran. Only convert its debris if a guest will see it.
     let audience = explosion_audience(hub, center);
     if audience.is_empty() {
@@ -524,12 +533,6 @@ pub fn send_hub_explosion(
     let shared = (audience.len() > 1).then(|| Body::shared(packet.encode()));
     for i in audience {
         let g = &hub.guests[i];
-        for push in pushed.iter().filter(|push| push.conn == g.conn) {
-            g.send(&C::AddEntityMotion(play::AddEntityMotion {
-                id: push.vehicle.map_or(g.entity_id, |id| id as i32),
-                impulse: push.push,
-            }));
-        }
         match &shared {
             Some(body) => g.send_shared(&packet, body),
             None => g.send(&packet),
