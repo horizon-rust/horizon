@@ -3,8 +3,76 @@
 //! Horizon keeps in their own lists. The quads are `horizon_client::shadows`.
 use super::Game;
 use glam::DVec3;
+use horizon_client::join_seq::{JoinList, ListStamp};
 use horizon_client::shadows::{Caster, mob_casters, shadow_params};
 use horizon_core::geometry::Vec3;
+
+/// Keep nearby interpolated positions across frames of the same tick. Model
+/// visibility is independent: an offscreen charge can cast a visible shadow.
+#[derive(Default)]
+pub(super) struct TntShadows {
+    phase: Option<(ListStamp, f64)>,
+    origin: Option<DVec3>,
+    rows: Vec<(u32, DVec3)>,
+    scanned: usize,
+}
+
+impl TntShadows {
+    // At most 1 MiB of rows. Stream the rest in original order.
+    const MAX_ROWS: usize = 32_768;
+
+    /// Stream the first frame of each interpolation phase directly. Only a
+    /// repeated draw at the same phase needs a copy of nearby positions.
+    pub(super) fn prepare(
+        &mut self,
+        list: &JoinList<super::tnt::PrimedTnt>,
+        camera: DVec3,
+        alpha: f64,
+    ) {
+        if list.len() < 1024 {
+            if self.phase.is_some() {
+                *self = Self::default();
+            }
+            return;
+        }
+        let phase = (list.stamp(), alpha);
+        if self.phase != Some(phase) {
+            self.phase = Some(phase);
+            self.origin = None;
+            return;
+        }
+        // shadow_gates fades to zero at 16 blocks. A 20-block search leaves
+        // room for a three-block camera move, including rounding at the edge.
+        if self
+            .origin
+            .is_some_and(|origin| origin.distance_squared(camera) <= 9.0)
+        {
+            return;
+        }
+        self.rows.clear();
+        self.scanned = list.len();
+        for (i, t) in list.iter().enumerate() {
+            let at = DVec3::from_array(t.previous.lerp(t.position, alpha).components());
+            if at.distance_squared(camera) < 400.0 {
+                self.rows.push((t.id, at));
+                if self.rows.len() == Self::MAX_ROWS {
+                    self.scanned = i + 1;
+                    break;
+                }
+            }
+        }
+        self.origin = Some(camera);
+    }
+
+    /// The nearby positions followed by the starting index of the uncached tail.
+    fn prefix(&self, stamp: ListStamp, alpha: f64) -> (&[(u32, DVec3)], usize) {
+        if self.origin.is_some() && self.phase == Some((stamp, alpha)) {
+            (&self.rows, self.scanned)
+        } else {
+            (&[], 0)
+        }
+    }
+}
 
 impl Game<'_> {
     /// `EntityRenderer.extractShadow`'s casters `alpha` into the tick: each at
@@ -55,10 +123,21 @@ impl Game<'_> {
             .carts
             .iter()
             .filter_map(move |c| object(c.id, "minecraft:minecart", c.previous, c.position));
-        let tnt = self
-            .tnts
+        // Evaluate dynamic exclusions every frame, even on a cache hit.
+        let (radius, strength) = shadow_params("minecraft:tnt");
+        let (rows, scanned) = self
+            .entity_draw
+            .tnt_shadows
+            .prefix(self.tnts.stamp(), alpha);
+        let tnt = rows
             .iter()
-            .filter_map(move |t| object(t.id, "minecraft:tnt", t.previous, t.position));
+            .filter(move |&&(id, _)| !self.hides_as_camera(id) && !self.render_canceled(id))
+            .map(move |&(_, at)| Caster::new(at, radius, strength))
+            .chain(
+                self.tnts[scanned..]
+                    .iter()
+                    .filter_map(move |t| object(t.id, "minecraft:tnt", t.previous, t.position)),
+            );
         let falling = self
             .falling
             .iter()
@@ -93,6 +172,39 @@ mod tests {
     use glam::DVec3;
     use horizon_core::geometry::Vec3;
     use horizon_core::position::BlockPos;
+
+    #[test]
+    fn tnt_shadow_candidates_follow_the_camera_phase_and_list() {
+        let eye = DVec3::new(0.0, 64.0, 0.0);
+        let mut list = super::JoinList::default();
+        let mut cache = super::TntShadows::default();
+        let (tnt, _) = crate::game::tnt::PrimedTnt::new_with_uuid(903, Vec3::new(20., 64., 0.));
+        list.push(tnt);
+        let (far, _) = crate::game::tnt::PrimedTnt::new_with_uuid(904, Vec3::new(200., 64., 0.));
+        list.extend((904..1927).map(|id| crate::game::tnt::PrimedTnt { id, ..far.clone() }));
+        cache.prepare(&list, eye, 0.5);
+        assert_eq!(cache.prefix(list.stamp(), 0.5), (&[][..], 0));
+        cache.prepare(&list, eye, 0.5);
+        assert_eq!(cache.prefix(list.stamp(), 0.5), (&[][..], list.len()));
+        cache.prepare(&list, eye + DVec3::X * 5., 0.5);
+        assert_eq!(
+            cache.prefix(list.stamp(), 0.5).0,
+            [(903, eye + DVec3::X * 20.)]
+        );
+        // Both endpoints are out of range, but the interpolated body is close.
+        list[0].previous.x = -20.;
+        cache.prepare(&list, eye, 0.5);
+        assert_eq!(cache.prefix(list.stamp(), 0.5), (&[][..], 0));
+        cache.prepare(&list, eye, 0.5);
+        assert_eq!(cache.prefix(list.stamp(), 0.5).0, [(903, eye)]);
+        cache.prepare(&list, eye, 0.);
+        assert_eq!(cache.prefix(list.stamp(), 0.), (&[][..], 0));
+        cache.prepare(&list, eye, 0.);
+        assert_eq!(cache.prefix(list.stamp(), 0.), (&[][..], list.len()));
+        list.clear();
+        cache.prepare(&list, eye, 0.);
+        assert_eq!(cache.prefix(list.stamp(), 0.), (&[][..], 0));
+    }
 
     /// The objects `AbstractBoatRenderer`, `AbstractMinecartRenderer`,
     /// `TntRenderer`, `FallingBlockRenderer`, `EndCrystalRenderer` and
