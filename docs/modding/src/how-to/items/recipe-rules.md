@@ -55,7 +55,10 @@ Begin after the recipes are published, and again after each reload:
 {{#include ../../../examples/src/recipe_parts.rs:hooks}}
 ```
 
-On a client, begin in `recipes_received` and read a part each client tick.
+On a client, begin in `client_player_logging_in` and read a part each client tick. Begin
+again in `recipes_received`, which comes only from a server where a mod asked for recipe
+types in `datapack_sync`. A part with `revision` 0 was read before the player was in the
+world: begin at 0 again on the next tick.
 
 ## Finding a recipe's recipe book ids
 
