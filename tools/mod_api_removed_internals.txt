@@ -486,6 +486,11 @@ horizon_client::game::functions::Game<'_>::save_datapack_settings  #20830
 horizon_client::game::end::GATEWAY_RADIUS  #20802
 horizon_client::game::end::GATEWAY_Y  #20802
 horizon_client::game::end::Game<'_>::first_gateway  #20802
+# The mob pass now resumes waiting carts by join through tick_cart_joins, including their after-tick work.
+horizon_client::game::minecarts::Game<'_>::cart_after_ticks  kind=method  #31978
+horizon_client::game::minecarts::Game<'_>::tick_deferred_carts_now  kind=method  #31978
+horizon_client::game::ordered_tick::Game<'_>::blocked_by_later  kind=method  #31978
+horizon_client::game::ordered_tick::Game<'_>::defer_cart  kind=method  #31978
 # The late End pass is gone: crystals and eyes now submit at their own join slots.
 horizon_client::game::end::Game<'_>::end_geometry  #24023
 # TNT now submits through tnt_drawer at its join slot (tnt_geometry is test-only).

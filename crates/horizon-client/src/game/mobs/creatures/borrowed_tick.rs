@@ -9,7 +9,7 @@ use crate::mobs::living::section_writes::{self, Observer, PositionWrite};
 use horizon_client::{
     fast_hash::{FxHashMap, FxHashSet},
     health::{DamageLevel, LentLevel},
-    join_seq::JoinList,
+    join_seq::{JoinList, JoinSeq},
     mobs::{
         CallbackViews, MobType, PendingPushes, RowState,
         ai::{BreathingPause, TickProgress},
@@ -100,6 +100,8 @@ pub(super) fn route_player_events(
 }
 
 pub(super) struct BorrowedMobTick<'a> {
+    pub(super) mob_turns: super::super::ordered_tick::MobTurns,
+    pub(super) cart_result: &'a mut Result<()>,
     pub(super) mobs: &'a mut horizon_client::join_seq::JoinList<Mob>,
     /// The clouds' mob doses due in this pass, given before the turn of the
     /// first mob that joined after each (`potions/cloud_tick.rs`).
@@ -141,8 +143,11 @@ struct TickPass<'a> {
     resume: Resume,
     template_ticks: TemplateTicks,
     round: &'a mut TickRound,
-    lazy_passengers: &'a HashSet<u32>,
+    lazy_passengers: std::borrow::Cow<'a, HashSet<u32>>,
     filter: super::MobTickFilter<'a>,
+    roots: Vec<JoinSeq>,
+    cart_result: &'a mut Result<()>,
+    cart_pass: super::super::minecarts::CartPass,
     doses: &'a mut super::super::potions::CloudDoses,
     path_writes: &'a mut Vec<((i32, i32, i32), u32, u32, i64)>,
     uuid: Option<[i32; 4]>,
@@ -154,6 +159,7 @@ struct TickPass<'a> {
 }
 
 enum Turn {
+    Cart(JoinSeq),
     Skip,
     Pre(MobHook),
     Ready(BoundMob),
@@ -177,7 +183,7 @@ impl Game<'_> {
         horizon_client::health::LentLevel,
         Option<Box<dyn std::any::Any + Send>>,
     ) {
-        let passenger_objects = state.passenger_objects;
+        let mut passenger_objects = std::borrow::Cow::Borrowed(state.passenger_objects);
         let mut blocked = std::borrow::Cow::Borrowed(state.blocked);
         let mut mobs = state.mobs.take_owned_pass();
         let mut lent = state.lent;
@@ -190,8 +196,11 @@ impl Game<'_> {
             // Vanilla types never hear the template hook (#20596).
             template_ticks: TemplateTicks::resolve(),
             round: state.round,
-            lazy_passengers: state.lazy_passengers,
+            lazy_passengers: std::borrow::Cow::Borrowed(state.lazy_passengers),
             filter: state.filter,
+            roots: state.mob_turns.roots,
+            cart_result: state.cart_result,
+            cart_pass: Default::default(),
             doses: state.doses,
             path_writes: state.path_writes,
             uuid: state.uuid,
@@ -216,13 +225,16 @@ impl Game<'_> {
                 gone: state.gone,
             },
         };
+        pass.slots.positions = state.mob_turns.positions;
+        // A spawned attack target needs a snapshot slot but no turn this tick.
+        let original_len = pass.slots.keep.len();
         let mut cursor = 0;
         let mut retained_through = 0;
         let dispatch_panic = 'pass: loop {
             self.refresh_borrowed_entities(&pass.slots);
             // Every mob of the pass has ticked (or none was ever there): the loan
             // below would be built for no mob, so an empty level skips it.
-            if cursor == pass.slots.keep.len() {
+            if cursor == original_len {
                 break None;
             }
             let boundary = {
@@ -239,7 +251,7 @@ impl Game<'_> {
                 // Install the shared observer only on the per-mob view below; keeping the
                 // reusable base empty lets its reference fields remain copyable between rows.
                 base.section_writer = None;
-                base.passenger_objects = passenger_objects;
+                base.passenger_objects = &passenger_objects;
                 let level = DamageLevel::lent(
                     &self.world,
                     &self.pack.assets.registry,
@@ -266,13 +278,14 @@ impl Game<'_> {
                     overworld_clock: self.named_clock_time("minecraft:overworld"),
                 };
                 loop {
-                    if cursor == pass.slots.keep.len() {
+                    if cursor == original_len {
                         break 'pass None;
                     }
                     let slot = cursor;
                     let turn = match self.prepare_borrowed_turn(
                         &mut pass, &mut mobs, slot, &blocked, &mut loan, &nearest, &ticking,
                     ) {
+                        Ok(Turn::Cart(root)) => break TickBoundary::Cart(root),
                         Ok(Turn::Skip) => {
                             cursor += 1;
                             continue;
@@ -384,7 +397,12 @@ impl Game<'_> {
             // The callback sees the real owning rows and level RNG/attachments,
             // and its writes are the state the continuation will resume from.
             lent.give_back(&mut self.world);
-            if boundary.pauses() || matches!(boundary, TickBoundary::RetryRider(_)) {
+            if boundary.pauses()
+                || matches!(
+                    boundary,
+                    TickBoundary::RetryRider(_) | TickBoundary::Cart(_)
+                )
+            {
                 pass.slots.flush_pushes(&mut mobs, pass.effects.pushes);
             }
             // Only completed slots can have left since the previous yield.
@@ -398,14 +416,40 @@ impl Game<'_> {
                 .restore(mobs, horizon_client::join_seq::RestoreOrder::SpawnsFirst);
             let before_callback = self.mobs.stamp();
             pass.effects.swap_live(self, pass.views.bindings);
+            // Cart and item callbacks need the live section table and clouds.
+            // Restore both even when the callback unwinds.
+            let cart = matches!(boundary, TickBoundary::Cart(_));
+            if cart {
+                pass.sections.swap_table(self);
+            }
+            let gave_clouds = cart && pass.doses.restore_clouds(self);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _suspended = cart.then(section_writes::suspend);
                 boundary.dispatch(self, &mut pass, stable_slots);
             }));
+            if cart {
+                pass.sections.swap_table(self);
+                if gave_clouds {
+                    pass.doses.lift_clouds(self);
+                }
+                blocked = std::borrow::Cow::Owned(self.mobs_below_off_level());
+            }
             if let TickBoundary::RetryRider(id) = boundary {
                 blocked = std::borrow::Cow::Owned(self.mobs_below_off_level());
                 pass.retried_rider = Some(id);
             }
             let unchanged = stable_slots && self.mobs.stamp() == before_callback;
+            if cart && result.is_ok() {
+                if !unchanged || !pass.lazy_passengers.is_empty() {
+                    pass.lazy_passengers = std::borrow::Cow::Owned(
+                        self.lazy_vehicle_passengers(&self.creatures.ticked),
+                    );
+                }
+                if !passenger_objects.is_empty() || !self.persist.off_level.is_empty() {
+                    passenger_objects =
+                        std::borrow::Cow::Owned(self.retained_passenger_snapshot(pass.uuid));
+                }
+            }
             mobs = self.mobs.lift();
             pass.effects.swap_live(self, pass.views.bindings);
             if let Err(payload) = result {
@@ -419,6 +463,9 @@ impl Game<'_> {
             }
             lent = LentLevel::take(&mut self.world);
             pass.resume.active = boundary.pauses();
+            if unchanged && cart {
+                continue;
+            }
             // A passive breathing listener changes no rows. The paused mob
             // itself has advanced through the first half of baseTick; refresh
             // just its view. Any untracked mutable loan invalidates the stamp.
@@ -513,11 +560,15 @@ impl Game<'_> {
             return Ok(Turn::Skip);
         }
         let resuming = resume.active;
-        // A cloud that joined before this mob doses it now, at its place in the join
-        // order (`potions/cloud_tick.rs`): `i` is that place, and `index` the mobs'
-        // snapshot slots. A resumed turn was dosed before its pause; the mobs after
-        // it find theirs through the rebuilt list.
+        // Dose in root join order. The stable slot survives row shifts
+        // and waiting riders may be ordered differently from their rows.
         if !resuming {
+            let root = pass.roots.get(slot).copied().unwrap_or(mobs[i].join);
+            let next = if !pass.roots.is_empty() && pass.cart_result.is_ok() {
+                self.next_turn_before(root)
+            } else {
+                None
+            };
             // A panic in a dose's callback (an instant damage's hooks, a mod's
             // notice) unwinds the pass like one in a mob's turn.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -525,7 +576,7 @@ impl Game<'_> {
                     pass.doses,
                     pass.filter,
                     level,
-                    i,
+                    (slot, next.unwrap_or(root)),
                     mobs,
                     &slots.index,
                     &slots.keep,
@@ -535,6 +586,11 @@ impl Game<'_> {
                     effects.died,
                 );
             }))?;
+            if next.is_some() {
+                // A cart can move, remove or seat this mob. Resolve it again
+                // after the callback returns the live rows.
+                return Ok(Turn::Cart(pass.doses.before_next_cloud(root)));
+            }
         }
         let m = &mut mobs[i];
         let retried = pass.retried_rider.take() == Some(m.id);
@@ -991,6 +1047,7 @@ type MobHook = (u32, Arc<MobType>);
 /// What needs the owning host before the next loan. A section write, the
 /// template's own tick and the Post can all be due at the same boundary.
 enum TickBoundary {
+    Cart(JoinSeq),
     Breathing(BreathingPause, usize),
     Consumption(horizon_client::mobs::fox::Consumption),
     RetryRider(u32),
@@ -1016,6 +1073,9 @@ impl TickBoundary {
             ..
         } = pass;
         match self {
+            Self::Cart(root) => {
+                *pass.cart_result = game.advance_to_mob_turn(*root, &mut pass.cart_pass);
+            }
             Self::RetryRider(id) => {
                 game.dismount_mob(*id);
             }
@@ -1080,6 +1140,17 @@ struct TickSections {
 }
 
 impl TickSections {
+    fn swap_table(&self, game: &mut Game<'_>) {
+        if let Some(table) = &self.table {
+            std::mem::swap(
+                &mut game.native_lifecycle.entity_sections,
+                &mut table
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+    }
+
     fn begin(game: &mut Game<'_>, round: &TickRound) -> Self {
         // Each mob's position updates in its tick, in order, filed and told before the next mob
         // is examined. The small record remains separate from `Mob` because teleports update
@@ -1307,6 +1378,7 @@ impl<'a> TickSnapshot<'a> {
                 let slot = snapshot.len();
                 entry.insert(slot as u32);
                 snapshot.push(view(m));
+                self.keep.push(true);
             }
         }
         self.villager_slots.clear();

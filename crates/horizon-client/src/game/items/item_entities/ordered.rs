@@ -68,8 +68,15 @@ impl ItemTurns {
         self.batch = None;
     }
 
+    pub(in crate::game) fn first_before(&self, cut: JoinSeq) -> Option<JoinSeq> {
+        self.turns
+            .get(self.next)
+            .map(|turn| turn.key)
+            .filter(|&key| key < cut)
+    }
+
     pub(in crate::game) fn due_before(&self, cut: JoinSeq) -> bool {
-        self.turns.get(self.next).is_some_and(|turn| turn.key < cut)
+        self.first_before(cut).is_some()
     }
 }
 
@@ -128,7 +135,10 @@ impl Game<'_> {
         if modded {
             *obstacles = None;
         }
-        horizon_client::spans::time("tick_items", || {
+        // A callback in this run can unwind with the batch lent out.
+        // The rows spent by earlier runs have already left the level.
+        let spent = (batch.work.destroyed.len(), batch.work.gone.len());
+        let mut advance = || {
             let mut run = start;
             if self.remote.is_none() && !self.end.travel.travellers.is_empty() {
                 // A teleport needs the live list. Finish earlier merges before
@@ -163,7 +173,22 @@ impl Game<'_> {
             if modded {
                 self.compact_item_removals(&mut batch.work);
             }
+        };
+        let ticked = horizon_client::spans::time("tick_items", || {
+            if modded && spent != (0, 0) {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(advance))
+            } else {
+                advance();
+                Ok(())
+            }
         });
+        if let Err(payload) = ticked {
+            batch.work.destroyed.truncate(spent.0);
+            batch.work.gone.truncate(spent.1);
+            self.ordered.items.turns = turns;
+            self.ordered.items.batch = Some(batch);
+            std::panic::resume_unwind(payload);
+        }
         if modded {
             *obstacles = None;
         }
@@ -171,6 +196,16 @@ impl Game<'_> {
         self.ordered.done = Some(self.ordered.done.map_or(key, |d| d.max(key)));
         self.ordered.items.turns = turns;
         self.ordered.items.batch = Some(batch);
+    }
+
+    /// Finish only the effects of completed turns. The pickup sweeps
+    /// would also take items that never got their turn.
+    pub(in crate::game) fn finish_interrupted_item_turns(&mut self) {
+        if let Some(batch) = self.ordered.items.batch.take() {
+            self.spawn_destroyed_contents_observed(batch.work.destroyed, batch.work.gone);
+            self.drain_entity_inside();
+            self.native_tick_post_batch(batch.round);
+        }
     }
 
     /// The first sweep stays at the usual item phase. Only the items due

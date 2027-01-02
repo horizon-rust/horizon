@@ -15,8 +15,16 @@ impl Game<'_> {
         lap(Phase::Mobs);
         horizon_client::spans::time("tick_spawners", || self.tick_spawners());
         lap(Phase::Spawning);
-        let ticked =
-            horizon_client::spans::time("tick_creature_entities", || self.tick_creature_entities());
+        let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            horizon_client::spans::time("tick_creature_entities", || self.tick_creature_entities())
+        }));
+        // A cart pause can already have spent an item. A failed mob
+        // delivery skips the late item sweep, and another level can tick
+        // next, so commit its contents here while this level is live.
+        if !matches!(ticked, Ok(Ok(()))) {
+            self.finish_interrupted_item_turns();
+        }
+        let ticked = ticked.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         self.dismount_underwater_mob_riders();
         ticked
     }
@@ -36,6 +44,22 @@ impl Game<'_> {
         let levels = self.tickets.levels();
         move |x, z| levels.loaded_entity_ticking(x >> 4, z >> 4)
     }
+    /// LivingEntity.die runs when the killing blow lands. The initial
+    /// sweep takes deaths since the last tick. A projectile that waited
+    /// for a cart can also land a killing blow during the mob pass.
+    pub(super) fn settle_mob_deaths(&mut self) {
+        let killed: Vec<Mob> = self
+            .mobs
+            .iter()
+            .filter(|m| !m.alive() && !m.removed && !self.died.contains(&m.id))
+            .cloned()
+            .collect();
+        for m in killed {
+            self.died.insert(m.id);
+            self.mob_died(&m);
+        }
+    }
+
     /// Clears per-tick pre-vehicle mob bookkeeping at the start of a level tick.
     pub(in crate::game) fn clear_pre_ticked_mobs(&mut self) {
         self.creatures.seen_buf.clear();
@@ -70,6 +94,46 @@ impl Game<'_> {
             }
         }
     }
+    /// `ServerLevel.tickNonPassenger`: when a deferred minecart moves during
+    /// or after the main mob pass and picks up a mob that already took its own
+    /// non-passenger turn earlier in this tick, give that mob (and any live
+    /// mob passengers riding it) its passenger turn under the cart.
+    pub(in crate::game) fn tick_deferred_cart_passengers(
+        &mut self,
+        vehicle: u32,
+        mut boarded: Vec<u32>,
+    ) -> Result<()> {
+        // Only here, in the deferred cart walk, does ticked represent
+        // this tick. Early carts and boats can still see the previous tick's set.
+        let mut candidates = horizon_client::fast_hash::FxHashSet::default();
+        while let Some(id) = boarded.pop() {
+            if self.creatures.ticked.contains(&id)
+                && self.mob_rides_live_vehicle(id, vehicle)
+                && candidates.insert(id)
+            {
+                boarded.extend(
+                    self.resident_riders(id)
+                        .into_iter()
+                        .map(|j| self.mobs[j].id),
+                );
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        self.vehicles_ticking(false);
+        let result = (|| -> Result<()> {
+            self.settle_hurt_teleports()?;
+            self.refresh_gear_knockback_resistance();
+            let empty = horizon_client::fast_hash::FxHashSet::default();
+            let _ =
+                self.run_mob_tick_pass(MobTickFilter::Only(&candidates), false, &empty, &empty)?;
+            Ok(())
+        })();
+        self.vehicles_ticking(true);
+        result
+    }
+
     /// Whether mob `mob_id` is still mounted (directly or via other mobs) on
     /// the live boat or minecart `vehicle_id`.
     pub(super) fn mob_rides_live_vehicle(&self, mob_id: u32, vehicle_id: u32) -> bool {
@@ -258,6 +322,10 @@ impl Game<'_> {
             self.creatures.ticked.clear();
             let primable = self.sulfur_cubes_adopted_explosive();
             self.deliver_pending_mob_actions(level_id)?;
+            self.advance_to_mob_turn(
+                horizon_client::join_seq::JoinSeq::MAX,
+                &mut Default::default(),
+            )?;
             self.finish_creature_entities(&mut laps, &primable)?;
             return Ok(None);
         }
@@ -269,22 +337,23 @@ impl Game<'_> {
         // start of this pass takes its killer from the credit map in
         // `mob_died` below.
         self.resolve_last_hurt_by_refs();
-        // LivingEntity.die runs when the killing blow lands: mobs killed
-        // since the last tick (by the player, explosions...) die first.
-        let killed: Vec<Mob> = self
-            .mobs
-            .iter()
-            .filter(|m| {
-                (main_pass || filter.includes(m.id))
-                    && !m.alive()
-                    && !m.removed
-                    && !self.died.contains(&m.id)
-            })
-            .cloned()
-            .collect();
-        for m in killed {
-            self.died.insert(m.id);
-            self.mob_died(&m);
+        if main_pass {
+            self.settle_mob_deaths();
+        } else {
+            // LivingEntity.die runs when the killing blow lands: mobs killed
+            // since the last tick (by the player, explosions...) die first.
+            let killed: Vec<Mob> = self
+                .mobs
+                .iter()
+                .filter(|m| {
+                    filter.includes(m.id) && !m.alive() && !m.removed && !self.died.contains(&m.id)
+                })
+                .cloned()
+                .collect();
+            for m in killed {
+                self.died.insert(m.id);
+                self.mob_died(&m);
+            }
         }
         // Their victims have been looted and mourned: no charged creeper is
         // waiting any more.
@@ -383,6 +452,14 @@ impl Game<'_> {
         let passenger_objects = self.retained_passenger_snapshot(uuid);
         let mut pending = self.creatures.pending.remove(level_id).unwrap_or_default();
         let primable = self.sulfur_cubes_adopted_explosive();
+        let mob_turns = if main_pass {
+            self.mob_turns(&mut snapshot)
+        } else {
+            Default::default()
+        };
+        let interleaved =
+            main_pass && (!mob_turns.roots.is_empty() || !self.ordered.waiting_carts.is_empty());
+        let mut cart_result = Ok(());
         let mut mobs = self.mobs.lift();
         #[cfg(test)]
         super::entity::taken_pass_tests::after_take(self);
@@ -437,6 +514,8 @@ impl Game<'_> {
         let lent = horizon_client::health::LentLevel::take(&mut self.world);
         let (lent, dispatch_panic) = self.tick_borrowed_creatures(borrowed_tick::BorrowedMobTick {
             mobs: &mut mobs,
+            mob_turns,
+            cart_result: &mut cart_result,
             doses: &mut doses,
             snapshot: &mut snapshot,
             passenger_objects: &passenger_objects,
@@ -513,6 +592,18 @@ impl Game<'_> {
             }
         }
         self.creatures.ticked = ticked;
+        if dispatch_panic.is_none() {
+            // The successful final sweep consumed all pushes for surviving mobs.
+            pending.pushes.clear();
+        }
+        // A passenger pass nested inside a cart callback may have retained
+        // its own unentered actions. Keep them ahead of the outer output.
+        if let Some(mut nested) = self.creatures.pending.remove(level_id) {
+            pending.batches.append(&mut nested.batches);
+            pending.retained_passes += nested.retained_passes;
+            pending.refusal_logged |= nested.refusal_logged;
+            pending.pushes.append(nested.pushes);
+        }
         // Completed brain actions are never fed back into the producer pass.
         if !events.is_empty() || !guest_events.is_empty() {
             pending.batches.push_back(MobOutputBatch {
@@ -523,10 +614,6 @@ impl Game<'_> {
         // A successful producer can still be retained behind a failing consumer.
         // Count before any downstream callbacks; fully empty delivery resets it.
         pending.retained_passes += 1;
-        if dispatch_panic.is_none() {
-            // The successful final sweep consumed all pushes for surviving mobs.
-            pending.pushes.clear();
-        }
         // Committed before the dose tail: a callback in it can unwind, and the
         // retained output must not go with the local batch.
         self.creatures.pending.insert(level_id, pending);
@@ -534,7 +621,12 @@ impl Game<'_> {
         // The tail doses only of a pass that completed; the clouds go back
         // into the level either way (`finish_cloud_doses` / `return_cloud_doses`).
         if main_pass {
-            self.finish_cloud_doses(doses, &mut dead, dispatch_panic.is_none());
+            self.finish_cloud_doses(
+                doses,
+                &mut dead,
+                dispatch_panic.is_none(),
+                interleaved.then_some(&mut cart_result),
+            );
         } else {
             self.return_cloud_doses(doses);
         }
@@ -560,7 +652,13 @@ impl Game<'_> {
             }
         }
         laps.lap("creature_retain");
-        if main_pass {
+        let cart_result = if main_pass {
+            // Keep the first ordered error, but deliver deaths and fuse
+            // effects below before returning it. Their rows have gone.
+            let cart_result = cart_result.and(self.advance_to_mob_turn(
+                horizon_client::join_seq::JoinSeq::MAX,
+                &mut Default::default(),
+            ));
             if !skip_mobs.is_empty() && !pre_ticked_ran.is_empty() {
                 self.creatures.boarding_cooldown_done.extend(
                     skip_mobs
@@ -577,40 +675,44 @@ impl Game<'_> {
             self.villager_item_sense();
             self.villager_pickups();
             laps.lap("creature_villagers");
-        } else if let Some(ran) = pre_ran.as_ref() {
-            for i in 0..self.mobs.len() {
-                let m = &self.mobs[i];
-                if m.extra.boarding_cooldown > 0 && ran.contains(&m.id) {
-                    self.mobs[i].extra.boarding_cooldown -= 1;
+            cart_result
+        } else {
+            if let Some(ran) = pre_ran.as_ref() {
+                for i in 0..self.mobs.len() {
+                    let m = &self.mobs[i];
+                    if m.extra.boarding_cooldown > 0 && ran.contains(&m.id) {
+                        self.mobs[i].extra.boarding_cooldown -= 1;
+                    }
                 }
-            }
-            // Seat any mob-on-mob descendants that pre-ticked with their root
-            // mob, without touching boat/cart seats.
-            if self
-                .mobs
-                .iter()
-                .any(|m| filter.includes(m.id) && m.extra.mount.is_some())
-            {
-                let index: std::collections::HashMap<u32, usize> = self
+                // Seat any mob-on-mob descendants that pre-ticked with their root
+                // mob, without touching boat/cart seats.
+                if self
                     .mobs
                     .iter()
-                    .enumerate()
-                    .map(|(i, m)| (m.id, i))
-                    .collect();
-                for _ in 0..3 {
-                    for i in 0..self.mobs.len() {
-                        let m = &self.mobs[i];
-                        if filter.includes(m.id)
-                            && m.extra.mount.is_some()
-                            && !blocked.contains(&m.id)
-                            && !lazy_passengers.contains(&m.id)
-                        {
-                            self.position_mob_rider(i, &index);
+                    .any(|m| filter.includes(m.id) && m.extra.mount.is_some())
+                {
+                    let index: std::collections::HashMap<u32, usize> = self
+                        .mobs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| (m.id, i))
+                        .collect();
+                    for _ in 0..3 {
+                        for i in 0..self.mobs.len() {
+                            let m = &self.mobs[i];
+                            if filter.includes(m.id)
+                                && m.extra.mount.is_some()
+                                && !blocked.contains(&m.id)
+                                && !lazy_passengers.contains(&m.id)
+                            {
+                                self.position_mob_rider(i, &index);
+                            }
                         }
                     }
                 }
             }
-        }
+            cart_result
+        };
         // A set, as for the bindings above: a scan of every mob for each dead
         // one is quadratic on mass death. `mob_died` can add or remove mobs,
         // so rebuild when its callback changes the list.
@@ -674,6 +776,7 @@ impl Game<'_> {
         if let Some(saved) = saved_ticked {
             self.creatures.ticked = saved;
         }
+        cart_result?;
         delivery?;
         if main_pass {
             self.finish_creature_entities(&mut laps, &primable)?;
@@ -738,9 +841,6 @@ impl Game<'_> {
     ) -> Result<()> {
         self.drain_entity_inside();
         laps.lap("creature_events");
-        // Carts held behind an earlier mob tick after it and before the
-        // ordered entities that joined after them.
-        self.tick_deferred_carts()?;
         self.ordered_before(super::ordered_tick::Batch::Projectiles)?;
         let late_cut = self.ordered.late_stand_cut();
         self.tick_projectiles_until(horizon_client::join_seq::JoinSeq::UNJOINED, late_cut, true)?;

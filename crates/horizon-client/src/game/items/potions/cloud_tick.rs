@@ -14,13 +14,13 @@
 
 use super::super::dragon::Breath;
 use super::{Victim, mob_can_be_affected, mob_effect_id};
-use crate::game::Game;
 use crate::game::combat::PlayerCredit;
+use crate::game::{Game, commands::Target};
 use horizon_client::health::{Attack, DamageLevel};
 use horizon_client::join_seq::{JoinList, JoinSeq, ResidentList, RestoreOrder};
 use horizon_client::lan::playerdata::ints_uuid;
 use horizon_client::mobs::{Damage, Mob, Seen, Who, seen_grid::SeenGrid};
-use horizon_core::geometry::Aabb;
+use horizon_core::geometry::{Aabb, Vec3};
 use std::collections::{HashMap, HashSet};
 
 /// One of a cloud's effects: (id, duration, amplifier).
@@ -32,8 +32,9 @@ pub(in crate::game) type EntityTags = HashMap<String, HashSet<String>>;
 /// run in the mob loop, at each cloud's place among the mobs.
 #[derive(Default)]
 pub(in crate::game) struct CloudDoses {
-    /// Each such cloud's join number and the box it doses, in join order.
-    pub(super) due: Vec<(JoinSeq, Aabb)>,
+    /// Keep the search radius from before the first victim used any.
+    /// An intervening item or cart can move the cloud before its dose.
+    pub(super) due: Vec<(JoinSeq, f32)>,
     /// The clouds, out of `Game` while the mobs tick (`held`).
     clouds: ResidentList<Breath>,
     held: bool,
@@ -148,6 +149,11 @@ fn affect_mob(
     }
 }
 
+pub(super) fn dose_area([x, y, z]: [f64; 3], radius: f32) -> Aabb {
+    let r = f64::from(radius);
+    Aabb::new(Vec3::new(x - r, y, z - r), Vec3::new(x + r, y + 0.5, z + r))
+}
+
 impl CloudDoses {
     /// Whether a dose is due before a mob's turn this tick, not only after
     /// them all: a cloud due joined before one of `mobs`.
@@ -156,6 +162,30 @@ impl CloudDoses {
         self.due
             .first()
             .is_some_and(|&(join, _)| mobs.iter().any(|m| join < m.join))
+    }
+
+    /// An intervening cart or item may advance only as far as the next
+    /// dose. The mob loop applies that dose when the live rows return.
+    pub(in crate::game) fn before_next_cloud(&self, root: JoinSeq) -> JoinSeq {
+        self.due.first().map_or(root, |&(join, _)| root.min(join))
+    }
+
+    /// Restore the real cloud rows across a full Game callback and lift
+    /// them again to pick up its changes, including on unwind.
+    pub(in crate::game) fn restore_clouds(&mut self, game: &mut Game<'_>) -> bool {
+        if !std::mem::take(&mut self.held) {
+            return false;
+        }
+        game.breath_clouds.restore(
+            std::mem::take(&mut self.clouds),
+            RestoreOrder::SurvivorsFirst,
+        );
+        true
+    }
+
+    pub(in crate::game) fn lift_clouds(&mut self, game: &mut Game<'_>) {
+        self.clouds = game.breath_clouds.lift();
+        self.held = true;
     }
 }
 
@@ -172,7 +202,7 @@ impl Game<'_> {
         let candidates: Vec<(u32, String, f64, f64)> = self
             .mobs
             .iter()
-            .filter(|m| m.alive() && m.bounds().intersects(area))
+            .filter(|m| !m.removed && m.alive() && m.bounds().intersects(area))
             .map(|m| (m.id, m.kind.id.clone(), m.position.x, m.position.z))
             .collect();
         candidates
@@ -202,14 +232,12 @@ impl Game<'_> {
             }
         }
     }
-    /// Before the mob loop: the doses due in it, with the clouds out of the
-    /// level for the loop (nothing reaches them while the mobs tick).
+    /// Lend the due clouds to the mob loop between full Game callbacks.
     pub(in crate::game) fn take_cloud_doses(&mut self) -> CloudDoses {
         let mut doses = std::mem::take(&mut self.potions.cloud_doses);
         if !doses.due.is_empty() {
             doses.due.sort_unstable_by_key(|d| d.0);
-            doses.clouds = self.breath_clouds.lift();
-            doses.held = true;
+            doses.lift_clouds(self);
         }
         doses
     }
@@ -229,21 +257,18 @@ impl Game<'_> {
             None => Attack::default(),
         }
     }
-    /// Before mob `at`'s turn in the mob loop: the doses of the clouds that
-    /// joined before it. The loop holds `Game`'s mobs, so the dose works on the
-    /// loop's own list: it reads the mobs as they are at that point, as
-    /// `getEntitiesOfClass` does, and redoes the dosed mobs' snapshot slots so
-    /// the mobs after them see the new state. `at` is the current mob's place in
-    /// that list; `slots` maps a mob's id to its snapshot slot, which differ
-    /// once a resumed pass has rebuilt the list. What reaches outside the mobs
-    /// (`onEffectAdded`) is told after the loop; a mob that died after its own
-    /// turn dies now (`dead`).
+    /// Apply the clouds that joined before this mob's root turn. The
+    /// cursor counts snapshot slots in tick order. Both a resumed pass
+    /// and a passenger waiting for its vehicle can put a mob at another
+    /// position in the owning list. Read the live rows there, then update
+    /// their snapshot slots so later mobs see the new state. A mob whose
+    /// turn has passed dies now. Report `onEffectAdded` after the loop.
     pub(in crate::game) fn run_cloud_doses(
         &self,
         doses: &mut CloudDoses,
         filter: crate::game::creatures::MobTickFilter<'_>,
         level: &mut DamageLevel<'_>,
-        at: usize,
+        (cursor, before): (usize, JoinSeq),
         mobs: &mut JoinList<Mob>,
         slots: &horizon_client::fast_hash::FxHashMap<u32, u32>,
         keep: &[bool],
@@ -252,7 +277,6 @@ impl Game<'_> {
         dead: &mut Vec<Mob>,
         died: &mut horizon_client::fast_hash::FxHashSet<u32>,
     ) {
-        let before = mobs.get(at).map_or(JoinSeq::MAX, |m| m.join);
         let slot_of = |id: u32| slots.get(&id).map(|&slot| slot as usize);
         let kept = |slot: Option<usize>| slot.is_none_or(|s| keep.get(s).copied().unwrap_or(true));
         let tags = &world_stations!(self).enchantments.entity_tags;
@@ -269,7 +293,7 @@ impl Game<'_> {
         } = doses;
         let mut idx = 0;
         while idx < due.len() && due[idx].0 < before {
-            let (join, area) = if only_pass {
+            let (join, radius) = if only_pass {
                 let entry = due[idx];
                 idx += 1;
                 entry
@@ -283,6 +307,10 @@ impl Game<'_> {
                 }
                 continue;
             };
+            if self.target_removed(&Target::Cloud(clouds[k].id)) {
+                continue;
+            }
+            let area = dose_area(clouds[k].at, radius);
             let mut gone = None;
             clouds.update(k, |c| {
                 let Some(effects) = c.potion.as_ref().map(|p| p.effects.clone()) else {
@@ -293,6 +321,7 @@ impl Game<'_> {
                         let m = &mobs[j];
                         (!only_pass || filter.includes(m.id))
                             && kept(slot_of(m.id))
+                            && !m.removed
                             && m.alive()
                             && m.bounds().intersects(area)
                             && takes(tags, &effects, m)
@@ -339,10 +368,14 @@ impl Game<'_> {
                     let m = &mut mobs[j];
                     // A mob whose turn is over has already left its death to the
                     // next tick: it dies now (`LivingEntity.die` runs at the blow).
-                    if !m.alive() && !m.removed && j < at && died.insert(m.id) {
+                    let slot = slot_of(m.id);
+                    if !m.alive()
+                        && !m.removed
+                        && slot.is_some_and(|s| s < cursor)
+                        && died.insert(m.id)
+                    {
                         dead.push(m.clone());
                     }
-                    let slot = slot_of(m.id);
                     let alive = kept(slot);
                     if let Some(slot) = slot
                         && let Some(s) = snapshot.get_mut(slot)
@@ -395,6 +428,7 @@ impl Game<'_> {
         mut doses: CloudDoses,
         dead: &mut Vec<Mob>,
         complete: bool,
+        mut cart_result: Option<&mut horizon_client::Result<()>>,
     ) {
         // A dose's callback can unwind (`damage_by`, a mod's notice): the clouds
         // are restored below either way, before the panic goes on.
@@ -403,10 +437,25 @@ impl Game<'_> {
                 doses.due.clear();
                 return;
             }
-            for (join, area) in std::mem::take(&mut doses.due) {
+            let mut pass = Default::default();
+            for (join, radius) in std::mem::take(&mut doses.due) {
+                // The last mob can precede both a waiting cart and a
+                // dose. A callback ahead of the dose sees the old health.
+                if let Some(result) = cart_result.as_deref_mut()
+                    && result.is_ok()
+                    && self.next_turn_before(join).is_some()
+                {
+                    doses.restore_clouds(self);
+                    *result = self.advance_to_mob_turn(join, &mut pass);
+                    doses.lift_clouds(self);
+                }
                 let Some(k) = doses.clouds.locate(join) else {
                     continue;
                 };
+                if self.target_removed(&Target::Cloud(doses.clouds[k].id)) {
+                    continue;
+                }
+                let area = dose_area(doses.clouds[k].at, radius);
                 let mut gone = None;
                 doses.clouds.update(k, |c| {
                     let Some(effects) = c.potion.as_ref().map(|p| p.effects.clone()) else {
@@ -454,11 +503,7 @@ impl Game<'_> {
         }));
         // The clouds go back into the level whether the tail finished or a
         // callback unwound: the local list would drop them.
-        if std::mem::take(&mut doses.held) {
-            let clouds = std::mem::take(&mut doses.clouds);
-            self.breath_clouds
-                .restore(clouds, RestoreOrder::SurvivorsFirst);
-        }
+        doses.restore_clouds(self);
         // A cloud a dose used up takes its `noPhysics` write with it.
         for id in std::mem::take(&mut doses.removed) {
             self.forget_destroyed_entity(id);

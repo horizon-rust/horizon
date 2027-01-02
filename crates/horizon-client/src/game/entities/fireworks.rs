@@ -9,6 +9,7 @@ use horizon_client::{
     collisions::{PowderSnowSubject, SceneCollisions},
     health::Attack,
     items::ItemStack,
+    join_seq::JoinSeq,
     mesher::Vertex,
     mobs::{Damage, Mob, Species, Who},
     particles::{ParticleOptions, ParticleType},
@@ -394,23 +395,38 @@ impl Game<'_> {
     }
     pub(in crate::game) fn tick_rockets(&mut self) {
         self.native_rocket_sizes();
-        let targets = if self.rockets.is_empty() {
-            Vec::new()
-        } else {
-            self.rocket_targets()
-        };
+        let joins = super::ordered_tick::split_shots(
+            self.rockets.iter().map(|shot| shot.join),
+            self.ordered
+                .waiting_carts
+                .last()
+                .into_iter()
+                .chain(self.ordered.waiting_tridents.last())
+                .min(),
+            &mut self.ordered.waiting_rockets,
+        );
+        self.tick_rocket_joins(joins);
+    }
+
+    pub(super) fn tick_rocket_joins(&mut self, joins: Vec<JoinSeq>) {
+        if joins.is_empty() {
+            return;
+        }
+        let targets = self.rocket_targets();
         let ticking = self.entity_ticking_area();
-        let hears_impacts = !self.rockets.is_empty() && self.native_hears_impacts();
-        let mut i = 0;
-        while i < self.rockets.len() {
+        let hears_impacts = self.native_hears_impacts();
+        let mut hint = 0;
+        for join in joins {
+            let Some(i) = self.rockets.locate_hinted(join, hint) else {
+                continue;
+            };
+            hint = i + 1;
             // ServerLevel.tick: only entities in entity-ticking chunks tick.
             let at = self.rockets[i].position;
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
                 self.rockets[i].previous = at;
-                i += 1;
                 continue;
             }
-            let join = self.rockets[i].join;
             let mut r = self.rockets.extract(join).unwrap();
             #[cfg(feature = "state-digest")]
             self.trace_dispatch(&r, false);
@@ -603,11 +619,6 @@ impl Game<'_> {
             let (id, from, to) = (r.id, r.previous, r.position);
             self.rockets.put_back(i, r);
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
-            i = self
-                .rockets
-                .iter()
-                .position(|rocket| rocket.id == id)
-                .map_or(i, |index| index + 1);
         }
     }
     /// `FireworkRocketEntity.explode` and `dealExplosionDamage`.

@@ -1014,6 +1014,9 @@ impl Game<'_> {
                     && lo.z < max[2]
                     && hi.z > min[2]
             })
+            // A preceding item callback can have discarded another
+            // drop while its row still waits for the removal sweep.
+            .filter(|&i| !self.target_removed(&super::commands::Target::Item(self.dropped[i].id)))
             .filter(|&i| !self.quarantine_holds(&self.dropped[i].stack))
             .collect();
         meeting.sort_by_key(|&i| {

@@ -84,6 +84,10 @@ impl Game<'_> {
     /// `VehicleMoveEvent` for the boats and minecarts server players ride
     /// (and left less than ten seconds ago): once a tick, after they moved.
     pub(super) fn tick_vehicle_watch(&mut self) {
+        // A recently dismounted cart can still have a later turn.
+        if !self.ordered.waiting_carts.is_empty() {
+            return;
+        }
         let riders: Vec<(u32, u32, u128)> = self.lan.as_ref().map_or_else(Vec::new, |h| {
             h.hub
                 .guests

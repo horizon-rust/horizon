@@ -132,8 +132,18 @@ pub struct OrderedTicks<I, U> {
     /// The falling blocks (id, join) that ended a tick still falling with a part listening to
     /// `falling_tick`, delivered after the pass.
     pub falling_ticked: Vec<(u32, JoinSeq)>,
-    /// Unridden minecarts that joined after an entity of a later batch.
-    pub deferred_carts: Vec<(JoinSeq, u32)>,
+    /// The first mob root, including a passenger at its vehicle's join.
+    pub first_mob: Option<JoinSeq>,
+    /// Carts behind that root, earliest at the back for the mob walk.
+    pub waiting_carts: Vec<JoinSeq>,
+    /// The cart family asks its listeners once, even across mob turns.
+    pub cart_round: Option<U>,
+    /// A later trident must see the cart after its move, even if an
+    /// earlier mob has held that move back past the usual trident pass.
+    pub waiting_tridents: Vec<JoinSeq>,
+    /// A rocket must not kill the target of an earlier delayed trident.
+    pub waiting_rockets: Vec<JoinSeq>,
+    pub trident_round: Option<U>,
 }
 
 impl<I: Default, U> Default for OrderedTicks<I, U> {
@@ -150,7 +160,12 @@ impl<I: Default, U> Default for OrderedTicks<I, U> {
             pending_buf: Vec::new(),
             restarts: TickRestarts::default(),
             falling_ticked: Vec::new(),
-            deferred_carts: Vec::new(),
+            first_mob: None,
+            waiting_carts: Vec::new(),
+            cart_round: None,
+            waiting_tridents: Vec::new(),
+            waiting_rockets: Vec::new(),
+            trident_round: None,
         }
     }
 }
@@ -198,11 +213,6 @@ impl<I, U> OrderedTicks<I, U> {
         key < join && key < self.born && self.done.is_none_or(|d| key > d)
     }
 
-    /// Defer an unridden minecart that joined after an entity of a later batch.
-    pub fn defer_cart(&mut self, join: JoinSeq, id: u32) {
-        self.deferred_carts.push((join, id));
-    }
-
     /// Treat every entity that has joined so far as already announced.
     pub fn announce_through(&mut self, join: JoinSeq) {
         self.announced = self.announced.max(join);
@@ -217,7 +227,12 @@ impl<I, U> OrderedTicks<I, U> {
         self.lava_random = None;
         self.unsimulated = None;
         self.falling_ticked.clear();
-        self.deferred_carts.clear();
+        self.first_mob = firsts[Batch::Mobs as usize];
+        self.waiting_carts.clear();
+        self.cart_round = None;
+        self.waiting_tridents.clear();
+        self.waiting_rockets.clear();
+        self.trident_round = None;
     }
 
     /// Draw the next float from the orbs' lazy lava random.

@@ -9,6 +9,7 @@ use horizon_client::{
     arrows::{BlockReaction, Pickup, back_off, clip_block_hit},
     enchant::EffectContext,
     items::ItemStack,
+    join_seq::JoinSeq,
     lan::guest::Guest,
     mesher::Vertex,
     mobs::{Damage, DamageKind, Species, Who, anim::Poses},
@@ -915,21 +916,36 @@ impl Game<'_> {
             return;
         }
         self.native_trident_sizes();
+        let joins = super::ordered_tick::split_shots(
+            self.tridents.iter().map(|shot| shot.join),
+            self.ordered.waiting_carts.last(),
+            &mut self.ordered.waiting_tridents,
+        );
+        self.tick_trident_joins(joins);
+    }
+
+    /// Use the same listener decision when a cart delays part of this
+    /// family. Refresh the target boxes after the cart has moved.
+    pub(super) fn tick_trident_joins(&mut self, joins: Vec<JoinSeq>) {
+        let mut round = self
+            .ordered
+            .trident_round
+            .take()
+            .unwrap_or_else(|| self.native_tick_round());
+        if joins.is_empty() {
+            self.ordered.trident_round = Some(round);
+            return;
+        }
         let catchers = self.trident_catchers();
         let ticking = self.entity_ticking_area();
-        let mut round = self.native_tick_round();
         let mut targets = self.projectile_targets();
         targets.extend(self.lan_projectile_targets());
-        let ids: Vec<u32> = self.tridents.iter().map(|t| t.id).collect();
         let mut hint = 0;
-        for id in ids {
-            let Some(i) = (if self.tridents.get(hint).is_some_and(|t| t.id == id) {
-                Some(hint)
-            } else {
-                self.tridents.iter().position(|t| t.id == id)
-            }) else {
+        for join in joins {
+            let Some(i) = self.tridents.locate_hinted(join, hint) else {
                 continue;
             };
+            let id = self.tridents[i].id;
             hint = i + 1;
             let at = self.tridents[i].position;
             self.tridents[i].previous = at;
@@ -939,12 +955,8 @@ impl Game<'_> {
             if !self.native_tick_pre_one(&mut round, id, "minecraft:trident") {
                 continue;
             }
-            // The hook had `&mut self`: find the trident again by id.
-            let Some(i) = (if self.tridents.get(i).is_some_and(|t| t.id == id) {
-                Some(i)
-            } else {
-                self.tridents.iter().position(|t| t.id == id)
-            }) else {
+            // A hook can move a row or replace a trident with the same id.
+            let Some(i) = self.tridents.locate_hinted(join, i) else {
                 continue;
             };
             hint = i + 1;
@@ -1697,6 +1709,9 @@ impl Game<'_> {
             hint = insert_at + 1;
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
             self.native_tick_post_one(&round, id, "minecraft:trident");
+        }
+        if !self.ordered.waiting_tridents.is_empty() {
+            self.ordered.trident_round = Some(round);
         }
     }
     /// ThrownTridentRenderer.

@@ -5,13 +5,14 @@
 //! furnace and TNT variants, saving, and `AbstractMinecartRenderer`'s old
 //! rail-following render with the display block.
 
-use super::{Game, Hit, InteractTarget, Keys, entity::Entity};
+use super::{Game, Hit, InteractTarget, Keys, commands::Target, entity::Entity};
 use horizon_client::actions::Action;
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::mobs::seen_grid::SeenGrid;
 use horizon_client::{
     containers::BlockEntity,
     items::ItemStack,
+    join_seq::JoinSeq,
     mesher::Vertex,
     mobs::{Species, Who, anim::Poses, riders},
     particles::{ParticleOptions, ParticleType},
@@ -28,6 +29,14 @@ use horizon_core::{
 use horizon_world::registry::BlockStateId;
 #[cfg(test)]
 use std::sync::Arc;
+
+/// A single cart pass can pause at many mob boundaries. Keep the grid
+/// between them unless another turn has written the cart list.
+#[derive(Default)]
+pub(super) struct CartPass {
+    index: CartIndex,
+    stamp: Option<horizon_client::join_seq::ListStamp>,
+}
 
 /// With more carts than this the players are not prefiltered (`player_may_meet_a_cart` asks each cart):
 /// the walk over every player is the way it was.

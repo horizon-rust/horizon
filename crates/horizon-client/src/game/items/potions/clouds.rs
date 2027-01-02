@@ -450,11 +450,7 @@ impl Game<'_> {
             potion.victims.clear();
             return true;
         }
-        let r = f64::from(c.radius);
-        let area = Aabb::new(
-            Vec3::new(c.at[0] - r, c.at[1], c.at[2] - r),
-            Vec3::new(c.at[0] + r, c.at[1] + 0.5, c.at[2] + r),
-        );
+        let area = cloud_tick::dose_area(c.at, c.radius);
         let effects = potion.effects.clone();
         // An owner that was not in place at load resolves now, as vanilla's
         // `EntityReference` does at each `getOwner`.
@@ -489,7 +485,7 @@ impl Game<'_> {
             // A mob joined before this cloud: its mob doses wait for their place in the
             // mob loop. The players' are given here, as `ServerPlayer.doTick` runs
             // before the level's entities.
-            self.potions.cloud_doses.due.push((c.join, area));
+            self.potions.cloud_doses.due.push((c.join, c.radius));
         } else {
             // Only mobs that at least one of the cloud's effects can affect are
             // taken (`cloud_mob_candidates`), so the others neither become
