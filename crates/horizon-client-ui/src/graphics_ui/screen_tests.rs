@@ -420,12 +420,12 @@ fn the_wheel_scrolls_and_stops_at_both_ends_without_changing_values() {
     // A slider being changed doesn't take the wheel either: a controller scrolls with it.
     press(&mut ui, &mut s, (gamma[0] + 4.0, gamma[1] + 4.0));
     assert!(ui.changes_value());
-    let before = ui.scroll_amount();
-    ui.scroll(&s, SIZE, -1.0);
-    assert_eq!(ui.scroll_amount(), before + 18.0);
-    assert_eq!(s.gamma, 0.25);
     let cols = Columns::of(SIZE.0, SIZE.1);
     let (_, content) = ui.lines_at(&s, SIZE);
+    ui.scroll(&s, SIZE, -1.0);
+    // General now fits almost entirely: one notch reaches its end.
+    assert_eq!(ui.scroll_amount(), content - (cols.bottom - cols.top));
+    assert_eq!(s.gamma, 0.25);
     ui.scroll(&s, SIZE, -1000.0);
     assert_eq!(ui.scroll_amount(), content - (cols.bottom - cols.top));
     ui.scroll(&s, SIZE, 1000.0);
@@ -790,12 +790,16 @@ fn lod_distance_slides_after_render_distance_without_changing_it() {
     let near = s.render_distance;
     assert_eq!(item.label(&s, &NONE).plain(), "LOD Distance: Off");
     assert_eq!(item.slider(&s), Some(0.0));
-    let items: Vec<_> = items().into_iter().map(|(_, i)| i).collect();
-    let render = items
+    let pages: Vec<_> = items().into_iter().collect();
+    let render = pages
         .iter()
-        .position(|i| *i == Item::Vanilla(Opt::RenderDistance))
+        .position(|(_, i)| *i == Item::Vanilla(Opt::RenderDistance))
         .unwrap();
-    assert_eq!(items[render + 1], item);
+    let lod = pages.iter().position(|(_, i)| *i == item).unwrap();
+    // Render Distance stays in General, LOD Distance on the Far Terrain page.
+    assert!(lod > render, "LOD Distance follows Render Distance");
+    assert_eq!(pages[lod].0, Page::FarTerrain);
+    assert_eq!(pages[render].0, Page::General);
     // Every stop is reachable and reads back as the same position.
     for (i, &distance) in LOD_STEPS.iter().enumerate() {
         let at = i as f32 / (LOD_STEPS.len() - 1) as f32;
@@ -828,6 +832,47 @@ fn lod_distance_slides_after_render_distance_without_changing_it() {
     assert_eq!(item.slider(&s), Some(13.0 / 23.0));
     s.horizon.lod_distance = 12;
     assert_eq!(item.slider(&s), Some(1.0 / 23.0));
+}
+
+#[test]
+fn far_terrain_quality_sliders_round_trip() {
+    let mut s = Settings::default();
+    for (item, values) in [
+        (Item::Horizon(H::DetailLevel), [2, 3, 4]),
+        (Item::Horizon(H::HeightmapLevel), [6, 7, 8]),
+        (Item::Horizon(H::MaxSteps), [32, 64, 128]),
+    ] {
+        for (i, value) in values.iter().enumerate() {
+            let at = i as f32 / 2.0;
+            item.set_slider(&mut s, at, &NONE);
+            assert_eq!(item.slider(&s), Some(at), "{item:?} at {value}");
+            assert_eq!(
+                match item {
+                    Item::Horizon(H::DetailLevel) => s.horizon.detail_level as i32,
+                    Item::Horizon(H::HeightmapLevel) => s.horizon.heightmap_level as i32,
+                    _ => s.horizon.max_steps,
+                },
+                *value
+            );
+        }
+    }
+    // Greyed out with LOD Distance off, live once it is up.
+    s.horizon.lod_distance = 0;
+    for item in [
+        Item::Horizon(H::DetailLevel),
+        Item::Horizon(H::HeightmapLevel),
+        Item::Horizon(H::MaxSteps),
+    ] {
+        assert!(item.inactive(&s, &NONE).is_some(), "{item:?}");
+    }
+    s.horizon.lod_distance = 256;
+    for item in [
+        Item::Horizon(H::DetailLevel),
+        Item::Horizon(H::HeightmapLevel),
+        Item::Horizon(H::MaxSteps),
+    ] {
+        assert!(item.inactive(&s, &NONE).is_none(), "{item:?}");
+    }
 }
 
 /// With far terrain on, Render Distance reads "Full Detail Distance" but keeps vanilla's

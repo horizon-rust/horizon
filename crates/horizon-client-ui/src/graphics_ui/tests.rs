@@ -872,43 +872,57 @@ fn render_distance_warns_about_mesh_memory_past_48_chunks() {
 }
 
 #[test]
-fn lod_zoom_detail_is_in_distant_terrain_settings_not_extras_page() {
-    let distant = rows()
+fn lod_settings_live_on_the_far_terrain_page() {
+    let detail = rows()
         .into_iter()
-        .find(|(page, _)| *page == Page::Performance)
+        .find(|(page, _)| *page == Page::FarTerrain)
         .and_then(|(_, groups)| {
             groups
                 .into_iter()
-                .find(|(name, _)| *name == "Distant terrain")
+                .find(|(name, _)| *name == "Detail")
                 .map(|(_, items)| items)
         })
-        .expect("Distant terrain group on Performance page");
+        .expect("Detail group on Far Terrain page");
     assert!(
-        distant
+        detail
             .iter()
             .any(|s| s.item == Item::Extra(crate::extras::Item::LodZoomDetail))
     );
+    assert!(
+        detail
+            .iter()
+            .any(|s| s.item == Item::Horizon(H::DetailLevel))
+    );
+    let mesh = rows()
+        .into_iter()
+        .find(|(page, _)| *page == Page::FarTerrain)
+        .and_then(|(_, groups)| {
+            groups
+                .into_iter()
+                .find(|(name, _)| *name == "Mesh")
+                .map(|(_, items)| items)
+        })
+        .expect("Mesh group on Far Terrain page");
+    for item in [Item::Horizon(H::HeightmapLevel), Item::Horizon(H::MaxSteps)] {
+        assert!(mesh.iter().any(|s| s.item == item), "{item:?}");
+    }
     assert!(
         !crate::extras::rows()
             .into_iter()
             .any(|r| r == Ok(crate::extras::Item::LodZoomDetail))
     );
-}
-
-#[test]
-fn lod_disk_cache_is_in_advanced_chunk_loading() {
-    let loading = rows()
+    let storage = rows()
         .into_iter()
-        .find(|(page, _)| *page == Page::Advanced)
+        .find(|(page, _)| *page == Page::FarTerrain)
         .and_then(|(_, groups)| {
             groups
                 .into_iter()
-                .find(|(name, _)| *name == "Chunk loading")
+                .find(|(name, _)| *name == "Storage")
                 .map(|(_, items)| items)
         })
-        .expect("Chunk loading group on Advanced page");
+        .expect("Storage group on Far Terrain page");
     assert!(
-        loading
+        storage
             .iter()
             .any(|s| s.item == Item::Horizon(H::LodDiskCache))
     );

@@ -4,6 +4,12 @@ use super::items::max_workers;
 use super::*;
 
 const UPLOAD_STEPS: [u32; 8] = [0, 256, 512, 1024, 2048, 4096, 8192, 16384];
+/// Coarsest tile level generated in full rather than sampled.
+const DETAIL_LEVEL_STEPS: [u8; 3] = [2, 3, 4];
+/// Tile level from which a column becomes a surface heightmap.
+const HEIGHTMAP_LEVEL_STEPS: [u8; 3] = [6, 7, 8];
+/// Steps a coarse tile takes across a finer one at the seam.
+const MAX_STEPS_STEPS: [i32; 3] = [32, 64, 128];
 /// What the LOD Distance slider stops at, in chunks: off, fine steps up to 256
 /// for a short ring of far terrain past a small render distance (a phone or an
 /// integrated GPU at 8 chunks wants LOD to 12 or 16, not 64), then each doubling
@@ -221,6 +227,27 @@ impl H {
                     .unwrap_or(LOD_STEPS.len() - 1);
                 Some(i as f32 / (LOD_STEPS.len() - 1) as f32)
             }
+            H::DetailLevel => {
+                let i = DETAIL_LEVEL_STEPS
+                    .iter()
+                    .position(|&d| d >= g.detail_level)
+                    .unwrap_or(DETAIL_LEVEL_STEPS.len() - 1);
+                Some(i as f32 / (DETAIL_LEVEL_STEPS.len() - 1) as f32)
+            }
+            H::HeightmapLevel => {
+                let i = HEIGHTMAP_LEVEL_STEPS
+                    .iter()
+                    .position(|&d| d >= g.heightmap_level)
+                    .unwrap_or(HEIGHTMAP_LEVEL_STEPS.len() - 1);
+                Some(i as f32 / (HEIGHTMAP_LEVEL_STEPS.len() - 1) as f32)
+            }
+            H::MaxSteps => {
+                let i = MAX_STEPS_STEPS
+                    .iter()
+                    .position(|&d| d >= g.max_steps)
+                    .unwrap_or(MAX_STEPS_STEPS.len() - 1);
+                Some(i as f32 / (MAX_STEPS_STEPS.len() - 1) as f32)
+            }
             H::Workers => Some(g.workers as f32 / max_workers() as f32),
             H::ResolutionScale => Some((g.resolution_scale as f32 - 50.0) / 150.0),
             H::TargetFps => Some((g.target_fps as f32 - 30.0) / 210.0),
@@ -248,6 +275,7 @@ impl H {
             }
             H::SimpleDistantDecorations => Some((SIMPLE_DECORATION_STEPS.len() - 1) as u32),
             H::SimpleDistantMobs => Some((SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as u32),
+            H::DetailLevel | H::HeightmapLevel | H::MaxSteps => Some(2),
             H::Workers => Some(max_workers()),
             H::ResolutionScale => Some(30),
             H::TargetFps => Some(42),
@@ -284,6 +312,9 @@ impl H {
                 n => labelled("LOD Distance", lang::tr("%s chunks", &[&n])),
             },
             H::FarDetail => labelled("Far Detail", g.far_detail.label()),
+            H::DetailLevel => labelled("Detail Level", g.detail_level),
+            H::HeightmapLevel => labelled("Heightmap Level", g.heightmap_level),
+            H::MaxSteps => labelled("Max Steps", g.max_steps),
             H::LodDiskCache => {
                 labelled("LOD Disk Cache", lod_disk_cache_label(g.lod_disk_cache_mib))
             }
@@ -449,6 +480,18 @@ impl H {
             H::LodDistance => {
                 g.lod_distance = LOD_STEPS[(v * (LOD_STEPS.len() - 1) as f32).round() as usize]
             }
+            H::DetailLevel => {
+                g.detail_level =
+                    DETAIL_LEVEL_STEPS[(v * (DETAIL_LEVEL_STEPS.len() - 1) as f32).round() as usize]
+            }
+            H::HeightmapLevel => {
+                g.heightmap_level = HEIGHTMAP_LEVEL_STEPS
+                    [(v * (HEIGHTMAP_LEVEL_STEPS.len() - 1) as f32).round() as usize]
+            }
+            H::MaxSteps => {
+                g.max_steps =
+                    MAX_STEPS_STEPS[(v * (MAX_STEPS_STEPS.len() - 1) as f32).round() as usize]
+            }
             H::Workers => g.workers = (v * max_workers() as f32).round() as u32,
             H::ResolutionScale => g.resolution_scale = (50.0 + (v * 30.0).round() * 5.0) as u32,
             H::TargetFps => g.target_fps = (30.0 + (v * 42.0).round() * 5.0) as u32,
@@ -484,7 +527,11 @@ impl H {
         let g = &mut s.horizon;
         match self {
             H::FarDetail => {
-                g.far_detail = step(&[FarDetail::Full, FarDetail::Reduced], g.far_detail, back)
+                g.far_detail = step(
+                    &[FarDetail::Reduced, FarDetail::Full, FarDetail::High],
+                    g.far_detail,
+                    back,
+                )
             }
             H::LodDiskCache => {
                 g.lod_disk_cache_mib = step(&LOD_DISK_CACHE_STEPS, g.lod_disk_cache_mib, back)

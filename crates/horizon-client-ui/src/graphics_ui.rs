@@ -1,6 +1,6 @@
 //! Horizon's graphics settings screen: every video setting, vanilla's and
-//! Horizon's, on one list of pages (General, Quality, Performance, Shaders,
-//! Advanced, HDR), on the settings shell (`settings_shell`), which draws it, with
+//! Horizon's, on one list of pages (General, Display, Quality, Performance, Far
+//! Terrain, Shaders, Advanced, HDR, Benchmark), on the settings shell (`settings_shell`), which draws it, with
 //! a page list, a search field and a description of the hovered setting with its
 //! cost. Which settings it shows, in what pages, with what description and cost,
 //! and what they do live here.
@@ -74,6 +74,8 @@ pub enum Page {
     Display,
     Quality,
     Performance,
+    /// Distant terrain beyond the full-detail chunks (`crate::lod`).
+    FarTerrain,
     /// Shader packs, either kind (`shader_pack_list`), and what they cost.
     Shaders,
     Advanced,
@@ -82,11 +84,12 @@ pub enum Page {
     Benchmark,
 }
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::General,
         Page::Display,
         Page::Quality,
         Page::Performance,
+        Page::FarTerrain,
         Page::Shaders,
         Page::Advanced,
         Page::Hdr,
@@ -98,6 +101,7 @@ impl Page {
             Page::Display => "Display",
             Page::Quality => "Quality",
             Page::Performance => "Performance",
+            Page::FarTerrain => "Far Terrain",
             Page::Shaders => "Shaders",
             Page::Advanced => "Advanced",
             Page::Hdr => "HDR",
@@ -131,6 +135,9 @@ impl Page {
             Page::Display => "Frame timing, the resolution and the HUD.",
             Page::Quality => "The sky, lighting, plants, water, textures and effects.",
             Page::Performance => "Power use, distant detail, culling and simpler blocks.",
+            Page::FarTerrain => {
+                "Far terrain beyond the full-detail chunks: range, detail and storage."
+            }
             Page::Shaders => "Shader packs, Horizon's and shaders/ folder ones, and their options.",
             Page::Advanced => "Chunk loading, culling and the renderer.",
             Page::Hdr => "Brighter-than-white output on an HDR display.",
@@ -147,6 +154,9 @@ pub enum H {
     Window,
     LodDistance,
     FarDetail,
+    DetailLevel,
+    HeightmapLevel,
+    MaxSteps,
     LodDiskCache,
     EntityCulling,
     EntityCullingPrecheck,

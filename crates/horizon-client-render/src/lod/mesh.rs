@@ -121,7 +121,6 @@ struct TileContext<'a> {
     worker: &'a WorkerContext,
     tints: TileTints<'a>,
 }
-#[derive(Default)]
 pub(super) struct Mesher {
     styles: FxHashMap<(BlockStateId, u8), Styles>,
     pub(super) biome_blend: u8,
@@ -134,6 +133,24 @@ pub(super) struct Mesher {
     /// `shader_pack` gives it (`crate::mesher::for_shaders_format`).
     pub(super) shader_pack: bool,
     pub(super) leaf_faces: LeafFaces,
+    /// Tile level from which a column becomes a surface heightmap.
+    pub(super) heightmap_level: u8,
+    /// Steps a coarse tile takes across a finer one at the seam.
+    pub(super) max_steps: i32,
+}
+impl Default for Mesher {
+    fn default() -> Self {
+        Self {
+            styles: FxHashMap::default(),
+            biome_blend: 0,
+            snow: None,
+            looks: 0,
+            shader_pack: false,
+            leaf_faces: LeafFaces::default(),
+            heightmap_level: HEIGHTMAP_LEVEL,
+            max_steps: MAX_STEPS,
+        }
+    }
 }
 impl Mesher {
     pub(super) fn mesh(
@@ -155,6 +172,7 @@ impl Mesher {
         };
         let backs_leaf = |state| leaves == LeafFaces::Hidden && context.tables.opaque_cube(state);
         let (c, b) = (covered, covered_bounds);
+        let (heightmap_level, max_steps) = (self.heightmap_level, self.max_steps);
         let context = &mut TileContext {
             worker: context,
             tints: TileTints::new(key, columns, neighbors, self.biome_blend),
@@ -163,13 +181,31 @@ impl Mesher {
             false => {
                 let material = |s: &Span, d, at| self.material(leaves, s, d, at, context);
                 mesh_columns_with_backing::<()>(
-                    key, columns, c, b, neighbors, finer, material, backs_leaf,
+                    key,
+                    columns,
+                    c,
+                    b,
+                    neighbors,
+                    finer,
+                    material,
+                    backs_leaf,
+                    heightmap_level,
+                    max_steps,
                 )
             }
             true => {
                 let material = |s: &Span, d, at| self.material(leaves, s, d, at, context);
                 mesh_columns_with_backing::<[u32; 2]>(
-                    key, columns, c, b, neighbors, finer, material, backs_leaf,
+                    key,
+                    columns,
+                    c,
+                    b,
+                    neighbors,
+                    finer,
+                    material,
+                    backs_leaf,
+                    heightmap_level,
+                    max_steps,
                 )
             }
         }
@@ -593,7 +629,8 @@ fn mesh_columns_with_neighbors(
 }
 /// From this tile level up a cell is 64 blocks wide or more: the strata
 /// inside the ground cannot be told apart, so a column is its surface.
-const HEIGHTMAP_LEVEL: u8 = 6;
+/// The default `Mesher::heightmap_level`.
+pub(super) const HEIGHTMAP_LEVEL: u8 = 6;
 /// `column` as a heightmap: its top solid span reaching down to the bottom of
 /// the world (so the walls toward lower neighbours are one face of the
 /// surface's material, merged along the cliff), and the fluid over it.
@@ -641,6 +678,8 @@ fn mesh_columns_with_edges<L: Look>(
         finer,
         material,
         |_| false,
+        HEIGHTMAP_LEVEL,
+        MAX_STEPS,
     )
 }
 fn mesh_columns_with_backing<L: Look>(
@@ -652,6 +691,8 @@ fn mesh_columns_with_backing<L: Look>(
     finer: &[TileKey],
     mut material: impl FnMut(&Span, Direction, [i32; 2]) -> Material<L>,
     opaque_cube: impl Fn(BlockStateId) -> bool,
+    heightmap_level: u8,
+    max_steps: i32,
 ) -> SectionMesh {
     assert_eq!(columns.len(), CELLS * CELLS);
     let [ox, _, oz] = key.origin();
@@ -662,7 +703,7 @@ fn mesh_columns_with_backing<L: Look>(
     let heightmap_refs: Vec<&[Span]>;
     let heightmap_edges: [Vec<Spans>; 4];
     let heightmap_neighbors: [Vec<EdgeColumn<'_>>; 4];
-    let (columns, neighbors) = if key.level >= HEIGHTMAP_LEVEL {
+    let (columns, neighbors) = if key.level >= heightmap_level {
         let mut fluid = |span: &Span| material(span, Direction::Up, probe).fluid != 0;
         heightmap_columns = columns
             .iter()
@@ -714,7 +755,7 @@ fn mesh_columns_with_backing<L: Look>(
         // The cells of the coarsest tiles are thousands of blocks wide: a
         // few steps each keep the work bounded, the cut around finer terrain
         // coarse for as long as such a tile stands in for its children.
-        step.max(stride / MAX_STEPS)
+        step.max(stride / max_steps)
     };
     let filled = fill_buried_gaps(
         columns,
@@ -1429,7 +1470,8 @@ const MAX_FACE: f32 = 1024.0;
 /// pixel.
 const MAX_PIECES: f32 = 4.0;
 /// Steps along a cell of a tile cut around finer terrain, at most.
-const MAX_STEPS: i32 = 32;
+/// The default `Mesher::max_steps`.
+pub(super) const MAX_STEPS: i32 = 32;
 fn emit(mesh: &mut SectionMesh, key: (FaceKey, impl Look), rect: Rect, back: bool) {
     let u_pieces = crate::fast_round::ceil_f32_to_i32((rect.u1 - rect.u0) / MAX_FACE).max(0) as u64;
     let v_pieces = crate::fast_round::ceil_f32_to_i32((rect.v1 - rect.v0) / MAX_FACE).max(0) as u64;

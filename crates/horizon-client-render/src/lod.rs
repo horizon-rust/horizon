@@ -2,6 +2,7 @@
 //! Far tiles never enter World, lighting, simulation or the section cave graph.
 use crate::{
     fast_hash::{FxHashMap, FxHashSet},
+    graphics::FarDetail,
     mesher::SectionMesh,
     streaming::{LodSource, WorkerContext},
 };
@@ -55,10 +56,6 @@ pub const OBSERVE_AHEAD: usize = 8;
 /// The last `refresh`es `Lod::refreshed_since` tells apart by area.
 const MAX_REFRESHED: usize = 64;
 
-/// The coarsest tile level whose chunks are generated in full (trees,
-/// structures) rather than sampled: cells of up to 4 blocks, out to about
-/// 1024 blocks at Full far detail.
-const DETAIL_LEVEL: u8 = 2;
 /// Kept tiles come back a level at a time (`Lod::bring_back`) while at most
 /// this many drawn tiles wait for their meshes.
 const RETURN_BACKLOG: usize = 32;
@@ -103,10 +100,13 @@ pub struct Lod {
     context: Option<Arc<WorkerContext>>,
     /// A finished mesh job may have changed the selection of its ancestors.
     reselect: bool,
-    area: Option<([i32; 2], i32, u32, i32, bool, Option<(ZoomAim, i32)>)>,
+    area: Option<([i32; 2], i32, u32, i32, FarDetail, Option<(ZoomAim, i32)>)>,
     plan: Plan,
-    /// Reduced far detail (`set_reduced_detail`).
-    reduced_detail: bool,
+    /// How finely far terrain is drawn (`set_far_detail`).
+    far_detail: FarDetail,
+    /// Coarsest tile level generated in full rather than sampled
+    /// (`set_detail_level`).
+    detail_level: u8,
     pending: FxHashSet<TileKey>,
     detail_masks: FxHashMap<TileKey, [u64; 4]>,
     detail_request_pending: bool,
@@ -310,6 +310,8 @@ impl Lod {
             looks: Default::default(),
             shader_pack: AtomicBool::new(false),
             leaf_faces: Default::default(),
+            heightmap_level: std::sync::atomic::AtomicU8::new(mesh::HEIGHTMAP_LEVEL),
+            max_steps: std::sync::atomic::AtomicI32::new(mesh::MAX_STEPS),
             detail_widths: std::sync::atomic::AtomicU8::new(0),
             mesh_held: AtomicBool::new(false),
             near_loading: AtomicBool::new(false),
@@ -363,6 +365,9 @@ impl Lod {
                                 let edges = input.edges();
                                 mesher.biome_blend = shared.biome_blend.load(Ordering::Relaxed);
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
+                                mesher.heightmap_level =
+                                    shared.heightmap_level.load(Ordering::Relaxed);
+                                mesher.max_steps = shared.max_steps.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
                                 mesher.leaf_faces = match shared.leaf_faces.load(Ordering::Relaxed)
                                 {
@@ -578,7 +583,8 @@ impl Lod {
             context: lod_context,
             reselect: true,
             area: None,
-            reduced_detail: false,
+            far_detail: FarDetail::Full,
+            detail_level: 2,
             plan: Plan::default(),
             pending: FxHashSet::default(),
             detail_masks: FxHashMap::default(),
@@ -780,7 +786,7 @@ impl Lod {
     }
     /// An active tile whose columns take generated chunks' detail.
     fn wants_detail(&self, key: &TileKey) -> bool {
-        key.level <= DETAIL_LEVEL
+        key.level <= self.detail_level
             && !self.plan.split.contains(key)
             && !(key.level == 0 && self.covered.contains(&(key.x, key.z)))
     }
