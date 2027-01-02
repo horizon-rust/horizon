@@ -408,7 +408,10 @@ impl StructureResources {
                 let mut wet = state.clone();
                 wet.properties.insert("waterlogged".into(), "true".into());
                 // CandleBlock and CampfireBlock.placeLiquid put the flame out.
-                if state.name.ends_with("candle") || state.name.ends_with("campfire") {
+                // A mod's block of that name may have no flame.
+                if (state.name.ends_with("candle") || state.name.ends_with("campfire"))
+                    && wet.properties.contains_key("lit")
+                {
                     wet.properties.insert("lit".into(), "false".into());
                 }
                 if let Some(wet) = registry.id(&wet) {
