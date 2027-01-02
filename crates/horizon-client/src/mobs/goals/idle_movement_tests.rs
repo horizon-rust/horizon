@@ -150,3 +150,43 @@ fn a_later_goal_runs_during_the_pauses() {
     });
     assert!(ran, "vanilla data is missing");
 }
+
+/// `MoveToTargetSink(150, 250)` also ends a walk to another entity that never arrives,
+/// however often the target moves on.
+#[test]
+#[ignore = "daily"]
+fn a_walk_to_an_entity_times_out() {
+    #[derive(Clone, Debug)]
+    struct Chase;
+    impl Goal for Chase {
+        goal_clone!();
+        fn flags(&self) -> u8 {
+            MOVE
+        }
+        fn can_use(&mut self, _: &mut Mob, _: &mut Cx) -> bool {
+            true
+        }
+    }
+    let ran = with_built_test_world(&[], floor, |w, types| {
+        let kind = Arc::new(types.types["minecraft:allay"].clone());
+        let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        let mut goal = IdleMovement::new([(IdleBehaviour::Walk(Box::new(Chase)), 1)]);
+        let mut test_level = crate::health::TestLevel::new(1);
+        let mut events = Vec::new();
+        let mut cx = Cx {
+            w,
+            level: &mut test_level.level(),
+            events: &mut events,
+        };
+        assert!(goal.can_use(&mut m, &mut cx));
+        goal.start(&mut m, &mut cx);
+        let mut walked = 0;
+        while goal.can_continue(&mut m, &mut cx) {
+            m.age += 1;
+            walked += 1;
+            assert!(walked < 1000, "the walk never times out");
+        }
+        assert!((151..=251).contains(&walked), "{walked}");
+    });
+    assert!(ran, "vanilla data is missing");
+}

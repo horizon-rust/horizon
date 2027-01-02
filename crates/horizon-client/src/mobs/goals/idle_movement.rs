@@ -1,7 +1,7 @@
 //! The idle movement `RunOne` of a brain mob that Horizon runs on goals: a
 //! stroll, a walk to what it looks at and a pause, drawn by weight.
 use super::*;
-use crate::mobs::brain::{Sink, WalkTarget};
+use crate::mobs::brain::{Sink, WalkTarget, duration};
 use horizon_core::random::LegacyRandom;
 
 /// The spot a stroll picks.
@@ -76,6 +76,8 @@ pub struct IdleMovement {
     pause_until: i64,
     walk: Option<WalkTarget>,
     sink: Sink,
+    /// The sink's end time for a `Running::Walk`, which finds its own paths.
+    walk_until: i64,
 }
 impl IdleMovement {
     /// The shuffle has a random of its own (`ShufflingList.random`).
@@ -100,6 +102,7 @@ impl IdleMovement {
             pause_until: -1,
             walk: None,
             sink: Sink::new(150, 250),
+            walk_until: 0,
         }
     }
     /// The goal's name, which mods remove it by.
@@ -173,6 +176,8 @@ impl IdleMovement {
                 goal.start(m, cx);
                 entry.walking = true;
                 self.running = Running::Walk;
+                self.walk_until =
+                    i64::from(m.age) + i64::from(duration(cx.level.random(), 150, 250));
             }
             IdleBehaviour::DoNothing => {}
         }
@@ -251,9 +256,12 @@ impl Goal for IdleMovement {
                 self.sink.tick(m, cx, &mut self.walk);
                 self.walk.is_some()
             }
-            Running::Walk => self
-                .walking_goal()
-                .is_some_and(|goal| goal.can_continue(m, cx)),
+            Running::Walk => {
+                i64::from(m.age) <= self.walk_until
+                    && self
+                        .walking_goal()
+                        .is_some_and(|goal| goal.can_continue(m, cx))
+            }
         };
         if !walks {
             self.stop_walk(m, cx);
