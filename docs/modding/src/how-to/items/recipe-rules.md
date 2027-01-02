@@ -25,6 +25,41 @@ recipe types return `RecipeLookupError::NotMatchable`; use their JSON to build
 your own matching logic. See [Cache reload-stable recipe definitions](reload-stable-recipes.md)
 for a custom-type cache.
 
+## Reading a large list in parts
+
+`recipes_of_type` converts every recipe of the type in one call. A large pack has many
+thousands, and each ingredient carries the names of all its items, so that call can
+stall a tick or use up a Wasm mod's memory. `recipes_of_type_part(kind, start, max)`
+converts only the positions you ask for, at most 256 in a call. Use it to build your
+own smaller index over several ticks. Keeping every `Recipe` costs as much memory as
+reading the list at once.
+
+```rust,ignore
+{{#include ../../../examples/src/recipe_parts.rs:index}}
+```
+
+- Begin at 0 and go on at `next` until it is `None`. A part can be empty before the
+  end, where a recipe cannot be given to mods, so don't stop at an empty one.
+- All parts joined are what `recipes_of_type` answers, in the same order.
+- When `revision` differs from the first part's, the recipes were loaded again. Drop
+  what you have and begin at 0.
+- Keep a part well under one tick (50 ms). A tick that takes longer makes the game run
+  several ticks in one frame to catch up, each reading another part, and it freezes for
+  as long as that lasts. In a test pack of 19,287 recipes with 350-item tags, a Wasm mod
+  reading 256 each tick froze for several seconds after joining; reading 64, its frames
+  stayed at 20 ms or less.
+
+Begin after the recipes are published, and again after each reload:
+
+```rust,ignore
+{{#include ../../../examples/src/recipe_parts.rs:hooks}}
+```
+
+On a client, begin in `client_player_logging_in` and read a part each client tick. Begin
+again in `recipes_received`, which comes only from a server where a mod asked for recipe
+types in `datapack_sync`. A part with `revision` 0 was read before the player was in the
+world: begin at 0 again on the next tick.
+
 ## Finding a recipe's recipe book ids
 
 A recipe viewer's "+" and its `transfer_recipe_check` and `place_recipe` take a

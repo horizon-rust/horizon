@@ -1019,6 +1019,21 @@ impl Game<'_> {
             .cloned()
             .unwrap_or_default()
     }
+    /// A part of `recipes_of_type`: only its positions are converted for the mod. The revision is
+    /// the table's that answered, so a reload and a server's synced recipes both change it.
+    pub(in crate::game) fn recipes_of_type_part(
+        &self,
+        kind: &str,
+        start: u32,
+        max: u32,
+    ) -> mod_api::RecipePart {
+        if self.outside_world() {
+            return mod_api::RecipePart::new(Vec::new(), None, 0, 0);
+        }
+        let recipes = self.recipes();
+        let snapshots = recipes.by_type.get(kind).map_or(&[][..], |all| all);
+        crate::game::api_values::recipe_part(snapshots, start, max, recipes.revision)
+    }
     /// The recipe types `recipes_of_type` answers, sorted: each type with a recipe in force
     /// and each type a registered serializer produces. Empty outside a world.
     pub(in crate::game) fn recipe_types(&self) -> Arc<[String]> {

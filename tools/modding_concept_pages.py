@@ -32,6 +32,7 @@ EXCERPTS = {
     ROOT / "docs/modding/examples/src/kinetic.rs",
     ROOT / "docs/modding/examples/src/lib.rs",
     ROOT / "docs/modding/examples/src/multiblocks.rs",
+    ROOT / "docs/modding/examples/src/recipe_parts.rs",
     ROOT / "docs/modding/examples/src/reload_recipes.rs",
     ROOT / "docs/modding/examples/src/worldgen.rs",
     ROOT / "docs/modding/examples/wasm-hello/src/lib.rs",

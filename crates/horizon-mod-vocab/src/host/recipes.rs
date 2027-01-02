@@ -28,6 +28,18 @@ pub trait RecipesHost {
     fn recipes_of_type(&self, kind: &str) -> Arc<[Recipe]>;
     /// Side: both.
     /// Published asset/data read: available in Setup, Reloading and World.
+    /// A part of `recipes_of_type(kind)`, for a large pack's list: the recipes at the positions
+    /// from `start` on, at most `max` of them and never more than 256 (0 counts as 1). Only these
+    /// are converted, so a mod can read a long list over several ticks. Begin at 0 and go on
+    /// at [`RecipePart::next`] until it is `None`: all parts joined are what `recipes_of_type`
+    /// answers, in its order. A recipe it leaves out makes its part shorter, even empty, and
+    /// moves no other part. When a part's [`RecipePart::revision`] differs from the first one's,
+    /// the recipes were loaded again in between: drop what you read and begin at 0. No
+    /// recipes and no `next` for a type nobody uses, a `start` past the end and outside a world.
+    #[access(PublishedResources)]
+    fn recipes_of_type_part(&self, kind: &str, start: u32, max: u32) -> RecipePart;
+    /// Side: both.
+    /// Published asset/data read: available in Setup, Reloading and World.
     /// The recipe types `recipes_of_type` answers, sorted: each type with a recipe in force and
     /// each type a registered serializer produces, vanilla's and mods' alike
     /// (`register_raw_recipe_serializer`). A recipe viewer passes them to `datapack_sync` on

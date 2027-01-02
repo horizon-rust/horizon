@@ -6,5 +6,5 @@ mod __private {
 
 pub use crate::item::crafting::{
     Ingredient, IngredientKeysError, Recipe, RecipeInput, RecipeLookupError, RecipeMatch,
-    RecipePropertyAddition,
+    RecipePart, RecipePropertyAddition,
 };

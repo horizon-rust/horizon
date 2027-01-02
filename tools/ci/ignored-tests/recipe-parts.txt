@@ -1,0 +1,2 @@
+horizon-client game::server_reload::tests::recipe_part_tests::recipe_parts_are_empty_outside_a_world lib daily resources
+horizon-client game::server_reload::tests::recipe_part_tests::recipe_parts_are_the_whole_list_and_a_reload_changes_their_revision lib daily resources

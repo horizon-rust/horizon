@@ -1185,3 +1185,6 @@ mod pack_stonecutter_tests;
 
 #[path = "pack_damage_type_tests.rs"]
 mod pack_damage_type_tests;
+
+#[path = "recipe_part_tests.rs"]
+mod recipe_part_tests;
