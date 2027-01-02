@@ -553,7 +553,8 @@ impl Game<'_> {
         }
         // Up before the push: getting up stops the player where they stand.
         self.wake_hurt_sleeper();
-        if !spectator {
+        // `Player.isPushedByExplosions`: a passenger isn't, its vehicle is.
+        if !spectator && self.riding.is_none() {
             let mut push = [dir[0] * power, dir[1] * power, dir[2] * power];
             self.native_explosion_knockback(self.dim.id(), center, blocks, None, &mut push);
             if let Some(p) = self.player.as_mut() {

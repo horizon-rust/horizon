@@ -646,7 +646,8 @@ fn a_cloud_follows_a_guest_driven_boat_only_when_it_ticks() {
 }
 
 /// `ServerExplosion.hurtEntities`: the push of a boat a player drives goes to that player's
-/// client, which moves the boat; an empty boat takes its push here.
+/// client, which moves the boat; an empty boat takes its push here. The driver, a passenger, gets
+/// none of their own (`Entity.isPushedByExplosions`).
 #[test]
 #[ignore = "daily"]
 fn a_blast_sends_a_driven_boats_push_to_its_driver() {
@@ -684,7 +685,7 @@ fn a_blast_sends_a_driven_boats_push_to_its_driver() {
                 let mut r = horizon_protocol::buf::Reader::new(&body);
                 let id = r.varint().unwrap();
                 match C::decode(id, r.rest()) {
-                    Ok(C::AddEntityMotion(p)) if p.id == boat as i32 => Some(p.impulse[2]),
+                    Ok(C::AddEntityMotion(p)) => Some((p.id, p.impulse[2])),
                     _ => None,
                 }
             }
@@ -693,10 +694,9 @@ fn a_blast_sends_a_driven_boats_push_to_its_driver() {
         .collect();
     // Both boats stand three blocks from the blast: the same push the other way.
     assert_eq!(pushes.len(), 1, "{pushes:?}");
-    assert!(
-        (pushes[0] + speeds[1]).abs() < 0.001,
-        "{pushes:?} {speeds:?}"
-    );
+    let (pushed, push) = pushes[0];
+    assert_eq!(pushed, boat as i32);
+    assert!((push + speeds[1]).abs() < 0.001, "{push} {speeds:?}");
 }
 
 /// `AbstractBoat` seats a player a third of its height up (`getPassengerAttachmentPoint`), less

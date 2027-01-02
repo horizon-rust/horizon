@@ -948,16 +948,20 @@ impl Game<'_> {
         } else {
             eye.map(|d| d / l * power)
         };
-        self.native_explosion_knockback(self.dim.id(), center, blocks, None, &mut push);
+        // `Player.isPushedByExplosions`: a passenger isn't, its vehicle is.
+        let rides = self.riding.is_some();
+        if !rides {
+            self.native_explosion_knockback(self.dim.id(), center, blocks, None, &mut push);
+        }
         let p = self.player.as_mut()?;
         // A rejected (non-finite) push leaves the velocity standing and is
         // not reported in the packet; the burst still reaches the player.
         let applied = match finite_velocity_add(p.velocity, Vec3::new(push[0], push[1], push[2])) {
-            Some(summed) => {
+            Some(summed) if !rides => {
                 p.velocity = summed;
                 true
             }
-            None => false,
+            _ => false,
         };
         // ServerPlayer.onExplosionHit: a wind charge's burst cancels the
         // fall; any other burst ends the grace of the last impulse.
