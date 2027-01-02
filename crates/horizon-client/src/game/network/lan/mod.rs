@@ -1113,7 +1113,7 @@ impl Game<'_> {
                         self.native_player_kicked(player, &name, &reason);
                     }
                 }
-                HostEvent::PlayerMove(conn) => self.lan_player_move(conn),
+                HostEvent::PlayerMove(conn) => self.lan_heard_move(conn),
                 HostEvent::PlayerMovePacket {
                     conn,
                     to,
