@@ -298,8 +298,8 @@ fn from_wire(w: TerrainWire) -> TerrainOut {
 }
 // `TerrainWire` for the two solid passes (`opaque_quad`), without what they don't read. Apple's
 // GPUs write what each corner sends to memory and read it back tile by tile before any pixel is
-// shaded, so every value left out is time saved: on an M5 at 1080p and render distance 12 the
-// world pass took 17 to 23% less.
+// shaded, so every value left out is time saved: on an M5 at 1080p and render distance 12 a
+// frame took 11 to 20% less GPU time.
 // The opaque pass's (`fs_opaque_lean`): never cut out, never fading.
 struct OpaqueWire {
     @builtin(position) clip: vec4<f32>,
