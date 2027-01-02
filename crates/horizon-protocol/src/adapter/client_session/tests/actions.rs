@@ -582,7 +582,7 @@ fn the_move_an_older_client_sends_after_accepting_a_teleport_is_not_passed_on() 
     assert!(s.serverbound(31, pos_rot(101.0)).unwrap().is_some());
 }
 
-/// A pearl's teleport leaves the look relative: the echo carries wherever the player looks by then.
+/// A teleport can leave the look relative: the echo carries wherever the player looks by then.
 #[test]
 fn the_echo_of_a_teleport_with_a_relative_look_is_dropped_however_the_player_turned() {
     use play::relative::{X_ROT, Y_ROT};
