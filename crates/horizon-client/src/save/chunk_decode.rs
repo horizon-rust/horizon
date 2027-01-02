@@ -38,9 +38,7 @@ pub(super) fn fluid_id(name: &str) -> Option<u32> {
 }
 
 /// Root keys `encode_with` regenerates; everything else is kept as loaded.
-pub(super) const GENERATED_KEYS: [&str; 19] = [
-    "horizon:quart_sections",
-    "horizon:legacy_biomes",
+pub(super) const GENERATED_KEYS: [&str; 17] = [
     "DataVersion",
     "xPos",
     "zPos",
@@ -204,7 +202,7 @@ pub(super) fn decode_column(
             Arc::make_mut(&mut chunk.sections[si]).biomes = container;
         }
     }
-    decode_after_sections(root, &mut chunk, registry, biomes, tables, items);
+    decode_after_sections(root, &mut chunk, registry, tables, items);
     Some(chunk)
 }
 
@@ -328,12 +326,11 @@ pub fn decode_rest(
     root: &NamedTag,
     chunk: &mut Chunk,
     registry: &BlockRegistry,
-    biomes: &Biomes,
     tables: Option<&SaveTables>,
 ) {
     let items = tables.and_then(SaveTables::saved_item_registry);
     decode_structure_refs(&root.tag, chunk);
-    decode_after_sections(root, chunk, registry, biomes, tables, items);
+    decode_after_sections(root, chunk, registry, tables, items);
 }
 
 pub(crate) fn retain_entity_metadata(
@@ -371,52 +368,10 @@ pub(super) fn decode_after_sections(
     root: &NamedTag,
     chunk: &mut Chunk,
     registry: &BlockRegistry,
-    biomes: &Biomes,
     tables: Option<&SaveTables>,
     items: Option<Arc<Registries>>,
 ) {
     let tag = &root.tag;
-    if let Some(Tag::List(legacy)) = tag.get("horizon:legacy_biomes") {
-        for section in legacy {
-            if let Some(Tag::Int(y)) = section.get("Y")
-                && let Some(index) = y
-                    .checked_mul(16)
-                    .and_then(|y| chunk.layout().section_index(y))
-                && chunk.sections[index].biomes.strategy().kind == BLOCK_BIOME_STRATEGY.kind
-                && let Some(saved) = section.get("biomes")
-                && let Some(palette) = biome_palette(saved, biomes, false)
-            {
-                chunk.retain_legacy_biomes(index, palette);
-            }
-        }
-    }
-    if let Some(Tag::IntArray(ys)) = tag.get("horizon:quart_sections") {
-        for y in ys {
-            let Some(index) = y
-                .checked_mul(16)
-                .and_then(|y| chunk.layout().section_index(y))
-            else {
-                continue;
-            };
-            let section = &mut chunk.sections[index];
-            if section.biomes.strategy() != BLOCK_BIOME_STRATEGY {
-                continue;
-            }
-            let mut cells = [0; 64];
-            section.quart_biomes(&mut cells);
-            // Another editor may have changed individual blocks since our save.
-            // Only undo a lossless quart-to-block expansion.
-            if section.biomes.uniform().is_some()
-                || (0..4096).all(|i| {
-                    let cell = (i >> 6 & 48) | (i >> 4 & 12) | (i >> 2 & 3);
-                    section.biomes.get(i) == cells[cell]
-                })
-            {
-                Arc::make_mut(section).biomes =
-                    PalettedContainer::from_values(BIOME_STRATEGY, &cells);
-            }
-        }
-    }
     let (x, z) = (chunk.x, chunk.z);
     let mut extras = ChunkExtras {
         last_update: number(tag.get("LastUpdate")).unwrap_or(0),

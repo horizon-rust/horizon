@@ -6,7 +6,7 @@ use horizon_core::nbt::{Compound, Tag};
 use horizon_core::paletted::{Kind, PalettedContainer, Strategy};
 use horizon_simd::prefetch::prefetch_read;
 use horizon_world::registry::BlockStateId;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -1154,9 +1154,6 @@ pub struct Chunk {
     /// The minimum block Y of `sections[0]` (the layout's when it was made).
     min_y: i32,
     pub sections: Vec<Arc<Section>>,
-    /// Original cells of sections expanded for block edits. Only legacy readers
-    /// zooming across a section boundary still need these palettes.
-    legacy_biomes: Option<Arc<BTreeMap<usize, PalettedContainer>>>,
     /// `Heightmap.Types.WORLD_SURFACE` per column (`z << 4 | x`): one above
     /// the highest non-air block, or the column's minimum Y. Built on the first read; a
     /// `set` that can move a column's surface marks that column, found again on its next read.
@@ -1328,7 +1325,6 @@ impl Chunk {
             z,
             min_y: layout.min_y(),
             sections,
-            legacy_biomes: None,
             surface: Heights::default(),
             motion_blocking: Heights::default(),
             lit: false,
@@ -1817,36 +1813,13 @@ impl Chunk {
     pub fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
         biome_in_sections(self.min_y, &self.sections, x, y, z)
     }
-    /// A legacy reader's winning cell, given its block coordinates. An expanded
-    /// section's block at the cell origin may itself have selected a different cell.
-    #[inline]
-    pub fn zoom_biome(&self, x: i32, y: i32, z: i32) -> u16 {
-        let y = (y - self.min_y).clamp(0, self.sections.len() as i32 * 16 - 1);
-        biome_in_palette(self.zoom_palette((y >> 4) as usize), x, y, z)
-    }
-    fn zoom_palette(&self, section: usize) -> &PalettedContainer {
-        self.legacy_biomes
-            .as_ref()
-            .and_then(|cells| cells.get(&section))
-            .unwrap_or(&self.sections[section].biomes)
-    }
-    /// Original quart palettes of sections expanded by a block edit.
-    pub fn legacy_biome_sections(&self) -> impl Iterator<Item = (usize, &PalettedContainer)> {
-        self.legacy_biomes
-            .iter()
-            .flat_map(|cells| cells.iter().map(|(&i, p)| (i, p)))
-    }
-    /// Retain a quart palette alongside the block values, including on reload.
-    pub fn retain_legacy_biomes(&mut self, section: usize, palette: PalettedContainer) {
-        debug_assert_eq!(palette.strategy().kind, Kind::Biomes);
-        Arc::make_mut(self.legacy_biomes.get_or_insert_default()).insert(section, palette);
-    }
-    /// The section index and its single biome for zoom lookups, if uniform.
+    /// The one biome of the section [`Self::biome`] reads at `y`, when its
+    /// palette says it holds just one; and that section's index.
     #[inline]
     pub fn section_single_biome(&self, y: i32) -> (usize, Option<u16>) {
         let y = (y - self.min_y).clamp(0, self.sections.len() as i32 * 16 - 1);
         let section = (y >> 4) as usize;
-        let single = self.zoom_palette(section).single_value();
+        let single = self.sections[section].biomes.single_value();
         (section, single.map(|biome| biome as u16))
     }
     /// If every Y quart corner that `BiomeZoom::quart_at_block` can choose for block `y`
@@ -1867,9 +1840,9 @@ impl Chunk {
         let y0 = (qy0 << 2).clamp(min_y, max_y);
         let y1 = (qy1 << 2).clamp(min_y, max_y);
         let s0 = (y0.wrapping_sub(self.min_y).clamp(0, max_rel) >> 4) as usize;
-        let b0 = self.zoom_palette(s0).single_value()?;
+        let b0 = self.sections[s0].biomes.single_value()?;
         let s1 = (y1.wrapping_sub(self.min_y).clamp(0, max_rel) >> 4) as usize;
-        if s0 != s1 && self.zoom_palette(s1).single_value() != Some(b0) {
+        if s0 != s1 && self.sections[s1].biomes.single_value() != Some(b0) {
             return None;
         }
         Some(b0 as u16)
@@ -1890,12 +1863,17 @@ impl Chunk {
     /// Expands a legacy quart biome section containing world height `y` into a per-block
     /// palette using `values` if it does not already store one biome per block.
     pub fn set_section_block_biomes_if_quart(&mut self, y: i32, values: &[u32; 4096]) {
-        let index = ((y - self.min_y) >> 4) as usize;
-        if self.sections[index].biomes.strategy().kind != Kind::BlockBiomes {
-            let section = Arc::make_mut(&mut self.sections[index]);
-            let blocks = PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, values);
-            let cells = std::mem::replace(&mut section.biomes, blocks);
-            self.retain_legacy_biomes(index, cells);
+        let Some(index) = usize::try_from((y.wrapping_sub(self.min_y)) >> 4).ok() else {
+            debug_assert!(false, "section y {y} below chunk min_y {}", self.min_y);
+            return;
+        };
+        let Some(slot) = self.sections.get_mut(index) else {
+            debug_assert!(false, "section y {y} out of range for min_y {}", self.min_y);
+            return;
+        };
+        if slot.biomes.strategy().kind != Kind::BlockBiomes {
+            Arc::make_mut(slot).biomes =
+                PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, values);
         }
     }
     /// Sets one block's biome. Expand an older quart palette before the first block edit.
@@ -1981,11 +1959,7 @@ pub(crate) fn biome_in_sections(
     z: i32,
 ) -> u16 {
     let y = (y - min_y).clamp(0, sections.len() as i32 * 16 - 1);
-    biome_in_palette(&sections[(y >> 4) as usize].biomes, x, y, z)
-}
-
-#[inline(always)]
-fn biome_in_palette(biomes: &PalettedContainer, x: i32, y: i32, z: i32) -> u16 {
+    let biomes = &sections[(y >> 4) as usize].biomes;
     let index = if biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes {
         (y & 15) << 8 | (z & 15) << 4 | (x & 15)
     } else {

@@ -32,7 +32,7 @@ pub(super) fn zoomed_quart_biome<'a>(
     let [qx, qy, qz] = zoom.quart_at_block(pos);
     let qy = qy.clamp(min_y >> 2, max_y >> 2);
     let neighbor = get_chunk((qx >> 2, qz >> 2))?;
-    Some(neighbor.zoom_biome(qx << 2, qy << 2, qz << 2))
+    Some(neighbor.biome(qx << 2, qy << 2, qz << 2))
 }
 
 /// One if/unless step shared by its sources. Resolve the path only after

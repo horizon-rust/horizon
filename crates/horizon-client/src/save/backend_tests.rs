@@ -144,7 +144,7 @@ fn rest_codec_reconstructs_the_non_section_chunk_data() {
             put(&mut rest.tag, key, ticks.clone());
         }
     }
-    decode_rest(&rest, &mut restored, registry, biomes, Some(&tables));
+    decode_rest(&rest, &mut restored, registry, Some(&tables));
     let expected = decode_with(&encoded, registry, biomes, Some(&tables), shape.column())
         .expect("full record decodes");
     let saved = expected.saved.as_ref().unwrap();
@@ -1518,28 +1518,6 @@ fn block_biome_saves_accept_legacy_quart_words_but_reject_bad_storage() {
     assert_eq!(legacy.get(63), u32::from(biomes.id("minecraft:forest")));
     assert!(load(vec![0; 63]).is_none());
     assert!(load(vec![0; 65]).is_none());
-}
-
-#[test]
-fn expanded_biomes_keep_legacy_samples_when_a_neighbor_stays_loaded() {
-    let biomes = section_nbt::tests::test_biomes(&["plains", "forest"]);
-    let mut chunk = Chunk::empty(0, 0);
-    chunk.set_biome_cell(0, 16, 2, 1);
-    chunk.set_section_block_biomes_if_quart(0, &[0; 4096]);
-    chunk.set_biome_block(8, 8, 8, 1);
-
-    let saved = encode(&chunk, registry(), &biomes);
-    let again = decode(&saved, registry(), &biomes).unwrap();
-    // Native backends restore the section array and the remaining NBT separately.
-    let rest = encode_rest(&chunk, registry(), &biomes, None, LevelShape::OVERWORLD);
-    let mut native = Chunk::empty(0, 0);
-    native.sections.clone_from(&chunk.sections);
-    decode_rest(&rest, &mut native, registry(), &biomes, None);
-    for loaded in [&again, &native] {
-        assert_eq!(loaded.biome(8, 8, 8), 1);
-        assert_eq!(loaded.biome(0, 0, 8), 0);
-        assert_eq!(loaded.zoom_biome(0, 0, 8), 1);
-    }
 }
 
 #[test]

@@ -472,7 +472,18 @@ impl SaveDir {
     /// Complete datafix 5116 without regenerating player-edited terrain. Read only
     /// the neighbours' palettes, never recursively load or generate a chunk.
     pub(super) fn bake_upgraded_biomes(&self, tag: &Tag, chunk: &mut Chunk, biomes: &Biomes) {
-        if !only_biomes_to_bake(tag) {
+        self.bake_biomes(tag, chunk, biomes, false);
+    }
+    /// Complete datafix 5116, and for full chunks also expand any leftover quart
+    /// biome sections into per-block palettes so edits and reloads share vanilla's layout.
+    fn bake_biomes(&self, tag: &Tag, chunk: &mut Chunk, biomes: &Biomes, bake_quart: bool) {
+        let rewrite_all = only_biomes_to_bake(tag);
+        let has_quart = bake_quart
+            && chunk
+                .sections
+                .iter()
+                .any(|s| s.biomes.strategy().kind != horizon_core::paletted::Kind::BlockBiomes);
+        if !rewrite_all && !has_quart {
             return;
         }
         let seed = self
@@ -534,12 +545,17 @@ impl SaveDir {
                 // At the edge of saved terrain extend the last available cell.
                 let x = x.wrapping_sub(pos.x.wrapping_mul(4)).clamp(0, 3);
                 let z = z.wrapping_sub(pos.z.wrapping_mul(4)).clamp(0, 3);
-                u32::from(chunk.biome(x * 4 + 2, y, z * 4 + 2))
+                u32::from(chunk.biome(x * 4, y, z * 4))
             },
         ) else {
             return;
         };
         for (index, section) in chunk.sections.iter_mut().enumerate() {
+            if !rewrite_all
+                && section.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes
+            {
+                continue;
+            }
             if let Some(id) = baked.uniform_section(index) {
                 Arc::make_mut(section).biomes = PalettedContainer::new(BLOCK_BIOME_STRATEGY, *id);
             } else if let Some(baked_section) = baked.section(index) {
@@ -570,7 +586,7 @@ impl SaveDir {
                 },
             )
         })?;
-        self.bake_upgraded_biomes(&root.tag, &mut chunk, biomes);
+        self.bake_biomes(&root.tag, &mut chunk, biomes, true);
         Some(chunk)
     }
     /// Read a pending snapshot instead of consulting the backend if a write is queued.
@@ -647,7 +663,7 @@ impl SaveDir {
         };
         let tables = self.tables.get().map(|t| &**t);
         let mut chunk = decode_with(&root, registry, biomes, tables, self.shape.column())?;
-        self.bake_upgraded_biomes(&root.tag, &mut chunk, biomes);
+        self.bake_biomes(&root.tag, &mut chunk, biomes, true);
         load_light(&root.tag, &mut chunk, self.shape.sky_light);
         // Without its saved light (`isLightOn`) it would need the light engine: not one for the far ring.
         chunk.light_loaded.then_some(chunk)

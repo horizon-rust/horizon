@@ -601,7 +601,15 @@ pub(super) fn encode_with_palette_cache(
 ) -> NamedTag {
     let sections = (caches.lists != Lists::Heightmaps)
         .then(|| encode_sections(chunk, registry, biomes, tables, shape, caches.palettes));
-    encode_root(chunk, sections, registry, biomes, tables, shape, caches)
+    encode_root(
+        chunk,
+        sections,
+        registry,
+        tables,
+        shape,
+        caches.lists,
+        caches.block_entities,
+    )
 }
 
 /// The chunk NBT of [`encode_with`] without sections, heightmaps or saved tick lists.
@@ -609,23 +617,31 @@ pub(super) fn encode_with_palette_cache(
 pub fn encode_rest(
     chunk: &Chunk,
     registry: &BlockRegistry,
-    biomes: &Biomes,
+    _biomes: &Biomes,
     tables: Option<&SaveTables>,
     shape: LevelShape,
 ) -> NamedTag {
-    encode_rest_with_cache(chunk, registry, biomes, tables, shape, None, None)
+    encode_root(
+        chunk,
+        Some(Vec::new()),
+        registry,
+        tables,
+        shape,
+        Lists::None,
+        None,
+    )
 }
 
 /// [`encode_rest`] with the old chunk's calculated blending data, as [`encode_saved`] does.
 pub fn encode_rest_saved(
     chunk: &Chunk,
     registry: &BlockRegistry,
-    biomes: &Biomes,
+    _biomes: &Biomes,
     tables: Option<&SaveTables>,
     shape: LevelShape,
     blending: Option<&BlendingData>,
 ) -> NamedTag {
-    encode_rest_with_cache(chunk, registry, biomes, tables, shape, blending, None)
+    encode_rest_with_cache(chunk, registry, tables, shape, blending, None)
 }
 
 impl BlockEntityCache {
@@ -639,7 +655,6 @@ impl BlockEntityCache {
         encode_rest_with_cache(
             chunk,
             context.registry,
-            context.biomes,
             context.tables,
             context.shape,
             blending,
@@ -651,7 +666,6 @@ impl BlockEntityCache {
 pub(super) fn encode_rest_with_cache(
     chunk: &Chunk,
     registry: &BlockRegistry,
-    biomes: &Biomes,
     tables: Option<&SaveTables>,
     shape: LevelShape,
     blending: Option<&BlendingData>,
@@ -661,14 +675,10 @@ pub(super) fn encode_rest_with_cache(
         chunk,
         Some(Vec::new()),
         registry,
-        biomes,
         tables,
         shape,
-        SaveCaches {
-            lists: Lists::None,
-            block_entities: cache,
-            ..Default::default()
-        },
+        Lists::None,
+        cache,
     );
     if let Some(data) = blending {
         put_calculated_blending(&mut root, data);
@@ -730,13 +740,11 @@ pub(super) fn encode_root(
     chunk: &Chunk,
     sections: Option<Vec<Tag>>,
     registry: &BlockRegistry,
-    biomes: &Biomes,
     tables: Option<&SaveTables>,
     shape: LevelShape,
-    caches: SaveCaches<'_>,
+    lists: Lists,
+    block_entity_cache: Option<&block_entity_cache::BlockEntityCache>,
 ) -> NamedTag {
-    let lists = caches.lists;
-    let block_entity_cache = caches.block_entities;
     let extras = chunk.saved.as_deref();
     let block_name = |p: &(i32, i32, i32)| -> String {
         registry
@@ -851,35 +859,6 @@ pub(super) fn encode_root(
         ("block_entities", Tag::List(block_entities)),
     ] {
         put(&mut root, key, value);
-    }
-    // Native saves store sections separately. Keep the old zoom inputs in
-    // the shared root so either backend can reload beside a still-legacy column.
-    let mut legacy = Vec::new();
-    for (si, cells) in chunk.legacy_biome_sections() {
-        let y = (chunk.min_y() >> 4) + si as i32;
-        if shape.has_section(y) {
-            let palette = cells.pack_nbt(None, |id| string(&biomes.saved_name(id as u16)));
-            legacy.push(Tag::compound([("Y", Tag::Int(y)), ("biomes", palette)]));
-        }
-    }
-    if !legacy.is_empty() {
-        put(&mut root, "horizon:legacy_biomes", Tag::List(legacy));
-        // Anvil stores even untouched quart sections as block palettes. Keep their
-        // section numbers so a mixed column still applies zoom after reloading.
-        // Native records already distinguish the two layouts.
-        if lists != Lists::None {
-            let quart = chunk
-                .sections
-                .iter()
-                .enumerate()
-                .filter(|(_, section)| section.biomes.strategy() == BIOME_STRATEGY)
-                .map(|(i, _)| (chunk.min_y() >> 4) + i as i32)
-                .filter(|&y| shape.has_section(y))
-                .collect::<Vec<_>>();
-            if !quart.is_empty() {
-                put(&mut root, "horizon:quart_sections", Tag::IntArray(quart));
-            }
-        }
     }
     if let Some(sections) = sections {
         put(&mut root, "sections", Tag::List(sections));

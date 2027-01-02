@@ -257,14 +257,7 @@ pub fn decode_rest_strict(
 ) -> Result<()> {
     decode_structure_refs(&root.tag, chunk);
     // Saved items stay as they are: the check below takes no loss.
-    decode_after_sections(
-        root,
-        chunk,
-        context.registry,
-        context.biomes,
-        context.tables,
-        None,
-    );
+    decode_after_sections(root, chunk, context.registry, context.tables, None);
     check_block_entities(&root.tag, chunk, context)
 }
 

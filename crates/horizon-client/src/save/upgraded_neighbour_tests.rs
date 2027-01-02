@@ -169,3 +169,134 @@ fn an_upgraded_chunk_takes_no_filling_from_its_neighbours() {
         );
     }
 }
+
+#[test]
+fn leftover_quart_sections_bake_on_load_without_retrogen_or_save_markers() {
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let nether = world.path().join("dimensions/minecraft/the_nether");
+    let save = SaveDir::new(nether, LevelShape::NETHER);
+
+    let wastes = biomes().saved_id("minecraft:nether_wastes");
+    let soul = biomes().saved_id("minecraft:soul_sand_valley");
+    let crimson = biomes().saved_id("minecraft:crimson_forest");
+
+    // A 5136 full chunk with no retrogen: section 0 is a leftover 4x4x4 quart section,
+    // section 1 is already per-block (with a distinct biome at (1, 17, 1)).
+    let quart_section = |y: i8, main: &str, corner: &str| {
+        Tag::compound([
+            ("Y", Tag::Byte(y)),
+            (
+                "biomes",
+                Tag::compound([
+                    ("palette", Tag::List(vec![string(main), string(corner)])),
+                    ("data", Tag::LongArray(vec![1i64])),
+                ]),
+            ),
+        ])
+    };
+    let mut block_values = [u32::from(wastes); 4096];
+    block_values[1 << 8 | 1 << 4 | 1] = u32::from(crimson);
+    let block_section = Tag::compound([
+        ("Y", Tag::Byte(1)),
+        (
+            "biomes",
+            PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &block_values)
+                .pack_nbt(None, |id| string(&biomes().saved_name(id as u16))),
+        ),
+    ]);
+    let record = |x: i32, z: i32, sections: Vec<Tag>| NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(5136)),
+            ("xPos", Tag::Int(x)),
+            ("zPos", Tag::Int(z)),
+            ("yPos", Tag::Int(0)),
+            ("Status", string("minecraft:full")),
+            ("sections", Tag::List(sections)),
+        ]),
+    };
+    let mut center_sections = vec![
+        quart_section(0, "minecraft:nether_wastes", "minecraft:crimson_forest"),
+        block_section,
+    ];
+    for y in 2..16 {
+        center_sections.push(Tag::compound([
+            ("Y", Tag::Byte(y)),
+            (
+                "biomes",
+                Tag::compound([(
+                    "palette",
+                    Tag::List(vec![string("minecraft:nether_wastes")]),
+                )]),
+            ),
+        ]));
+    }
+    let mut west_sections = vec![quart_section(
+        0,
+        "minecraft:soul_sand_valley",
+        "minecraft:crimson_forest",
+    )];
+    for y in 1..16 {
+        west_sections.push(Tag::compound([
+            ("Y", Tag::Byte(y)),
+            (
+                "biomes",
+                Tag::compound([(
+                    "palette",
+                    Tag::List(vec![string("minecraft:soul_sand_valley")]),
+                )]),
+            ),
+        ]));
+    }
+    save.write_records(
+        "region",
+        vec![
+            ((0, 0), Some(record(0, 0, center_sections))),
+            ((-1, 0), Some(record(-1, 0, west_sections))),
+        ],
+        true,
+    )
+    .unwrap();
+
+    let center = save.load(0, 0, registry(), biomes()).unwrap();
+    let west = save.load(-1, 0, registry(), biomes()).unwrap();
+    assert!(center.block_biomes_at_y(0));
+    assert!(center.block_biomes_at_y(16));
+    assert!(west.block_biomes_at_y(0));
+    assert_eq!(center.biome(1, 17, 1), crimson);
+
+    let zoom = horizon_core::biome::BiomeZoom::new(horizon_core::biome::obfuscate_seed(SEED));
+    let mut zoomed_from_west = false;
+    for y in 0..16 {
+        for z in 0..16 {
+            let [qx, qy, qz] = zoom.quart_at_block(horizon_core::position::BlockPos::new(0, y, z));
+            if qx < 0 && qy < 4 && (0..4).contains(&qz) {
+                assert_eq!(center.biome(0, y, z), soul, "at (0, {y}, {z})");
+                zoomed_from_west = true;
+            }
+        }
+    }
+    assert!(zoomed_from_west);
+
+    let mut zoomed_from_center = false;
+    for y in 0..16 {
+        for z in 0..16 {
+            let [qx, qy, qz] = zoom.quart_at_block(horizon_core::position::BlockPos::new(-1, y, z));
+            if qx >= 0 && qy < 4 && (0..4).contains(&qz) {
+                let expected = if [qx, qy, qz] == [0, 0, 0] {
+                    crimson
+                } else {
+                    wastes
+                };
+                assert_eq!(west.biome(-1, y, z), expected, "at (-1, {y}, {z})");
+                zoomed_from_center = true;
+            }
+        }
+    }
+    assert!(zoomed_from_center);
+
+    let resaved = encode_with(&center, registry(), biomes(), None, LevelShape::NETHER);
+    assert!(resaved.tag.get("horizon:legacy_biomes").is_none());
+    assert!(resaved.tag.get("horizon:quart_sections").is_none());
+}
