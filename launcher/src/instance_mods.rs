@@ -421,7 +421,11 @@ fn read_reporting(
         .into_iter()
         .filter(|e| e.kind == PackKind::Mod)
         .collect();
-    let switches = if java_instance {String::new()} else {java::mods_list(home)};
+    let switches = if java_instance {
+        String::new()
+    } else {
+        java::mods_list(home)
+    };
     let mut manifests = HashMap::new();
     let mut rows: Vec<ModRow> = if java_instance {
         let Ok(dir) = std::fs::read_dir(home.join("mods")) else {
@@ -473,9 +477,12 @@ fn read_reporting(
             horizon_platform::mod_package::manifest::Package::read(&home.join(&e.file))
         });
         entries
-            .into_iter().zip(packages)
+            .into_iter()
+            .zip(packages)
             .map(|(e, package)| {
-                if let Ok(pkg) = &package { manifests.insert(e.file.clone(), pkg.manifest.clone()); }
+                if let Ok(pkg) = &package {
+                    manifests.insert(e.file.clone(), pkg.manifest.clone());
+                }
                 let missing = installed::file_missing(home, &e);
                 let icon = mod_icons::load(package.as_ref().map(|p| p.icon.as_ref()));
                 // An old-format native mod says what it needs, not the package reader's refusal.
@@ -588,8 +595,11 @@ fn java_fingerprint(home: &Path) -> String {
 
 /// Computes `required_by` and `missing_deps` for each `ModRow` from tracked entry metadata,
 /// local `.hmod` `horizon-mod.toml` `[dependencies]`, and Horizon's in-memory registry index.
-fn populate_row_dependencies(home: &Path, rows: &mut [ModRow],
-    manifests: Option<&HashMap<String, horizon_platform::mod_package::manifest::Manifest>>) {
+fn populate_row_dependencies(
+    home: &Path,
+    rows: &mut [ModRow],
+    manifests: Option<&HashMap<String, horizon_platform::mod_package::manifest::Manifest>>,
+) {
     let index = horizon::known_index();
     let mods: Vec<installed::InstalledModDeps> = rows
         .iter()
@@ -620,8 +630,12 @@ fn populate_row_dependencies(home: &Path, rows: &mut [ModRow],
             let requires = match &row.entry {
                 Some(e) if manifests.is_none() => installed::entry_required_deps(home, e),
                 Some(e) => installed::entry_deps_from_manifest(e, manifest),
-                None => manifest.into_iter().flat_map(|m| m.dependencies.iter())
-                    .filter(|(_, dep)| !dep.details().optional).map(|(id, _)| id.clone()).collect(),
+                None => manifest
+                    .into_iter()
+                    .flat_map(|m| m.dependencies.iter())
+                    .filter(|(_, dep)| !dep.details().optional)
+                    .map(|(id, _)| id.clone())
+                    .collect(),
             };
             installed::InstalledModDeps {
                 source: row

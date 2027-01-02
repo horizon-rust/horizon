@@ -995,13 +995,16 @@ pub fn compute_dependency_status(
 /// 2. local `.hmod` `horizon-mod.toml` `[dependencies]` (non-optional),
 /// 3. Horizon's in-memory registry index `v.requires`.
 pub fn entry_required_deps(home: &Path, entry: &Entry) -> Vec<String> {
-    let pkg = entry.path(home).and_then(|path|
-        horizon_platform::mod_package::manifest::Package::read(&path).ok());
+    let pkg = entry
+        .path(home)
+        .and_then(|path| horizon_platform::mod_package::manifest::Package::read(&path).ok());
     entry_deps_from_manifest(entry, pkg.as_ref().map(|p| &p.manifest))
 }
 
-pub fn entry_deps_from_manifest(entry: &Entry,
-    manifest: Option<&horizon_platform::mod_package::manifest::Manifest>) -> Vec<String> {
+pub fn entry_deps_from_manifest(
+    entry: &Entry,
+    manifest: Option<&horizon_platform::mod_package::manifest::Manifest>,
+) -> Vec<String> {
     let mut deps = entry.required_deps.clone();
     if let Some(m) = manifest {
         for (id, dep) in &m.dependencies {
