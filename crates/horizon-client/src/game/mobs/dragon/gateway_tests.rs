@@ -93,7 +93,8 @@ fn a_won_fight_places_and_remembers_its_portal_at_the_heightmaps_top() {
 }
 
 /// `EndPodiumFeature.dropPreviousAndSetBlock`: the active podium drops the blocks that its
-/// portal, air and end stone replace; its bedrock and the inactive podium drop nothing.
+/// portal, air and end stone replace, the torches of the podium before it included; its bedrock
+/// and the inactive podium drop nothing.
 #[test]
 #[ignore = "daily"]
 fn a_lit_exit_portal_drops_the_blocks_it_replaces() {
@@ -148,6 +149,10 @@ fn a_lit_exit_portal_drops_the_blocks_it_replaces() {
             [
                 ("minecraft:oak_planks".to_owned(), 1),
                 ("minecraft:shulker_box".to_owned(), 1),
+                ("minecraft:torch".to_owned(), 1),
+                ("minecraft:torch".to_owned(), 1),
+                ("minecraft:torch".to_owned(), 1),
+                ("minecraft:torch".to_owned(), 1),
                 ("minecraft:white_wool".to_owned(), 1),
             ]
         );
