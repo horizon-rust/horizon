@@ -197,7 +197,7 @@ impl Mob {
         lava_speed: f32,
         air_speed: f32,
     ) {
-        let (speed, drag) = if self.fluids.in_water {
+        let (speed, drag) = if self.moves_as_in_water() {
             (water_speed, f64::from(0.8_f32))
         } else if self.fluids.in_lava {
             (lava_speed, 0.5)
@@ -408,8 +408,7 @@ impl Mob {
         let falling = self.velocity.y <= 0.0;
         let old_y = self.position.y;
         let gravity = self.effective_gravity_in(w);
-        // A mod fluid moves the mob as water does, unless lava is there too.
-        if self.fluids.in_water || !self.fluids.in_lava {
+        if self.moves_as_in_water() {
             let mut slow = if self.extra.sprinting {
                 0.9
             } else {

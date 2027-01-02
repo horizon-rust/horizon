@@ -54,11 +54,7 @@ impl MotionWorld<'_, '_, '_> {
             }
             self.player.fire_ticks -= 1;
         }
-        let extinguishes = self
-            .player
-            .mod_fluid()
-            .is_some_and(|m| m.rules.can_extinguish);
-        if self.player.fluids.was_touching_water || extinguishes {
+        if self.player.in_extinguishing_fluid() {
             self.player.fire_ticks = self.player.fire_ticks.min(0);
         }
         Ok(())
@@ -206,7 +202,7 @@ impl MotionWorld<'_, '_, '_> {
         let damage = fire_contact(self.scene, &self.assets.registry, self.player.bounds());
         if damage > 0.0 {
             self.player.ticks_frozen = 0;
-            if !self.player.fluids.was_touching_water {
+            if !self.player.in_extinguishing_fluid() {
                 let multiplier = self.player.attribute("minecraft:burning_time")?;
                 let ticks = ignite_contact(
                     self.player.fire_ticks,

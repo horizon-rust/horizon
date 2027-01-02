@@ -56,6 +56,24 @@ pub struct ModFluidImmersion {
     pub fluid: FluidKind,
     pub rules: EntityFluidRules,
     pub height: f64,
+    /// The smallest of every such fluid the entity is in.
+    pub fall_distance_modifier: f32,
+}
+impl ModFluidImmersion {
+    /// Two fluids an entity is in: the deeper one, with the smaller fall modifier of both.
+    pub fn deepest(self, other: Self) -> Self {
+        let deepest = if other.height > self.height {
+            other
+        } else {
+            self
+        };
+        Self {
+            fall_distance_modifier: self
+                .fall_distance_modifier
+                .min(other.fall_distance_modifier),
+            ..deepest
+        }
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct CurrentAccumulator {
@@ -250,13 +268,15 @@ impl EntityFluidInteraction {
             .iter()
             .filter(|t| t.height > 0.0)
             .filter_map(|t| {
+                let rules = t.fluid.entity_rules()?;
                 Some(ModFluidImmersion {
                     fluid: t.fluid,
-                    rules: t.fluid.entity_rules()?,
+                    rules,
                     height: t.height,
+                    fall_distance_modifier: rules.fall_distance_modifier,
                 })
             })
-            .max_by(|a, b| a.height.total_cmp(&b.height))
+            .reduce(ModFluidImmersion::deepest)
     }
     /// Whether the eyes are in a mod fluid that drowns.
     pub fn eyes_in_drowning_mod_fluid(&self) -> bool {

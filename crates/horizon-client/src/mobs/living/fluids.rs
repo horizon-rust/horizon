@@ -12,6 +12,11 @@ impl Mob {
     pub fn is_in_liquid(&self) -> bool {
         self.fluids.in_water || self.fluids.in_lava
     }
+    /// Whether the mob moves as in water: in water, or in a mod fluid that acts on entities
+    /// unless lava is there too.
+    pub fn moves_as_in_water(&self) -> bool {
+        self.fluids.in_water || self.fluids.modded.is_some() && !self.fluids.in_lava
+    }
     /// The depth of the mod fluid the mob is in when it `can_swim`, else 0.
     pub(super) fn swim_height(&self) -> f64 {
         self.fluids

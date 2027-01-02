@@ -12,7 +12,7 @@ use horizon_world::{chunk::BlockState, registry::BlockRegistry};
 use std::sync::{Arc, OnceLock};
 
 /// Each fluid of the `pool` mod, and what its file's `world` sets.
-const FLUIDS: [(&str, &str); 4] = [
+const FLUIDS: [(&str, &str); 5] = [
     ("like_water", r#"{"can_swim": true}"#),
     (
         "tar",
@@ -20,6 +20,7 @@ const FLUIDS: [(&str, &str); 4] = [
             "can_extinguish": false, "fall_distance_modifier": 0.5}"#,
     ),
     ("still", r#"{"can_push_entity": false}"#),
+    ("thick", r#"{"fall_distance_modifier": 0.25}"#),
     ("plain", "{}"),
 ];
 const WATER: &str = "minecraft:water";
@@ -65,7 +66,8 @@ fn resources() -> Option<&'static Vanilla> {
 }
 
 /// A walled pool of `fluid` from y 60 to 69 on a stone floor; with `flowing`, its blocks fall
-/// off along z instead, so a current runs that way.
+/// off along z instead, so a current runs that way. `a/b` fills it with `a` down to y 67 and
+/// with `b` below.
 fn pool(world: &mut crate::world::World, registry: &BlockRegistry, fluid: &str, flowing: bool) {
     for cx in -1..=1 {
         for cz in -1..=1 {
@@ -75,9 +77,11 @@ fn pool(world: &mut crate::world::World, registry: &BlockRegistry, fluid: &str, 
         }
     }
     let stone = registry.default_state("minecraft:stone").unwrap();
+    let (top, bottom) = fluid.split_once('/').unwrap_or((fluid, fluid));
     for x in 0..=15 {
         for z in 0..=15 {
             for y in 59..=69 {
+                let fluid = if y < 67 { bottom } else { top };
                 let wall = y == 59 || [0, 15].contains(&x) || [0, 15].contains(&z);
                 let state = if wall {
                     stone
@@ -134,6 +138,11 @@ fn player_ticks(
 
 /// Runs `f` with a cow in a pool of `fluid`.
 fn with_cow(fluid: &str, flowing: bool, f: impl FnOnce(&MobWorld<'_>, Mob)) -> bool {
+    with_mob("minecraft:cow", fluid, flowing, f)
+}
+
+/// Runs `f` with a `mob` in a pool of `fluid`.
+fn with_mob(mob: &str, fluid: &str, flowing: bool, f: impl FnOnce(&MobWorld<'_>, Mob)) -> bool {
     let Some(v) = resources() else {
         return false;
     };
@@ -145,7 +154,7 @@ fn with_cow(fluid: &str, flowing: bool, f: impl FnOnce(&MobWorld<'_>, Mob)) -> b
         true,
         |world, registry| pool(world, registry, fluid, flowing),
         |w, types| {
-            let kind = Arc::new(types.types["minecraft:cow"].clone());
+            let kind = Arc::new(types.types[mob].clone());
             f(w, Mob::new(1, kind, START, 0.0));
         },
     )
@@ -291,5 +300,87 @@ fn each_value_of_a_mod_fluid_acts_on_a_mob() {
             let fell = m.fall_distance;
             assert!((fell - fall).abs() < 0.2, "{fluid}: {fell}");
         });
+    }
+}
+
+/// The mobs with a swimming or flying travel of their own.
+#[test]
+#[ignore = "daily"]
+fn mobs_with_their_own_travel_move_in_a_mod_fluid_as_in_water() {
+    for mob in [
+        "frog", "turtle", "guardian", "nautilus", "axolotl", "cod", "dolphin", "drowned", "allay",
+        "ghast",
+    ] {
+        let id = format!("minecraft:{mob}");
+        let ticks = |fluid: &str| {
+            let mut path = Vec::new();
+            with_mob(&id, fluid, false, |w, mut m| {
+                // A drowned looking for land swims.
+                m.extra.flag2 = mob == "drowned";
+                let (mut events, mut level) = (Vec::new(), TestLevel::new(0));
+                for _ in 0..10 {
+                    m.update_fluids(w, &mut events);
+                    m.ai.speed = 0.2;
+                    m.travel(w, &mut level.level(), Vec3::new(0.0, 0.0, 1.0), &mut events);
+                    path.push(m.position);
+                }
+            })
+            .then_some(path)
+        };
+        let Some(water) = ticks(WATER) else {
+            return;
+        };
+        assert_eq!(ticks("pool:like_water").unwrap(), water, "{mob}");
+        let air = ticks(AIR).unwrap();
+        assert_ne!(water, air, "{mob}");
+        assert_eq!(ticks("pool:plain").unwrap(), air, "{mob}");
+    }
+}
+
+/// Tar, which halves a fall and doesn't drown, over a fluid that quarters it and does.
+#[test]
+#[ignore = "daily"]
+fn two_mod_fluids_at_once_keep_their_own_surface_and_the_smaller_fall() {
+    let layers = "pool:tar/pool:thick";
+    let Some((_, player)) = player_ticks(layers, false, 1, held(false, false, false), |p| {
+        p.fall_distance = 8.0;
+    }) else {
+        return;
+    };
+    let fell = player.fall_distance;
+    assert!((fell - 2.0).abs() < 0.2, "player: {fell}");
+    with_cow(layers, false, |w, mut m| {
+        let (mut events, mut level) = (Vec::new(), TestLevel::new(0));
+        // The lower fluid's surface is at 66 + 8/9, though the upper one is right above it.
+        for (eye, drowning) in [(66.8, true), (66.95, false)] {
+            m.position.y = eye - m.eye_height();
+            m.update_fluids(w, &mut events);
+            assert_eq!(m.fluids.eye_in_modded, drowning, "eyes at {eye}");
+            assert_eq!(m.fluids.eye_in_drowning, drowning, "eyes at {eye}");
+        }
+        m.fall_distance = 8.0;
+        m.travel(w, &mut level.level(), Vec3::ZERO, &mut events);
+        let fell = m.fall_distance;
+        assert!((fell - 2.0).abs() < 0.2, "cow: {fell}");
+    });
+}
+
+/// Standing in fire with the head in the fluid: the fire hurts, and burns on only where the
+/// fluid doesn't put it out.
+#[test]
+#[ignore = "daily"]
+fn a_mod_fluid_that_extinguishes_keeps_fire_beside_it_from_igniting() {
+    for (fluid, burning) in [
+        (WATER, false),
+        ("pool:like_water", false),
+        ("pool:tar", true),
+    ] {
+        let layers = format!("{fluid}/minecraft:fire");
+        let Some((_, player)) = player_ticks(&layers, false, 2, held(false, false, false), |p| {
+            p.fire_ticks = 100;
+        }) else {
+            return;
+        };
+        assert_eq!(player.fire_ticks > 0, burning, "{fluid}");
     }
 }

@@ -434,7 +434,7 @@ impl FallDamageWorld for MotionWorld<'_, '_, '_> {
             let lava: f32 = if self.player.is_in_lava() { 0.5 } else { 1.0 };
             self.player
                 .mod_fluid()
-                .map_or(lava, |m| lava.min(m.rules.fall_distance_modifier))
+                .map_or(lava, |m| lava.min(m.fall_distance_modifier))
         })
     }
     fn fall_distance(&self) -> f64 {

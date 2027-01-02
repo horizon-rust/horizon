@@ -162,6 +162,10 @@ impl PlayerMotion {
     pub fn mod_fluid(&self) -> Option<ModFluidImmersion> {
         self.fluids.interaction.mod_fluid()
     }
+    /// Whether the player is in water or a mod fluid that puts out fire.
+    pub fn in_extinguishing_fluid(&self) -> bool {
+        self.fluids.was_touching_water || self.mod_fluid().is_some_and(|m| m.rules.can_extinguish)
+    }
 }
 /// `BubbleColumnBlock.entityInside` for an entity that is not the player (a mob,
 /// a dropped item, an ender pearl): the bubble columns its box touches push it

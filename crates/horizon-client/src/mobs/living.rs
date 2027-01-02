@@ -112,6 +112,8 @@ pub struct Fluids {
     /// The mod fluid the mob is deepest in, of those that act on entities: no water to the game,
     /// but the mob moves in it as in water.
     pub modded: Option<ModFluidImmersion>,
+    /// The eyes are in a mod fluid that acts on entities.
+    pub eye_in_modded: bool,
     /// The eyes are in a mod fluid that drowns.
     pub eye_in_drowning: bool,
 }
@@ -152,7 +154,7 @@ impl Fluids {
             && !self.in_water
             && !self.in_lava
             && self.modded.is_none()
-            && !self.eye_in_drowning
+            && !self.eye_in_modded
             && !self.eye_in_water
             && !self.eye_in_lava
             && self.water.to_bits() == 0

@@ -216,7 +216,7 @@ impl Mob {
         } else {
             let lava: f32 = if self.fluids.in_lava { 0.5 } else { 1.0 };
             let modded = self.fluids.modded;
-            f64::from(modded.map_or(lava, |m| lava.min(m.rules.fall_distance_modifier)))
+            f64::from(modded.map_or(lava, |m| lava.min(m.fall_distance_modifier)))
         };
         // Bat.checkFallDamage and Bee.checkFallDamage do nothing: the fall
         // they accumulated above is left standing.
