@@ -59,7 +59,7 @@ const BUTTONS: usize = 12;
 const PER_ROW: usize = 6;
 
 fn dock_rect((w, h): (f32, f32)) -> (f32, f32, f32, f32) {
-    let dw = (w - GAP * 2.0).min(DOCK_MAX_W).max(0.0);
+    let dw = (w - GAP * 2.0).clamp(0.0, DOCK_MAX_W);
     let dh = DOCK_PAD * 2.0 + DOCK_HEADER_H + BUTTON_H * 2.0 + GAP;
     let dx = ((w - dw) / 2.0).floor();
     let dy = (h - dh - GAP).max(0.0).floor();
@@ -69,7 +69,9 @@ fn dock_rect((w, h): (f32, f32)) -> (f32, f32, f32, f32) {
 fn buttons((w, h): (f32, f32)) -> Vec<(f32, f32, f32)> {
     let (dx, dy, dw, _) = dock_rect((w, h));
     let inner_w = (dw - DOCK_PAD * 2.0).max(0.0);
-    let bw = ((inner_w - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32).floor().max(0.0);
+    let bw = ((inner_w - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32)
+        .floor()
+        .max(0.0);
     let row0_y = dy + DOCK_PAD + DOCK_HEADER_H;
     let row1_y = row0_y + BUTTON_H + GAP;
     (0..BUTTONS)
@@ -95,7 +97,7 @@ struct PickerLayout {
     close_rect: (f32, f32, f32, f32),
 }
 
-fn picker_layout((w, h): (f32, f32), dock_y: f32) -> PickerLayout {
+fn picker_layout((w, _): (f32, f32), dock_y: f32) -> PickerLayout {
     let card_w = (w * 0.62).min(360.0).min((w - GAP * 2.0).max(1.0));
     let list_w = (card_w - DOCK_PAD * 2.0).max(1.0);
     let max_h = (dock_y - GAP * 3.0).max(PICKER_HEADER_H + PICKER_ROW_H + DOCK_PAD * 2.0);
@@ -125,7 +127,15 @@ fn picker_layout((w, h): (f32, f32), dock_y: f32) -> PickerLayout {
     }
 }
 
-fn draw_card(batch: &mut HudBatch, atlas: &horizon_client::hud::HudAtlas, x: f32, y: f32, w: f32, h: f32, bg: u32) {
+fn draw_card(
+    batch: &mut HudBatch,
+    atlas: &horizon_client::hud::HudAtlas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    bg: u32,
+) {
     batch.fill(atlas, x, y, w, h, bg);
     batch.fill(atlas, x, y, w, 1.0, card_border());
     batch.fill(atlas, x, y + h - 1.0, w, 1.0, card_border());
@@ -192,6 +202,7 @@ impl Game<'_> {
     }
 
     /// Whether the key-picker modal is currently open over the canvas.
+    #[cfg(target_os = "ios")]
     pub(super) fn touch_editor_picker_open(&self) -> bool {
         self.screen == Screen::TouchEditor
             && self
@@ -327,20 +338,59 @@ impl Game<'_> {
             let text = Text::translate("horizon.touch.editor.cap", &[]);
             let cw = atlas.font.width_text(&text);
             let cy = (dy - 14.0).max(4.0);
-            batch.fill(atlas, (w - cw) / 2.0 - 4.0, cy - 2.0, cw + 8.0, 12.0, card_bg());
-            batch.text_styled(atlas, &text, ((w - cw) / 2.0).floor(), cy, rgba(255, 215, 100, 255), true);
+            batch.fill(
+                atlas,
+                (w - cw) / 2.0 - 4.0,
+                cy - 2.0,
+                cw + 8.0,
+                12.0,
+                card_bg(),
+            );
+            batch.text_styled(
+                atlas,
+                &text,
+                ((w - cw) / 2.0).floor(),
+                cy,
+                rgba(255, 215, 100, 255),
+                true,
+            );
         }
         if let Some(offset) = state.picker {
             let rows = picker_entries();
             let pl = picker_layout((w, h), dy);
             let has_bar = rows.len() > pl.shown;
             let item_w = if has_bar { pl.list_w - 6.0 } else { pl.list_w };
-            draw_card(batch, atlas, pl.card_x, pl.card_y, pl.card_w, pl.card_h, picker_bg());
+            draw_card(
+                batch,
+                atlas,
+                pl.card_x,
+                pl.card_y,
+                pl.card_w,
+                pl.card_h,
+                picker_bg(),
+            );
             let ptitle = Text::translate("horizon.touch.editor.key", &[]);
-            batch.text_styled(atlas, &ptitle, pl.list_x, pl.card_y + DOCK_PAD + 4.0, u32::MAX, true);
+            batch.text_styled(
+                atlas,
+                &ptitle,
+                pl.list_x,
+                pl.card_y + DOCK_PAD + 4.0,
+                u32::MAX,
+                true,
+            );
             let (cx, cy, cw, ch) = pl.close_rect;
             let chover = ui::hovered(self.cursor.pixel(), cx, cy, cw, ch);
-            ui::button(batch, atlas, cx, cy, cw, ch, &Text::translate("gui.done", &[]), true, chover);
+            ui::button(
+                batch,
+                atlas,
+                cx,
+                cy,
+                cw,
+                ch,
+                &Text::translate("gui.done", &[]),
+                true,
+                chover,
+            );
             for (i, (_, label)) in rows.iter().skip(offset).take(pl.shown).enumerate() {
                 let y = pl.list_y + i as f32 * PICKER_ROW_H;
                 let hover = ui::hovered(self.cursor.pixel(), pl.list_x, y, item_w, PICKER_ROW_H);
@@ -359,12 +409,27 @@ impl Game<'_> {
             if has_bar {
                 let track_x = pl.list_x + pl.list_w - 3.0;
                 let track_h = pl.shown as f32 * PICKER_ROW_H;
-                batch.fill(atlas, track_x, pl.list_y, 3.0, track_h, rgba(255, 255, 255, 36));
+                batch.fill(
+                    atlas,
+                    track_x,
+                    pl.list_y,
+                    3.0,
+                    track_h,
+                    rgba(255, 255, 255, 36),
+                );
                 let max_off = rows.len().saturating_sub(pl.shown).max(1) as f32;
-                let thumb_h = (track_h * (pl.shown as f32 / rows.len() as f32)).clamp(12.0, track_h);
+                let thumb_h =
+                    (track_h * (pl.shown as f32 / rows.len() as f32)).clamp(12.0, track_h);
                 let frac = (offset as f32 / max_off).clamp(0.0, 1.0);
                 let thumb_y = pl.list_y + (track_h - thumb_h) * frac;
-                batch.fill(atlas, track_x, thumb_y, 3.0, thumb_h, rgba(255, 255, 255, 190));
+                batch.fill(
+                    atlas,
+                    track_x,
+                    thumb_y,
+                    3.0,
+                    thumb_h,
+                    rgba(255, 255, 255, 190),
+                );
             }
         }
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
