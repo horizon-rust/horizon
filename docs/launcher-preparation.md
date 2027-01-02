@@ -50,6 +50,10 @@ come after every lane. A worker stops when its lane is done. The two sides compi
 too. Imports and checks hash the pinned files on several threads; every file is still checked
 in full.
 
+`HORIZON_SCAN_JOBS` limits how many installed mod packages the launcher reads at once.
+It defaults to 4, capped by the available processors. Set it to 1 to read one file at
+a time on a slow disk or to reduce memory use. Numeric limits are clamped to 1–4.
+
 `HORIZON_PREPARE_JOBS` is how many threads each copying, hashing or compiling step spreads
 over: the logical processors by default, at most 8. `1` also runs the lanes one after another
 (for a machine short on memory); any other number runs them all at once. From 6, the world

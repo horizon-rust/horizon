@@ -473,17 +473,19 @@ fn read_reporting(
             .inspect(|row| found(&row.name))
             .collect()
     } else {
-        let packages = native_status::scan_map(&entries, |e| {
-            horizon_platform::mod_package::manifest::Package::read(&home.join(&e.file))
-        });
-        entries
-            .into_iter()
-            .zip(packages)
-            .map(|(e, package)| {
+        let mut rows = Vec::with_capacity(entries.len());
+        native_status::scan_ordered(
+            entries,
+            |e| {
+                let missing = installed::file_missing(home, e);
+                let package =
+                    horizon_platform::mod_package::manifest::Package::read(&home.join(&e.file));
+                (missing, package)
+            },
+            |e, (missing, package)| {
                 if let Ok(pkg) = &package {
                     manifests.insert(e.file.clone(), pkg.manifest.clone());
                 }
-                let missing = installed::file_missing(home, &e);
                 let icon = mod_icons::load(package.as_ref().map(|p| p.icon.as_ref()));
                 // An old-format native mod says what it needs, not the package reader's refusal.
                 let error = icon.error.map(|error| {
@@ -492,7 +494,7 @@ fn read_reporting(
                         false => error,
                     }
                 });
-                ModRow {
+                let row = ModRow {
                     stamp: stamp(&home.join(&e.file)),
                     file: e.file.clone(),
                     name: e.title.clone(),
@@ -513,10 +515,12 @@ fn read_reporting(
                         .map(|p| (ModKind::of(&p.manifest), p.manifest.id.clone())),
                     required_by: Vec::new(),
                     missing_deps: Vec::new(),
-                }
-            })
-            .inspect(|row| found(&row.name))
-            .collect()
+                };
+                found(&row.name);
+                rows.push(row);
+            },
+        );
+        rows
     };
     if !java_instance {
         let untracked = native_status::untracked_with_manifests(home, found, |file, manifest| {

@@ -302,40 +302,47 @@ fn settled(home: &Path) -> bool {
 /// bundle could be opened. One that opens but can't be read says so by its contents, which
 /// change its size or time when they change; one that can't be opened may open next time.
 fn read_enabled(home: &Path, list: &str) -> (Vec<(Mod, String)>, bool) {
-    let scanned = scan_map(&hmods(home), |path| {
-        let mut opened = true;
-        let mut out = Vec::new();
-        use horizon_platform::mod_package::{index::native::Bundle, manifest::Rules};
-        match Bundle::read_with(path, Rules::Built) {
-            Ok(b) => {
-                if java::is_enabled_in(list, &b.manifest.id) {
-                    let digest =
-                        archive_digest(b.files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
-                    let name = if b.manifest.name.trim().is_empty() {
-                        b.manifest.id.clone()
-                    } else {
-                        b.manifest.name.trim().to_owned()
-                    };
-                    out.push(((b.manifest.id, b.manifest.version, Some(digest)), name));
+    let mut all_opened = true;
+    let mut rows = Vec::new();
+    scan_ordered(
+        hmods(home),
+        |path| {
+            let mut opened = true;
+            let mut out = Vec::new();
+            use horizon_platform::mod_package::{index::native::Bundle, manifest::Rules};
+            match Bundle::read_with(path, Rules::Built) {
+                Ok(b) => {
+                    if java::is_enabled_in(list, &b.manifest.id) {
+                        let digest =
+                            archive_digest(b.files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
+                        let name = if b.manifest.name.trim().is_empty() {
+                            b.manifest.id.clone()
+                        } else {
+                            b.manifest.name.trim().to_owned()
+                        };
+                        out.push(((b.manifest.id, b.manifest.version, Some(digest)), name));
+                    }
                 }
-            }
-            Err(_) if fs::File::open(path).is_err() => {
-                opened = false;
-                let id = stem(path);
-                out.push(((id.clone(), String::new(), None), id));
-            }
-            Err(_) if legacy_format(path) => {}
-            Err(_) => {
-                if let Some(id) = broken_on(path, list) {
+                Err(_) if fs::File::open(path).is_err() => {
+                    opened = false;
+                    let id = stem(path);
                     out.push(((id.clone(), String::new(), None), id));
                 }
+                Err(_) if legacy_format(path) => {}
+                Err(_) => {
+                    if let Some(id) = broken_on(path, list) {
+                        out.push(((id.clone(), String::new(), None), id));
+                    }
+                }
             }
-        }
-        (out, opened)
-    });
-    let opened = scanned.iter().all(|(_, ok)| *ok);
-    let out = scanned.into_iter().flat_map(|(rows, _)| rows).collect();
-    (out, opened)
+            (out, opened)
+        },
+        |_, (out, opened)| {
+            all_opened &= opened;
+            rows.extend(out);
+        },
+    );
+    (rows, all_opened)
 }
 
 /// What an `.hmod` that can't be read counts as: its manifest's id while that is on, nothing while
@@ -661,74 +668,77 @@ pub fn untracked_with_manifests(
         .map(|e| (e.file.as_str(), fs::canonicalize(home.join(&e.file)).ok()))
         .collect();
     let paths: Vec<_> = native.chain(wasm).collect();
-    let mut rows: Vec<Installed> = scan_map(&paths, |&(folder, ref path)| {
-        let file = format!("{folder}/{}", path.file_name()?.to_str()?);
-        let canonical = fs::canonicalize(path).ok();
-        let is_tracked = tracked_paths
-            .iter()
-            .any(|(f, c)| *f == file || (c.is_some() && *c == canonical));
-        if !path.is_file() || is_tracked {
-            return None;
-        }
-        let package = horizon_platform::mod_package::manifest::Package::read(path);
-        // A package refused for the removed `[[inject]]` still names its id, so its row can
-        // switch it off, as the build's refusal says to.
-        let retired = package.is_err().then(|| retired_inject(path)).flatten();
-        let (id, name, version) = package
-            .as_ref()
-            .map(|p| {
-                (
-                    p.manifest.id.clone(),
-                    p.manifest.name.clone(),
-                    p.manifest.version.clone(),
-                )
-            })
-            .unwrap_or_else(|_| {
-                (
-                    retired.clone().unwrap_or_else(|| stem(path)),
-                    String::new(),
-                    String::new(),
-                )
-            });
-        // A GitHub install's Remove deletes `<id>.hmod`: an old `.hnmod` is removed as a file.
-        // GitHub installs only go into the native folder.
-        let hmod = path.extension().is_some_and(|e| e == "hmod");
-        let github = folder == native_mods::INSTALLED;
-        let origin = (github && hmod && path.file_stem()?.to_str()? == id)
-            .then(|| crate::github_mods::origin(home, &id))
-            .flatten();
-        let internals = package
-            .as_ref()
-            .map(|p| declared_internals(&p.manifest))
-            .unwrap_or_default();
-        let metadata = package.as_ref().ok().map(|p| p.manifest.clone());
-        Some((
-            Installed {
-                file,
-                id,
-                name,
-                version,
-                internals,
-                origin,
-                // A retired `.hnmod` never switches the live mod, even when the archive reads.
-                switch: hmod && (package.is_ok() || retired.is_some()),
-                legacy: github && package.is_err() && legacy_format(path),
-                inject: retired.is_some(),
-                icon: package.map(|p| p.icon.map(Arc::new)),
-            },
-            metadata,
-        ))
-    })
-    .into_iter()
-    .flatten()
-    .map(|(row, metadata)| {
-        if let Some(m) = metadata {
-            manifest(&row.file, m);
-        }
-        found(&row.id);
-        row
-    })
-    .collect();
+    let mut rows = Vec::new();
+    scan_ordered(
+        paths,
+        |&(folder, ref path)| {
+            let file = format!("{folder}/{}", path.file_name()?.to_str()?);
+            let canonical = fs::canonicalize(path).ok();
+            let is_tracked = tracked_paths
+                .iter()
+                .any(|(f, c)| *f == file || (c.is_some() && *c == canonical));
+            if !path.is_file() || is_tracked {
+                return None;
+            }
+            let package = horizon_platform::mod_package::manifest::Package::read(path);
+            // A package refused for the removed `[[inject]]` still names its id, so its row can
+            // switch it off, as the build's refusal says to.
+            let retired = package.is_err().then(|| retired_inject(path)).flatten();
+            let (id, name, version) = package
+                .as_ref()
+                .map(|p| {
+                    (
+                        p.manifest.id.clone(),
+                        p.manifest.name.clone(),
+                        p.manifest.version.clone(),
+                    )
+                })
+                .unwrap_or_else(|_| {
+                    (
+                        retired.clone().unwrap_or_else(|| stem(path)),
+                        String::new(),
+                        String::new(),
+                    )
+                });
+            // A GitHub install's Remove deletes `<id>.hmod`: an old `.hnmod` is removed as a file.
+            // GitHub installs only go into the native folder.
+            let hmod = path.extension().is_some_and(|e| e == "hmod");
+            let github = folder == native_mods::INSTALLED;
+            let origin = (github && hmod && path.file_stem()?.to_str()? == id)
+                .then(|| crate::github_mods::origin(home, &id))
+                .flatten();
+            let internals = package
+                .as_ref()
+                .map(|p| declared_internals(&p.manifest))
+                .unwrap_or_default();
+            let metadata = package.as_ref().ok().map(|p| p.manifest.clone());
+            Some((
+                Installed {
+                    file,
+                    id,
+                    name,
+                    version,
+                    internals,
+                    origin,
+                    // A retired `.hnmod` never switches the live mod, even when the archive reads.
+                    switch: hmod && (package.is_ok() || retired.is_some()),
+                    legacy: github && package.is_err() && legacy_format(path),
+                    inject: retired.is_some(),
+                    icon: package.map(|p| p.icon.map(Arc::new)),
+                },
+                metadata,
+            ))
+        },
+        |_, result| {
+            if let Some((row, metadata)) = result {
+                if let Some(m) = metadata {
+                    manifest(&row.file, m);
+                }
+                found(&row.id);
+                rows.push(row);
+            }
+        },
+    );
     let tracked_ids: Vec<&str> = tracked
         .entries
         .iter()
@@ -1078,7 +1088,11 @@ pub(crate) mod tests;
 
 // Read independent files on bounded workers. Keep sort order, UI callbacks and
 // decisions about enabled mods on the original thread. No validation is cached.
-pub fn scan_map<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn scan_ordered<T: Send, R: Send>(
+    items: Vec<T>,
+    map: impl Fn(&T) -> R + Sync,
+    mut report: impl FnMut(T, R),
+) {
     let limit = std::env::var("HORIZON_SCAN_JOBS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -1089,47 +1103,68 @@ pub fn scan_map<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> 
         .min(limit)
         .min(items.len());
     if count <= 1 {
-        return items.iter().map(map).collect();
+        for item in items {
+            let result = map(&item);
+            report(item, result);
+        }
+        return;
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    // Each worker reads every nth file. A zero-capacity channel makes it wait
+    // for the caller to take the result before reading the next file.
+    let len = items.len();
+    let mut lanes: Vec<Vec<T>> = (0..count).map(|_| Vec::new()).collect();
+    for (i, item) in items.into_iter().enumerate() {
+        lanes[i % count].push(item);
+    }
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..count)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut rows = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        rows.push((i, map(item)));
+        let map = &map;
+        let mut receivers = Vec::with_capacity(count);
+        for lane in lanes {
+            let (send, receive) = std::sync::mpsc::sync_channel(0);
+            receivers.push(receive);
+            scope.spawn(move || {
+                for item in lane {
+                    let result = map(&item);
+                    if send.send((item, result)).is_err() {
+                        break;
                     }
-                    rows
-                })
-            })
-            .collect();
-        let mut rows: Vec<_> = workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap())
-            .collect();
-        rows.sort_unstable_by_key(|r| r.0);
-        rows.into_iter().map(|(_, row)| row).collect()
-    })
+                }
+            });
+        }
+        for i in 0..len {
+            let (item, result) = receivers[i % count].recv().expect("scan worker stopped");
+            report(item, result);
+        }
+    });
 }
 
 #[cfg(test)]
 mod scan_tests {
-    use super::scan_map;
+    use super::scan_ordered;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn keeps_input_order_and_visits_each_entry_once() {
-        for size in [0usize, 1, 3, 37] {
+    fn reports_in_order_before_the_last_read() {
+        for size in [0usize, 1, 3, 70] {
             let input: Vec<_> = (0..size).rev().collect();
-            let visits = std::sync::atomic::AtomicUsize::new(0);
-            let result = scan_map(&input, |&i| {
-                visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                i
-            });
+            let visits = AtomicUsize::new(0);
+            let mut result = Vec::new();
+            scan_ordered(
+                input.clone(),
+                |&i| {
+                    visits.fetch_add(1, Ordering::Relaxed);
+                    i
+                },
+                |item, value| {
+                    if result.is_empty() && size == 70 {
+                        assert!(visits.load(Ordering::Relaxed) <= 5);
+                    }
+                    assert_eq!(item, value);
+                    result.push(value);
+                },
+            );
             assert_eq!(result, input);
-            assert_eq!(visits.load(std::sync::atomic::Ordering::Relaxed), size);
+            assert_eq!(visits.load(Ordering::Relaxed), size);
         }
     }
 }
