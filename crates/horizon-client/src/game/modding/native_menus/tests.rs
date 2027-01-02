@@ -1229,7 +1229,7 @@ fn a_close_for_a_replaced_menu_leaves_the_new_ones_cursor() {
             let window = host
                 .open_menu(event.uuid, 1, title, Vec::new(), MenuReplace::CloseFirst)
                 .unwrap();
-            let menu = host.menu(event.uuid, window).unwrap();
+            let menu = host.menu(event.uuid, window.unwrap()).unwrap();
             let stone = ItemStack::new("minecraft:stone", 1).try_into_api().unwrap();
             let stone = ItemResource::of(&stone);
             let cursor = ItemPlace::PlayerCursor { menu };
