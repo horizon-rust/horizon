@@ -863,6 +863,11 @@ pub(super) struct Remote {
     /// completions this server sent (ClientboundCustomChatCompletionsPacket).
     custom_completions: std::collections::BTreeSet<String>,
     players: HashMap<u128, String>,
+    /// When the packet about to be handled was read off the connection
+    /// (`ClientPacket::received_nanos`); None while no mod listens.
+    pub(in crate::game) arrived: Option<u64>,
+    /// An `Event::Arrived` whose packet has not been polled yet.
+    pub(super) read_next: Option<u64>,
     /// `ClientPacketListener.playerInfoMap` as player-list entries, and which of them are listed.
     pub(in crate::game) tab_players: HashMap<u128, horizon_client::tab_list::TabPlayer>,
     /// Each listed profile's unpacked `textures` property, with its raw

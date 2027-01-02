@@ -11,8 +11,11 @@ pub trait Hooks {
     /// and far terrain tiles; neither is the configuration phase.
     /// Read-only: the game handles the packet as it would without the mod.
     /// Client-side, on any server, single player's own included.
-    /// Every packet exposes its protocol type id. Custom payloads also expose
-    /// their channel and raw bytes; no other decoded fields cross the API.
+    /// Every packet exposes its protocol type id and when it was read off the
+    /// connection (`received_nanos`), which the time this is called is not: packets
+    /// that came in over several hundred milliseconds can be handled in one frame.
+    /// Custom payloads also expose their channel and raw bytes; no other decoded
+    /// fields cross the API.
     /// `client_packet_body` offers each packet's bytes after its id.
     #[notes = r#"## Decoded client packets
 

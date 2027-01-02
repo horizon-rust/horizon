@@ -148,6 +148,8 @@ test-account-status = []
 test-anticheat-clock = []
 # Region writes that fail or wait, for the game tests only.
 test-failing-writes = []
+# A stand-in listener for `client_packet`'s read times, for the game tests only.
+test-arrival-listener = []
 default = ["audio", "controllers"]
 # Dev-only: the ignored tracker-send benchmark uses the executable's allocator.
 tracker-send-bench = []

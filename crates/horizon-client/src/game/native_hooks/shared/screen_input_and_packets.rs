@@ -573,7 +573,13 @@ impl Game<'_> {
         if !heard && !body {
             return;
         }
-        let view = heard.then(|| client_packet_view(packet));
+        let arrived = self.remote.as_mut().and_then(|r| r.arrived.take());
+        let timed_view = || {
+            let mut view = client_packet_view(packet);
+            view.received_nanos = arrived;
+            view
+        };
+        let view = heard.then(timed_view);
         if let Some(view) = &view {
             self.native_client_packet(view);
         }
@@ -585,7 +591,7 @@ impl Game<'_> {
                 |view| &view.id,
             );
             if mod_api::__private::client_packet_body_listened(id) {
-                let view = view.unwrap_or_else(|| client_packet_view(packet));
+                let view = view.unwrap_or_else(timed_view);
                 let mut bytes = body_after_id(&packet.encode());
                 self.native_client_packet_body(&view, &mut bytes);
             }

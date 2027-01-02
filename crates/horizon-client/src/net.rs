@@ -168,8 +168,47 @@ type RecorderSlot = Arc<Mutex<Option<Box<dyn PacketRecorder>>>>;
 #[doc(hidden)]
 pub const EXPORT_FENCE: i32 = -1;
 
+/// Tests' stand-in for a listener in [`arrival_time`]: their mods are installed for one thread,
+/// which the network thread is not.
+#[cfg(feature = "test-arrival-listener")]
+pub static TEST_LISTENER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The frames (wire id and body) [`arrival_time`] timed, so that a test can tell its own
+/// packet was read before it sends the next one. Every connection of the process adds here.
+#[cfg(feature = "test-arrival-listener")]
+pub static TEST_READS: std::sync::Mutex<Vec<(i32, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The time now on the clock `ClientPacket::received_nanos` reads (nanoseconds of this
+/// process's monotonic clock from an origin of its own), or None, reading no clock, while no
+/// mod listens to a play packet.
+#[cfg_attr(not(feature = "test-arrival-listener"), allow(unused_variables))]
+fn arrival_time(id: i32, body: &[u8]) -> Option<u64> {
+    use std::sync::LazyLock;
+    static ORIGIN: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    let heard = mod_api::__private::listened(mod_api::HookId::ClientPacket)
+        || mod_api::__private::listened(mod_api::HookId::ClientPacketBody);
+    #[cfg(feature = "test-arrival-listener")]
+    let heard = heard || TEST_LISTENER.load(Ordering::Relaxed);
+    let time = heard.then(|| {
+        // The origin first, so that no time is before it.
+        let origin = *ORIGIN;
+        u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    });
+    #[cfg(feature = "test-arrival-listener")]
+    if time.is_some() {
+        TEST_READS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((id, body.to_vec()));
+    }
+    time
+}
+
 /// What the network thread reports to the game.
 pub enum Event {
+    /// When the next [`Event::Packet`] was read off the connection ([`arrival_time`]): sent
+    /// only while a mod listens to `client_packet`.
+    Arrived(u64),
     /// Progress text for the connecting screen.
     Status(String),
     /// The server's `minecraft:brand` custom payload.
@@ -271,7 +310,8 @@ impl Event {
             Self::Status(s) | Self::Brand(s) | Self::DecodeError(s) | Self::CodeOfConduct(s) => {
                 s.capacity()
             }
-            Self::QuietCommands
+            Self::Arrived(_)
+            | Self::QuietCommands
             | Self::CustomBooks
             | Self::Reconfiguring
             | Self::ResetChat

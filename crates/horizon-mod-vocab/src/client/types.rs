@@ -164,8 +164,8 @@ impl ContainerClickSnapshot {
 
 /// The metadata of a server play packet observed by `Hooks::client_packet`.
 ///
-/// Fields beyond the type id are exposed only for custom payloads. This is
-/// plain mod API data, not the game's decoded protocol enum.
+/// Of a packet's contents, only a custom payload's are exposed. This is plain
+/// mod API data, not the game's decoded protocol enum.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -175,12 +175,23 @@ pub struct ClientPacket {
     pub id: Identifier,
     /// The channel and bytes of a custom payload; `None` for other packet types.
     pub custom_payload: Option<ClientPayload>,
+    /// When the packet was read off the connection, before it waited for the game: nanoseconds
+    /// of the game's monotonic clock from an origin of its own, so only differences mean
+    /// anything. None for a packet on its way to the server (`client_packet_send`), for one
+    /// that was not read off a connection (a replay's), and for one read while no mod listened
+    /// yet.
+    #[wire(since = 10, absent = None)]
+    pub received_nanos: Option<u64>,
 }
 
 impl ClientPacket {
     /// Construct packet metadata with an optional custom payload.
     pub fn new(id: Identifier, custom_payload: Option<ClientPayload>) -> Self {
-        Self { id, custom_payload }
+        Self {
+            id,
+            custom_payload,
+            received_nanos: None,
+        }
     }
 }
 

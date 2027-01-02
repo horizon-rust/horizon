@@ -4281,7 +4281,7 @@ fn connection_and_dimension_replacement_clear_every_particle_group() {
     });
 }
 
-fn air_chunk_packet(air: i32) -> impl Fn(i32, i32) -> C {
+pub(crate) fn air_chunk_packet(air: i32) -> impl Fn(i32, i32) -> C {
     use horizon_protocol::chunk::{ChunkData, LightData, Paletted, Section, Strategy};
 
     let sections: Vec<_> = (0..24)

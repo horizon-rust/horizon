@@ -25,6 +25,17 @@ fn backlog_head_since<T>(events: &VecDeque<(T, Instant)>) -> Option<Instant> {
     events.front().map(|(_, queued_at)| *queued_at)
 }
 
+/// Queues the read time of a deferred item back in front of it.
+fn keep_read_time(
+    remote: Option<&mut Remote>,
+    events: &mut VecDeque<(Received, Instant)>,
+    queued_at: Instant,
+) {
+    if let Some(at) = remote.and_then(|r| r.arrived.take()) {
+        events.push_front((Received::Event(Event::Arrived(at), None), queued_at));
+    }
+}
+
 impl Remote {
     pub(super) fn receive_credited_backlog(&mut self, events: &mut VecDeque<(Received, Instant)>) {
         // Chunk packets start decoding now; the frame that reaches one in
@@ -194,6 +205,8 @@ impl Game<'_> {
         // C1..CN below belong to one closed bundle; while it is non-zero the
         // frame may not stop at a chunk budget or reorder its items.
         let mut group_left = 0usize;
+        // The read time of the next item, from the `Event::Arrived` ahead of it.
+        let mut read_at = r.read_next.take();
         while let Some((item, queued_at)) = events.pop_front() {
             let item = match item {
                 Received::Bundle(parts, credit) => {
@@ -228,6 +241,16 @@ impl Game<'_> {
             if in_bundle {
                 group_left -= 1;
             }
+            // The read time of the packet behind it, for `client_packet`: before anything
+            // below, which it must not end a run of.
+            if let Received::Event(Event::Arrived(at), _) = item {
+                read_at = Some(at);
+                continue;
+            }
+            // Each item has its own read time or none, never an earlier one's.
+            if let Some(r) = self.remote.as_mut() {
+                r.arrived = read_at.take();
+            }
             if let Received::Event(Event::Packet(packet), _) = &item
                 && let C::ForgetLevelChunk(p) = &**packet
             {
@@ -251,6 +274,7 @@ impl Game<'_> {
                 && !backlog_item_overdue(queued_at, Instant::now())
             {
                 events.push_front((item, queued_at));
+                keep_read_time(self.remote.as_mut(), &mut events, queued_at);
                 break;
             }
             if is_local && let Some(fence) = export_fence(&item) {
@@ -275,6 +299,7 @@ impl Game<'_> {
                                 "a tick or bundle cannot pass an unfinished column"
                             );
                             events.push_front((Received::Chunk(format, credit), queued_at));
+                            keep_read_time(self.remote.as_mut(), &mut events, queued_at);
                             break;
                         }
                         Next::Lost => {
@@ -299,6 +324,8 @@ impl Game<'_> {
                 }
             };
             match event {
+                // Taken above.
+                Event::Arrived(_) => {}
                 Event::Status(s) => {
                     if let Some(r) = self.remote.as_mut() {
                         r.status = s;
@@ -570,6 +597,10 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.backlog_since = backlog_head_since(&events);
             r.backlog = events;
+            // The packet behind a last `Arrived` may only come with the next poll.
+            r.read_next = read_at;
+            // A read time no packet took must not reach a replay's packets.
+            r.arrived = None;
         }
         self.send_suggestion_request();
         Ok(())

@@ -712,6 +712,8 @@ impl Game<'_> {
             secure_chat: Default::default(),
             custom_completions: Default::default(),
             players: HashMap::new(),
+            arrived: None,
+            read_next: None,
             tab_players: HashMap::new(),
             skin_textures: HashMap::new(),
             own_profile: OwnProfile::Idle,
