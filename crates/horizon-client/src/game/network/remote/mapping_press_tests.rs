@@ -8,6 +8,8 @@ use mod_api::{ClientHost, InteractionKeyMappingTriggeredEvent, MappingError};
 
 #[path = "input_burst_tests.rs"]
 mod input_burst_tests;
+#[path = "screen_hand_tests.rs"]
+mod screen_hand_tests;
 
 /// The packets the client sends, and the hands the interaction hook hears.
 struct Heard {
@@ -44,24 +46,25 @@ impl Hooks for Heard {
 /// A survival player on a server's client, playing with nothing open, the tick's first packets
 /// (the held slot) sent: `test` gets the game, the packets sent since and the hands triggered.
 fn with_pressing_game(test: impl FnOnce(&mut Game<'_>, &Mutex<Vec<String>>, &Mutex<Vec<Hand>>)) {
-    with_callback_game(false, test);
+    with_callback_game(false, None, test);
 }
 fn with_callback_game(
     click: bool,
+    extra: Option<mod_api::ModEntry>,
     test: impl FnOnce(&mut Game<'_>, &Mutex<Vec<String>>, &Mutex<Vec<Hand>>),
 ) {
     let packets = Arc::new(Mutex::new(Vec::new()));
     let triggered = Arc::new(Mutex::new(Vec::new()));
-    let mods = vec![mod_api::ModEntry::new(
+    let mut mods = vec![mod_api::ModEntry::new(
         "presses",
         Box::new(Heard {
             packets: packets.clone(),
             triggered: triggered.clone(),
             click_in_callback: Arc::new(std::sync::atomic::AtomicBool::new(click)),
         }),
-    )]
-    .into();
-    mod_platform::testing::with_mods(mods, || {
+    )];
+    mods.extend(extra);
+    mod_platform::testing::with_mods(mods.into(), || {
         with_interaction_game(true, |game| {
             let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
             game.set_mode_id(0);
@@ -320,7 +323,7 @@ fn the_host_presses_by_name_and_refuses_the_others() {
 #[test]
 #[ignore = "daily"]
 fn a_callback_click_survives_until_the_next_tick() {
-    with_callback_game(true, |game, _, triggered| {
+    with_callback_game(true, None, |game, _, triggered| {
         stone_under_the_crosshair(game);
         game.click_mapping("key.attack").unwrap();
         game.remote_handle_input();

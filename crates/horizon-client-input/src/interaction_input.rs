@@ -145,12 +145,26 @@ impl InteractionInput {
             }
         }
         let (attack_down, use_down) = world.held_repeat_input(attack_down, use_down);
-        if use_down && world.use_delay() == 0 && !world.using_item() {
-            world.start_use(true);
-        }
-        world.continue_attack(!instant && attack_down);
-        world.release_hit_result();
+        finish_held(world, !instant && attack_down, use_down);
     }
+}
+
+/// A client mod's hold while a screen owns the keyboard and pointer. There is no
+/// queue or physical button state to consume, only the ordinary held actions.
+pub fn tick_held(world: &mut impl InteractionWorld, attack_down: bool, use_down: bool) {
+    world.pick_hit_result();
+    if world.using_item() && !use_down {
+        world.release_using();
+    }
+    finish_held(world, attack_down, use_down);
+}
+
+fn finish_held(world: &mut impl InteractionWorld, attack_down: bool, use_down: bool) {
+    if use_down && world.use_delay() == 0 && !world.using_item() {
+        world.start_use(true);
+    }
+    world.continue_attack(attack_down);
+    world.release_hit_result();
 }
 
 /// The sentence of `Minecraft.handleKeybinds` that follows a key which opened

@@ -761,7 +761,8 @@ impl Game<'_> {
         // different stack in the hand. The off hand keeps its item.
         let in_hand = slot == self.selected || slot == super::super::shield::OFFHAND_SLOT;
         // A mod's item: held until the button lets go, counted for the mod.
-        if self.mod_use_tick(slot, ticks, !self.right || !in_hand) {
+        let held = self.right || self.client_hand_hold() == Some(mod_api::ClientHandHold::Use);
+        if self.mod_use_tick(slot, ticks, !held || !in_hand) {
             return;
         }
         if !in_hand {

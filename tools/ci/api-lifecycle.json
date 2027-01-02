@@ -78,6 +78,25 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Client hand holds",
+      "owner": "Mod API",
+      "design": 32862,
+      "level": "preview",
+      "items": [
+        "hook:client_hand_hold",
+        "hook:client_hand_hold.screen",
+        "method:Hooks::client_hand_hold",
+        "type:ClientHandHold",
+        "type:ClientHandHold.Mine",
+        "type:ClientHandHold.Use",
+        "type:ClientHandHoldEvent",
+        "type:ClientHandHoldEvent.screen"
+      ],
+      "calls": [
+        "Hooks::client_hand_hold"
+      ]
     }
   ]
 }

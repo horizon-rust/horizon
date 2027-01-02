@@ -166,7 +166,7 @@ impl Game<'_> {
                 self.native_left_click_empty();
             }
             if !self.creative {
-                self.hand_input.clicks.miss_time = 10;
+                self.hand_input.set_miss_time(10);
             }
             self.reset_attack_strength();
         }
@@ -177,8 +177,14 @@ impl Game<'_> {
         self.with_interaction_swing_scope(Game::remote_start_attack_inner)
     }
     fn remote_continue_attack_inner(&mut self, down: bool) {
-        if !down {
-            self.hand_input.clicks.miss_time = 0;
+        // A grab suppresses the player's attack until release. Only a mod's
+        // held dig may go on past that grab, after queued clicks have seen
+        // the suppression. A real miss cooldown still blocks the dig.
+        if !down
+            || (self.hand_input.grab_suppressed
+                && self.client_hand_hold() == Some(mod_api::ClientHandHold::Mine))
+        {
+            self.hand_input.set_miss_time(0);
         }
         // A piercing weapon neither breaks blocks nor swings on its own.
         if self.hand_input.clicks.miss_time > 0

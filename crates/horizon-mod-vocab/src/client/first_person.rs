@@ -38,3 +38,13 @@ pub struct ClickInput {
     /// The use button is held (`keyUse.isDown()`).
     pub use_down: bool,
 }
+
+/// One tick of holding a hand action, requested through `client_hand_hold`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub enum ClientHandHold {
+    /// Hold attack to mine the targeted block. Does not click an entity.
+    Mine,
+    /// Hold use to place, interact, or keep using an item.
+    Use,
+}

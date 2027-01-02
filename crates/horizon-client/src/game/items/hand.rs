@@ -40,6 +40,8 @@ impl Drop for DestroyProgressHookGuard {
 /// the local key queues or the progress of a physical mouse press.
 pub(super) struct HandInput {
     pub(super) clicks: horizon_client::first_person::Clicks<Option<ItemStack>>,
+    /// Only screen and pointer grabs may be bypassed by a held dig.
+    pub(super) grab_suppressed: bool,
     pub(super) hotbar: HotbarInput,
     pub(super) attack: ClickQueue,
     pub(super) use_item: ClickQueue,
@@ -49,6 +51,7 @@ impl Default for HandInput {
     fn default() -> Self {
         Self {
             clicks: Default::default(),
+            grab_suppressed: false,
             hotbar: Default::default(),
             attack: click_queue(Button::Attack),
             use_item: click_queue(Button::Use),
@@ -62,8 +65,18 @@ impl HandInput {
         self.use_item.clear();
     }
 
-    fn release_all(&mut self) {
+    pub(super) fn suppress_attack(&mut self) {
         self.clicks.miss_time = 10000;
+        self.grab_suppressed = true;
+    }
+
+    pub(super) fn set_miss_time(&mut self, ticks: i32) {
+        self.clicks.miss_time = ticks;
+        self.grab_suppressed = false;
+    }
+
+    fn release_all(&mut self) {
+        self.suppress_attack();
         self.clear_buttons();
         self.hotbar.clear();
     }
@@ -425,8 +438,12 @@ impl Game<'_> {
         });
         self.hand_input.clicks.destroying = destroying;
         self.hand_input.clear_buttons();
-        self.request_remote_mining_stop();
-        self.mining = None;
+        // The player's mappings still release. A mod already holding the
+        // connected client's dig can carry just that dig into chat or inventory.
+        if !self.keeps_screen_hold(mod_api::ClientHandHold::Mine) {
+            self.request_remote_mining_stop();
+            self.mining = None;
+        }
     }
     /// Mirror the local swing onto the player model, so a frame drawn before
     /// the next `tick_player_model` reads the live swing state: set the moment

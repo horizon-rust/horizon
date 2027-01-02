@@ -1,0 +1,3 @@
+ids = ["hook:client_hand_hold", "type:ClientHandHold", "type:ClientHandHoldEvent"]
+why = "A client mod can keep mining or using an item while the player types in chat or manages their own inventory."
+migrate = "Return ClientHandHold::Mine or ClientHandHold::Use from client_hand_hold each tick of the order, including during play. Stop answering to release the hold."

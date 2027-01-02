@@ -1,0 +1,5 @@
+horizon-client game::remote::interaction_event_tests::mapping_press_tests::screen_hand_tests::a_click_override_can_delay_a_held_dig_even_for_the_grab_duration lib daily resources
+horizon-client game::remote::interaction_event_tests::mapping_press_tests::screen_hand_tests::a_real_miss_delays_a_chat_dig_but_the_grab_on_close_does_not lib daily resources
+horizon-client game::remote::interaction_event_tests::mapping_press_tests::screen_hand_tests::an_inventory_order_obeys_the_use_delay_and_stays_out_of_server_menus lib daily resources
+horizon-client game::remote::interaction_event_tests::mapping_press_tests::screen_hand_tests::chat_keeps_the_same_dig_until_the_order_stops lib daily resources
+horizon-client game::remote::interaction_event_tests::mapping_press_tests::screen_hand_tests::inventory_keeps_a_bow_drawn_until_one_release lib daily resources

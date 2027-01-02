@@ -1,6 +1,7 @@
 //! Keys, clicks, attacks, drops and chat the player sends to the server.
 
 use super::*;
+use mod_api::ClientHandHold;
 
 impl Game<'_> {
     pub(super) fn request_remote_mining_stop_body(&mut self) {
@@ -9,10 +10,55 @@ impl Game<'_> {
         }
     }
 
+    fn hand_hold_allowed(&self) -> bool {
+        !self.is_logical_server()
+            && !self.replay.playing()
+            && self.focused
+            && !self.pause
+            && self.title.is_none()
+            && self.sleeping.is_none()
+            && self
+                .player
+                .as_ref()
+                .is_some_and(|p| !p.health.dead_or_dying())
+            && matches!(
+                self.screen,
+                Screen::Playing | Screen::Chat | Screen::Inventory | Screen::Creative
+            )
+            && !self.screen_over_playing()
+            && self
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.loaded_sent && r.menu.as_ref().is_none())
+    }
+
+    pub(super) fn client_hand_hold(&self) -> Option<ClientHandHold> {
+        self.remote.as_ref()?.hand_hold
+    }
+
+    /// Only a hold the mod already requested in play may keep an action
+    /// across the release of the player's own input when a screen opens.
+    pub(in crate::game) fn keeps_screen_hold(&self, action: ClientHandHold) -> bool {
+        self.screen != Screen::Playing
+            && self.client_hand_hold() == Some(action)
+            && self.hand_hold_allowed()
+    }
+
     pub(super) fn remote_handle_input_body(&mut self) {
+        let mut hold = None;
+        if mod_api::__private::listened(mod_api::HookId::ClientHandHold) && self.hand_hold_allowed()
+        {
+            self.native_client_hand_hold(mod_api::__private::ClientHandHoldCall {
+                screen: self.screen.id(),
+                hold: &mut hold,
+            });
+        }
         let Some(r) = self.remote.as_mut() else {
             return;
         };
+        let previous = std::mem::replace(&mut r.hand_hold, hold);
+        let mine = hold == Some(ClientHandHold::Mine);
+        let use_held = hold == Some(ClientHandHold::Use);
         let mut input = r.input.take_queued();
         let stop = std::mem::take(&mut r.stop_mining);
         // Minecraft.tick runs handleKeybinds only while `gui.screen() == null`: a
@@ -37,8 +83,8 @@ impl Game<'_> {
             || self.title.is_some()
             || self.sleeping.is_some()
             || self.screen_over_playing();
-        if screen_open {
-            self.hand_input.clicks.miss_time = 10000;
+        if screen_open && hold.is_none() {
+            self.hand_input.suppress_attack();
         }
         // MultiPlayerGameMode.tick, first in Minecraft.tick, screen or not: the slot
         // chosen since the last tick (the wheel, the last tick's number keys, the
@@ -48,16 +94,40 @@ impl Game<'_> {
         // inside MultiPlayerGameMode.tick, so a newly ready profile key pair
         // sends ChatSessionUpdate before handleKeybinds and player movement.
         self.tick_chat_session();
-        if stop || !ready {
+        if stop || (!ready && !mine) {
             self.stop_remote_mining();
+            if previous == Some(ClientHandHold::Mine) {
+                self.mining = None;
+            }
         }
         if !ready {
             // A screen's opening released the keys (`KeyMapping.releaseAll`).
             self.hand_input.hotbar.clear();
-            self.legacy_block_suppressed = None;
+            if !use_held {
+                self.legacy_block_suppressed = None;
+            }
+            if hold.is_some() {
+                horizon_client::interaction_input::tick_held(
+                    &mut RemoteInputWorld(self),
+                    mine,
+                    use_held,
+                );
+                // A real miss still counts down. Once it expires, keep the
+                // screen's suppression for the player's first click on close.
+                if self.hand_input.clicks.miss_time > 0 {
+                    self.hand_input.clicks.miss_time -= 1;
+                }
+                if self.hand_input.clicks.miss_time == 0 {
+                    self.hand_input.suppress_attack();
+                }
+            } else if previous == Some(ClientHandHold::Use) {
+                horizon_client::interaction_input::release_on_screen_open(&mut RemoteInputWorld(
+                    self,
+                ));
+            }
             return;
         }
-        if !self.right {
+        if !self.right && !use_held {
             self.legacy_block_suppressed = None;
         }
         // The remote client's handleKeybinds path (integrated and dedicated
@@ -66,7 +136,7 @@ impl Game<'_> {
         // (`self.left` / `self.right`, which include agent and pad holds)
         // rather than raw `mouse_held()`, so rebound mouse buttons do not
         // trigger `attack_down` or `use_down`.
-        let (attack, use_item) = (self.left, self.right);
+        let (attack, use_item) = (self.left || mine, self.right || use_held);
         let [attack_clicks, use_clicks, _] = input.queued();
         let adjusted =
             self.apply_remote_click_input(false, [attack_clicks, use_clicks], attack, use_item);
@@ -89,7 +159,7 @@ impl Game<'_> {
         );
         // Minecraft.tick counts `missTime` down after `handleKeybinds`, so a miss's 10
         // ticks start after this tick's attack. With a screen open there is
-        // no count-down (the screen tick above keeps it at 10000).
+        // no count-down except for an opted-in dig, handled above.
         if !screen_open && self.hand_input.clicks.miss_time > 0 {
             self.hand_input.clicks.miss_time -= 1;
         }
@@ -130,7 +200,7 @@ impl Game<'_> {
         };
         let (miss_time, use_delay, right_click_delay) =
             crate::game::resolve_click_delays(vanilla, adjusted);
-        self.hand_input.clicks.miss_time = miss_time;
+        self.hand_input.set_miss_time(miss_time);
         self.use_delay = use_delay;
         self.hand_input.clicks.right_click_delay = right_click_delay;
         adjusted
@@ -415,7 +485,9 @@ impl Game<'_> {
         // `KeyMapping.releaseAll` clears key.use; without this the button still
         // reads held and a use would start again on the first tick back.
         self.right = false;
-        horizon_client::interaction_input::release_on_screen_open(&mut RemoteInputWorld(self));
+        if !self.keeps_screen_hold(ClientHandHold::Use) {
+            horizon_client::interaction_input::release_on_screen_open(&mut RemoteInputWorld(self));
+        }
     }
     /// `MultiPlayerGameMode.releaseUsingItem`: sends `RELEASE_USE_ITEM` and
     /// runs the client half of `Item.releaseUsing` (a Riptide launch moves the

@@ -74,6 +74,35 @@ physical key names (`key.keyboard.left.shift`) and mouse button names (`key.mous
 The game has no bare swing to add: in 26.3 a swing sends nothing of its own, and the attack mapping
 produces the swing and its packet.
 
+## Holding a hand action through chat or inventory
+
+For an order that should keep working while the player types or sorts items,
+answer `client_hand_hold` on every tick of the order, starting in play. For
+example, a mod with an `order: Mutex<Option<ClientHandHold>>` can use this
+method in its `Hooks` implementation.
+
+```rust
+fn client_hand_hold(
+    &self,
+    _: &dyn ClientHost,
+    _event: &mut ClientHandHoldEvent<'_>,
+) -> Option<ClientHandHold> {
+    *self.order.lock().unwrap()
+}
+```
+
+Set the order to `Some(ClientHandHold::Mine)` to dig the targeted block or
+`Some(ClientHandHold::Use)` to place, interact or keep using an item. Set it to
+`None` to let go on the next tick. The first mod to return a hold wins.
+Mining sends no attack clicks at entities. Normal targeting, delays,
+interaction hooks and server checks still apply.
+
+`event.screen` is `playing`, `chat`, `inventory` or `creative`. The hook runs
+only in a focused, unpaused game with a live player and a loaded level. Server
+containers, prompts and other screens exclude it. The order changes no key
+mapping or controller toggle. While a screen is open it keeps all physical
+input, and `client_click_input` stays inactive.
+
 ## Reading or changing movement keys without taking over sprint
 
 A `movement_input` listener takes over sprint: a final `sprint == false` holds it off, so even a

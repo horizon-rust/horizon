@@ -951,6 +951,8 @@ pub(super) struct Remote {
     /// a stack vanilla's client never had, so the hand re-equips (`remote_hand_slot_set`).
     unpredicted_use: [bool; 2],
     stop_mining: bool,
+    /// The last client tick's opt-in hold. Only that action may survive opening chat or inventory.
+    hand_hold: Option<mod_api::ClientHandHold>,
     placing: Option<([i32; 3], u64)>,
     /// `CommonPlayerSpawnInfo.isFlat`: the level is a superflat one.
     pub(super) flat: bool,

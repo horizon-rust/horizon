@@ -1,1 +1,1 @@
-pub use crate::client::first_person::{ClickInput, Hand};
+pub use crate::client::first_person::{ClickInput, ClientHandHold, Hand};
