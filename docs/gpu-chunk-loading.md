@@ -69,8 +69,10 @@ right or refused, never guessed.
 After a change to a shader:
 
 ```sh
-python3 tools/gpu_shaders.py            # needs glslc and spirv-tools
-python3 tools/gpu_shaders.py --check    # whether each .spv is made of its sources; needs neither
+python3 tools/gpu_shaders.py            # needs glslc and spirv-tools, of the versions in its TOOLS
+python3 tools/gpu_shaders.py --check    # whether each .spv is listed with its sources; needs neither
+python3 tools/gpu_shaders.py --rebuild  # whether the sources really give each .spv; CI runs it when they change
+python3 tools/ci/fetch_glslc.py DIR     # gets those versions, for x86-64 Linux
 ```
 
 ## Check and measure
