@@ -593,19 +593,8 @@ impl Game<'_> {
                         }
                         return;
                     }
-                    // AbstractWindCharge.tick: out of the world's top it bursts.
-                    if wind && keep && super::wind::above_the_top(self.world.shape, p.position.y) {
-                        hits.push((
-                            p.clone(),
-                            Hit::Block {
-                                pos: [0; 3],
-                                at: p.position,
-                                face: [0; 3],
-                            },
-                        ));
-                        keep_flags[i] = false;
-                        return;
-                    }
+                    // A charge past the world's top already burst in its own
+                    // tick (`AbstractHurtingProjectile.killIfTooHigh`).
                     vehicle_winds.met(p.id, wind_before, hit, &self.crystals);
                     if hit != Hit::None {
                         if !height_removed && let Some(before) = before {
