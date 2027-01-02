@@ -335,7 +335,10 @@ impl Game<'_> {
                     let level = &mut level.reborrow().attacked_by(&attack).with_causing(causing);
                     for effect in &effects {
                         // What follows the killing effect never reaches the zombie villager.
-                        if zombie_may_turn(mobs, &mobs[j], self.world.health_rules.difficulty) {
+                        // A mod may still cancel this death after the loop, and then it does.
+                        if !crate::game::native_hooks::death_listened()
+                            && zombie_may_turn(mobs, &mobs[j], self.world.health_rules.difficulty)
+                        {
                             break;
                         }
                         let m = &mut mobs[j];
