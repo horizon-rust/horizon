@@ -54,6 +54,18 @@ fn heights(settings_json: &Value, level: Option<(i32, i32)>) -> Result<Heights, 
     })
 }
 
+/// The far-terrain base of a Nether or End material rule, named as an id or
+/// run from an inline `sequence`.
+fn base_block(rule: &Value) -> Option<&'static str> {
+    if let Some(name) = rule.as_str() {
+        return match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "nether" => Some("minecraft:netherrack"),
+            "end" => Some("minecraft:end_stone"),
+            _ => None,
+        };
+    }
+    rule["sequence"].as_array()?.iter().find_map(base_block)
+}
 impl GeneratorData {
     pub(super) fn decode_noise_settings(
         &self,
@@ -81,14 +93,7 @@ impl GeneratorData {
         let default_block = match settings_json.get("default_block") {
             Some(value) if !value.is_null() => state(&codec, value)?,
             _ => {
-                let material = settings_json["material_rule"].as_str();
-                let name = match material
-                    .map_or("", |name| name.strip_prefix("minecraft:").unwrap_or(name))
-                {
-                    "nether" => "minecraft:netherrack",
-                    "end" => "minecraft:end_stone",
-                    _ => "minecraft:stone",
-                };
+                let name = base_block(&settings_json["material_rule"]).unwrap_or("minecraft:stone");
                 registry
                     .default_state(name)
                     .ok_or_else(|| resource(format!("missing block {name}")))?
@@ -156,8 +161,19 @@ impl GeneratorData {
             .filter(|v| !v.is_null())
             .map(|v| AquiferConfig::from_json(&v.to_string(), &mut densities))
             .transpose()?;
+        // `MaterialRule.CODEC`: an id, or the rule written in the settings.
+        let mut rules = std::borrow::Cow::Borrowed(&data.rules);
+        let rule_name = match &settings_json["material_rule"] {
+            Value::String(name) => name.clone(),
+            inline @ Value::Object(_) => {
+                const INLINE: &str = "horizon:inline_material_rule";
+                rules.to_mut().insert(INLINE.to_owned(), inline.to_string());
+                INLINE.to_owned()
+            }
+            _ => return Err(resource("material_rule")),
+        };
         let mut library = MaterialRuleLibrary::from_json_mapped(
-            &data.rules,
+            &rules,
             &data.conditions,
             &codec,
             densities,
@@ -178,10 +194,7 @@ impl GeneratorData {
             .map(|config| library.compile_aquifer(config))
             .transpose()?
             .map(|samplers| AquiferField::ALL.map(|field| samplers.get(field).clone()));
-        let rule_name = settings_json["material_rule"]
-            .as_str()
-            .ok_or_else(|| resource("material_rule"))?;
-        let rule = library.rule(rule_name)?;
+        let rule = library.rule(&rule_name)?;
         let spawn_target = match settings_json.get("spawn_target") {
             Some(Value::Array(points)) => points
                 .iter()
@@ -222,6 +235,12 @@ impl GeneratorData {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_inline_rule_running_the_nether_rule_has_a_netherrack_base() {
+        let rule = json!({"type": "minecraft:sequence", "sequence": ["minecraft:nether"]});
+        assert_eq!(base_block(&rule), Some("minecraft:netherrack"));
+    }
 
     fn read(min_y: i64, height: i64, sea_level: i64) -> Result<Heights, String> {
         let settings = json!({"noise": {"min_y": min_y, "height": height}, "sea_level": sea_level});
