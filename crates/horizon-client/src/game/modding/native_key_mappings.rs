@@ -90,10 +90,10 @@ impl Game<'_> {
                 mod_api::KeyAction::Repeat => KeyAction::Repeat,
                 _ => KeyAction::Press,
             };
-            let keep_virtual = action == KeyAction::Release
+            let suppressed_by_virtual = matches!(action, KeyAction::Press | KeyAction::Release)
                 && horizon_client::keybinds::key_code(name)
                     .is_some_and(|code| self.native_input.virtual_keys.raw(&code));
-            if !keep_virtual {
+            if !suppressed_by_virtual {
                 self.mod_mappings_input(name, action, false);
             }
         }
@@ -173,6 +173,26 @@ impl Game<'_> {
             source,
         ) {
             self.mod_mappings_input(name, action, false);
+        }
+    }
+    /// Restores a virtual pad/touch hold after a screen closes without queuing a mod click.
+    pub(in crate::game) fn restore_virtual_mod_key(
+        &mut self,
+        key: KeyCode,
+        source: horizon_client::held::Source,
+    ) {
+        let Some(name) = horizon_client::keybinds::key_name(key) else {
+            return;
+        };
+        let was_held =
+            self.native_input.virtual_keys.raw(&key) || self.physical_keys.contains(&key);
+        let new_for_source = self.native_input.virtual_keys.press(key, source);
+        if !was_held && new_for_source {
+            let screen_open = self.mod_mappings_screen_open();
+            let held = glfw_modifiers(self.modifiers);
+            self.native_input
+                .mappings
+                .hold_without_click(name, screen_open, held);
         }
     }
     /// Releases all mod key mappings and clears any tracked pad/touch holds.
@@ -452,6 +472,24 @@ mod tests {
         );
         mappings.release_all();
         virtual_keys = HeldKeys::default();
+        assert!(!mappings.is_down("veinbreaker", "activate", 0, false));
+        // Restoring a latched toggle hold keeps the mapping down without queuing a new click.
+        virtual_keys.press(KeyCode::ShiftLeft, Source::Pad);
+        mappings.hold_without_click("key.keyboard.left.shift", false, 0);
+        assert!(mappings.is_down("veinbreaker", "activate", 0, false));
+        assert!(!mappings.consume_click("veinbreaker", "activate"));
+        // Releasing that Pad hold drops the mapping once no other source holds it.
+        assert_eq!(
+            send(
+                &mut mappings,
+                &mut virtual_keys,
+                Source::Pad,
+                false,
+                false,
+                &physical_keys
+            ),
+            Some(KeyAction::Release)
+        );
         assert!(!mappings.is_down("veinbreaker", "activate", 0, false));
         assert_eq!(
             send(

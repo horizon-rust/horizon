@@ -965,9 +965,15 @@ impl Game<'_> {
                     // The pad's latch: a keyboard handoff leaves it.
                     self.keys.press(KeyCode::ShiftLeft, source);
                     self.keys.release(&KeyCode::ShiftLeft, Source::Keyboard);
-                }
-                if now != was {
-                    self.sync_virtual_mod_key(KeyCode::ShiftLeft, now, false, source);
+                    self.native_input.sneak_toggle_source = Some(source);
+                    self.sync_virtual_mod_key(KeyCode::ShiftLeft, true, false, source);
+                } else if was && !now {
+                    let release_source = self
+                        .native_input
+                        .sneak_toggle_source
+                        .take()
+                        .unwrap_or(source);
+                    self.sync_virtual_mod_key(KeyCode::ShiftLeft, false, false, release_source);
                 }
                 self.key_pressed(KeyCode::ShiftLeft, KeyCode::ShiftLeft)
             }

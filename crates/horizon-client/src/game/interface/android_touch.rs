@@ -285,6 +285,15 @@ impl Game<'_> {
         key: KeyCode,
         down: bool,
     ) -> horizon_client::Result<()> {
+        self.touch_mapped_key_with_mod_sync(key, down, true)
+    }
+
+    fn touch_mapped_key_with_mod_sync(
+        &mut self,
+        key: KeyCode,
+        down: bool,
+        sync_mod: bool,
+    ) -> horizon_client::Result<()> {
         let fire = if down {
             let owners = self.touch_play.keys.entry(key).or_default();
             *owners += 1;
@@ -303,7 +312,7 @@ impl Game<'_> {
             }
         };
         if fire {
-            self.mapped_key(key, down, false, key, Source::Touch)?;
+            self.mapped_key_with_mod_sync(key, down, false, key, Source::Touch, sync_mod)?;
             if down && Action::Jump.key() == Some(key) && self.keys.held_by(&key, Source::Touch) {
                 self.touch_play.jump_pending = true;
             }
@@ -444,9 +453,12 @@ impl Game<'_> {
             if let Some(action) = token.strip_prefix("action:") {
                 self.touch_action(action, down);
             } else if let Some(key) = horizon_client::keybinds::key_code(&token) {
+                if !(self.screen == Screen::Playing && self.replay.playing()) {
+                    self.sync_virtual_mod_key(key, down, false, Source::Touch);
+                }
                 for mapped in self.settings.keys.translate_all(key) {
                     let result = match mapped {
-                        Ok(k) => self.touch_mapped_key(k, down),
+                        Ok(k) => self.touch_mapped_key_with_mod_sync(k, down, false),
                         Err(button) => self.touch_mouse_mapping(button, down, false),
                     };
                     if let Err(e) = result {

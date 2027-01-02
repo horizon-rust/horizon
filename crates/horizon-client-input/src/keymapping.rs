@@ -364,6 +364,20 @@ impl ModKeys {
             held,
         );
     }
+    /// Restores the held state of active mappings bound to `input` without queuing a click
+    /// (for toggle states restored when a screen closes).
+    pub fn hold_without_click(&mut self, input: &str, screen_open: bool, held: u32) {
+        let Some(indices) = self.by_input.get(input) else {
+            return;
+        };
+        for &index in indices {
+            let key = &mut self.keys[index];
+            if key.active(held, screen_open) {
+                key.state.set_down(true, false);
+                self.idle = false;
+            }
+        }
+    }
     /// Dispatch a mouse event by the identity resolved at binding time.
     pub fn button(
         &mut self,
