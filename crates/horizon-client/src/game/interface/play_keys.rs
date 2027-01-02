@@ -78,6 +78,18 @@ impl Game<'_> {
         {
             return Ok(false);
         }
+        if self.screen == Screen::TouchEditor {
+            let token = if raw == KeyCode::Escape {
+                Some(horizon_client_ui::touch::UNASSIGNED)
+            } else {
+                horizon_client::keybinds::key_name(raw)
+            };
+            if let Some(token) = token
+                && self.touch_editor_capture(token)
+            {
+                return Ok(false);
+            }
+        }
         if key == KeyCode::Escape && self.mod_browser_back() {
             return Ok(false);
         }
@@ -97,6 +109,7 @@ impl Game<'_> {
                     self.set_screen(Screen::Paused);
                     self.pause_menu = true;
                     self.capture(false);
+                    self.cancel_use_for_pause();
                 }
                 Screen::Paused | Screen::Inventory | Screen::Creative => {
                     // RecipeBookComponent.keyPressed: a narrow window's open

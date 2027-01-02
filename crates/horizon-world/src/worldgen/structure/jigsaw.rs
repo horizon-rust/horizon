@@ -14,6 +14,7 @@ use std::{
 use {
     super::{
         LazyTemplate, Mirror, Rotation, StructureResources, StructureTemplate,
+        corner_constraint::CornerConstraint,
         processor::{PlaceSettings, Processor, ProcessorList, place_in_world},
     },
     horizon_core::bounding_box::BoundingBox,
@@ -78,14 +79,19 @@ pub enum PoolElement {
         /// getGroundLevelDelta: 1, or Formations' `ground_level`
         /// (`"horizon:ground_level"`).
         ground_level: i32,
+        corner_constraint: Option<Arc<CornerConstraint>>,
     },
     Feature {
+        /// A placed feature's id, or an inline definition as JSON
+        /// (`FeatureCatalog::placed_holder`).
         feature: String,
         projection: Projection,
+        corner_constraint: Option<Arc<CornerConstraint>>,
     },
     List {
         elements: Vec<PoolElement>,
         projection: Projection,
+        corner_constraint: Option<Arc<CornerConstraint>>,
     },
 }
 #[derive(Clone, Debug)]
@@ -210,6 +216,12 @@ impl PoolElement {
             Some(p) => Ok(p),
             None => projection(value),
         };
+        let corner_constraint = || {
+            value
+                .get("corner_constraint")
+                .map(|v| CornerConstraint::decode(v).map(Arc::new))
+                .transpose()
+        };
         Ok(match kind {
             "minecraft:empty_pool_element" => Self::Empty,
             // Lithostitched's elements place what their `delegate` places;
@@ -259,11 +271,16 @@ impl PoolElement {
                             .and_then(|g| i32::try_from(g).ok())
                             .ok_or(DecodeError::Field("horizon:ground_level"))?,
                     },
+                    corner_constraint: corner_constraint()?,
                 }
             }
             "minecraft:feature_pool_element" => Self::Feature {
-                feature: pool_id(&value["feature"])?,
+                feature: match &value["feature"] {
+                    inline @ Value::Object(_) => inline.to_string(),
+                    id => pool_id(id)?,
+                },
                 projection: projection()?,
+                corner_constraint: corner_constraint()?,
             },
             "minecraft:list_pool_element" => {
                 let p = projection()?;
@@ -289,6 +306,7 @@ impl PoolElement {
                         })
                         .collect::<Result<_, _>>()?,
                     projection: p,
+                    corner_constraint: corner_constraint()?,
                 }
             }
             _ => return Err(DecodeError::Field("pool element type")),
@@ -317,6 +335,7 @@ impl PoolElement {
                 waterlogging,
                 enhanced_terrain,
                 ground_level,
+                corner_constraint,
                 ..
             } => {
                 let kind = if *legacy {
@@ -353,27 +372,41 @@ impl PoolElement {
                         super::processor::json_to_nbt(&terrain.definition),
                     ));
                 }
-                Tag::compound(entries)
+                with_corners(entries, corner_constraint.as_deref())
             }
             Self::Feature {
                 feature,
                 projection,
-            } => Tag::compound([
-                ("element_type", text("minecraft:feature_pool_element")),
-                ("feature", text(feature)),
-                ("projection", text(projection.saved_name())),
-            ]),
+                corner_constraint,
+            } => with_corners(
+                vec![
+                    ("element_type", text("minecraft:feature_pool_element")),
+                    (
+                        "feature",
+                        match serde_json::from_str::<Value>(feature) {
+                            Ok(inline @ Value::Object(_)) => super::processor::json_to_nbt(&inline),
+                            _ => text(feature),
+                        },
+                    ),
+                    ("projection", text(projection.saved_name())),
+                ],
+                corner_constraint.as_deref(),
+            ),
             Self::List {
                 elements,
                 projection,
-            } => Tag::compound([
-                ("element_type", text("minecraft:list_pool_element")),
-                (
-                    "elements",
-                    Tag::List(elements.iter().map(Self::save).collect()),
-                ),
-                ("projection", text(projection.saved_name())),
-            ]),
+                corner_constraint,
+            } => with_corners(
+                vec![
+                    ("element_type", text("minecraft:list_pool_element")),
+                    (
+                        "elements",
+                        Tag::List(elements.iter().map(Self::save).collect()),
+                    ),
+                    ("projection", text(projection.saved_name())),
+                ],
+                corner_constraint.as_deref(),
+            ),
         }
     }
     pub fn projection(&self) -> Projection {
@@ -453,6 +486,32 @@ impl PoolElement {
             }
         }
     }
+    /// This element's or its delegate's `corner_constraint`.
+    fn corner_constraint(&self) -> Option<&CornerConstraint> {
+        match self {
+            Self::Empty => None,
+            Self::Custom { delegate, .. } => delegate.corner_constraint(),
+            Self::Single {
+                corner_constraint, ..
+            }
+            | Self::Feature {
+                corner_constraint, ..
+            }
+            | Self::List {
+                corner_constraint, ..
+            } => corner_constraint.as_deref(),
+        }
+    }
+    /// Whether the element may stand in `bounds`, by its `corner_constraint`.
+    pub(super) fn corners_allow(
+        &self,
+        bounds: BoundingBox,
+        context: &mut (impl JigsawContext + ?Sized),
+    ) -> bool {
+        self.corner_constraint().is_none_or(|constraint| {
+            constraint.test(bounds, |function, pos| context.density(function, pos))
+        })
+    }
     /// `StructurePoolElement.getGroundLevelDelta` for this element or its delegate.
     pub fn ground_level_delta(&self) -> i32 {
         match self {
@@ -471,6 +530,18 @@ impl PoolElement {
             _ => None,
         }
     }
+}
+fn with_corners(
+    mut entries: Vec<(&str, Tag)>,
+    corner_constraint: Option<&CornerConstraint>,
+) -> Tag {
+    if let Some(constraint) = corner_constraint {
+        entries.push((
+            "corner_constraint",
+            super::processor::json_to_nbt(&constraint.source),
+        ));
+    }
+    Tag::compound(entries)
 }
 /// `StructureTemplate.getJigsaws`: palette chosen by a position-seeded random.
 /// Connector states use plain `BlockState.rotate`, not the placement-only rotate Part.
@@ -822,12 +893,13 @@ impl PoolPiece {
         resources: &StructureResources,
         bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
-        Self::read_saved(
-            &crate::worldgen::generator_structures::tag_json(tag),
-            tag.get("pool_element"),
-            resources,
-            bindings,
-        )
+        let mut value = crate::worldgen::generator_structures::tag_json(tag);
+        if let (Some(element), Some(json)) =
+            (tag.get("pool_element"), value.get_mut("pool_element"))
+        {
+            restore_inline_booleans(element, json);
+        }
+        Self::read_saved(&value, tag.get("pool_element"), resources, bindings)
     }
 
     fn read_saved(
@@ -1085,12 +1157,48 @@ fn place_element<W: FeatureWorld + PlacementContext, R: RandomSource>(
     }
 }
 
+/// NBT has no booleans, so an inline feature saved them as bytes: turns them
+/// back for the decoders that take only `true` and `false`.
+fn restore_inline_booleans(element: &Tag, json: &mut Value) {
+    fn restore(tag: &Tag, json: &mut Value) {
+        match (tag, json) {
+            (Tag::Byte(byte @ (0 | 1)), json) => *json = Value::Bool(*byte == 1),
+            (Tag::List(tags), Value::Array(values)) => {
+                tags.iter().zip(values).for_each(|(t, v)| restore(t, v));
+            }
+            (tag, Value::Object(map)) => {
+                for (key, v) in map {
+                    if let Some(t) = tag.get(key) {
+                        restore(t, v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let (Some(tag), Some(feature)) = (element.get("feature"), json.get_mut("feature")) {
+        restore(tag, feature);
+    }
+    if let (Some(Tag::List(tags)), Some(Value::Array(values))) =
+        (element.get("elements"), json.get_mut("elements"))
+    {
+        for (tag, value) in tags.iter().zip(values) {
+            restore_inline_booleans(tag, value);
+        }
+    }
+}
+
 /// Places a named placed feature (feature pool elements) with the piece random.
 pub type PlaceFeature<'a, W, R> =
     dyn FnMut(&mut W, &mut R, &str, [i32; 3]) -> Result<bool, PlacementQueryError> + 'a;
 
 /// The world queries jigsaw assembly needs from the chunk generator.
 pub trait JigsawContext {
+    /// The level's value of the density function `function` (JSON), for
+    /// `corner_constraint`; `None` without a noise router.
+    fn density(&mut self, _function: &str, _pos: [i32; 3]) -> Option<f64> {
+        None
+    }
     fn min_y(&self) -> i32;
     fn max_y(&self) -> i32;
     /// ChunkGenerator.getBaseHeight (getFirstFreeHeight).
@@ -1429,6 +1537,9 @@ pub fn place_start(
     {
         return None;
     }
+    if !center.element.corners_allow(b, context) {
+        return None;
+    }
     let cy = bottom + local[1];
     Some(PlacedStart {
         position: [cx, cy, cz],
@@ -1558,12 +1669,12 @@ impl Placer<'_, '_> {
         let name = self.config.aliases.get(name).map_or(name, String::as_str);
         self.pools.get(name, self.resources, self.bindings)
     }
-    fn children(
+    fn children<C: JigsawContext + ?Sized>(
         &mut self,
         source_index: usize,
         context_free: Rc<RefCell<Free>>,
         depth: i32,
-        context: &mut (impl JigsawContext + ?Sized),
+        context: &mut C,
         random: &mut impl RandomSource,
     ) {
         let (source_element, source_position, source_rotation, source_box, source_ground) = {
@@ -1591,7 +1702,7 @@ impl Placer<'_, '_> {
             let target_pos: [i32; 3] = std::array::from_fn(|i| jigsaw.pos[i] + s[i]);
             let local_y = jigsaw.pos[1] - source_y;
             let mut height = i32::MIN;
-            let mut base_height = || {
+            let mut base_height = |context: &mut C| {
                 if height == i32::MIN {
                     height = context.base_height(
                         jigsaw.pos[0],
@@ -1682,7 +1793,7 @@ impl Placer<'_, '_> {
                         let target_y = if source_rigid && target_rigid {
                             source_y + delta_y
                         } else {
-                            base_height() - target_local_y
+                            base_height(context) - target_local_y
                         };
                         let offset = target_y - raw_y;
                         let mut target_box = raw_box.moved([0, offset, 0]);
@@ -1693,6 +1804,9 @@ impl Placer<'_, '_> {
                             target_box.max[1] = target_box.max[1].max(target_box.min[1] + size);
                         }
                         if !ignore_bounds && !children_free.borrow().fits(&target_box) {
+                            continue;
+                        }
+                        if !target.corners_allow(target_box, context) {
                             continue;
                         }
                         children_free.borrow_mut().removed.push(target_box);
@@ -1706,7 +1820,7 @@ impl Placer<'_, '_> {
                         } else if target_rigid {
                             target_y + target_local_y
                         } else {
-                            base_height() + delta_y / 2
+                            base_height(context) + delta_y / 2
                         };
                         self.pieces[source_index].junctions.push(Junction {
                             source_x: target_pos[0],
@@ -1913,6 +2027,41 @@ mod tests {
         let most = get("t:most").unwrap();
         assert_eq!((most.templates.len(), most.raw[0].1), (150, 150));
         assert!(get("t:huge").is_none());
+    }
+
+    #[test]
+    fn a_feature_element_takes_an_inline_placed_feature() {
+        let (resources, bindings) = air_resources();
+        let value = json!({"element_type": "minecraft:feature_pool_element", "projection": "rigid",
+            "feature": {"feature": "test:tree", "placement": []}});
+        let element = PoolElement::decode(&value, &resources, &bindings, None).unwrap();
+        let saved = horizon_core::json_nbt::tag_to_json(&element.save()).unwrap();
+        assert_eq!(saved["feature"]["feature"], "test:tree");
+    }
+
+    #[test]
+    fn an_inline_features_booleans_survive_a_save() {
+        let (resources, bindings) = air_resources();
+        let inline = json!({"feature": "test:tree", "placement": [],
+            "exact": true, "off": [false], "count": 1});
+        let value = json!({"element_type": "minecraft:feature_pool_element",
+            "projection": "rigid", "feature": inline});
+        let element = PoolElement::decode(&value, &resources, &bindings, None).unwrap();
+        let piece = PoolPiece {
+            bounding_box: BoundingBox::new([0; 3], [0; 3]),
+            ground_level_delta: 1,
+            element: Arc::new(element),
+            position: [0; 3],
+            rotation: Rotation::None,
+            junctions: Vec::new(),
+            waterlogging: true,
+        };
+        let saved = Tag::Compound(piece.save());
+        let loaded = PoolPiece::from_saved_tag(&saved, &resources, &bindings).unwrap();
+        let PoolElement::Feature { feature, .. } = &*loaded.element else {
+            panic!("not a feature element");
+        };
+        assert_eq!(serde_json::from_str::<Value>(feature).unwrap(), inline);
     }
 
     /// A pool of empty elements, told apart by identity, with these limits.
