@@ -1045,30 +1045,33 @@ fn player_push(m: &mut Mob, p: &super::PlayerView, w: &MobWorld, events: &mut Ve
     if !(horizontal < f64::from(1.3f32) && p.position.y <= top && player_top > bottom) {
         return;
     }
-    let a = archetype(m);
-    let kb = push_factor(knockback_resistance(m));
-    let len = horizontal.max(1.0e-4);
-    let speed = (p.velocity.length() * 2.0 * f64::from(0.3f32)).clamp(0.0, 0.5);
-    let push = Vec3::new(
-        dx / len * kb * speed,
-        if m.on_ground {
-            kb * f64::from(0.3f32) * speed
-        } else {
-            0.0
-        },
-        dz / len * kb * speed,
-    );
-    let (sound, cooldown, threshold) = a.map_or(DEFAULT_PUSH, |a| {
-        (a.push_sound, a.push_cooldown, a.push_threshold)
-    });
-    if push.length_squared() > f64::from(threshold * threshold) && m.extra.scratch[2] <= 0 {
-        m.extra.scratch[2] = (cooldown * 20.0) as i32;
-        // `SulfurCube`: `playSound(pushSound)`, with the cooldown set either way.
-        if !m.silent {
-            events.push(m.played_sound(sound, 1.0, 1.0));
+    // A mod's `set_pushable(false)` stops the shove, not the contact damage.
+    if !m.behaviour.unpushable {
+        let a = archetype(m);
+        let kb = push_factor(knockback_resistance(m));
+        let len = horizontal.max(1.0e-4);
+        let speed = (p.velocity.length() * 2.0 * f64::from(0.3f32)).clamp(0.0, 0.5);
+        let push = Vec3::new(
+            dx / len * kb * speed,
+            if m.on_ground {
+                kb * f64::from(0.3f32) * speed
+            } else {
+                0.0
+            },
+            dz / len * kb * speed,
+        );
+        let (sound, cooldown, threshold) = a.map_or(DEFAULT_PUSH, |a| {
+            (a.push_sound, a.push_cooldown, a.push_threshold)
+        });
+        if push.length_squared() > f64::from(threshold * threshold) && m.extra.scratch[2] <= 0 {
+            m.extra.scratch[2] = (cooldown * 20.0) as i32;
+            // `SulfurCube`: `playSound(pushSound)`, with the cooldown set either way.
+            if !m.silent {
+                events.push(m.played_sound(sound, 1.0, 1.0));
+            }
         }
+        m.velocity = m.velocity.add_vector(push);
     }
-    m.velocity = m.velocity.add_vector(push);
     let from = [m.position.x, m.position.y, m.position.z];
     registry::contacts(m, |amount, _, kind| {
         events.push(w.route_player_event(MobEvent::DamagePlayer {

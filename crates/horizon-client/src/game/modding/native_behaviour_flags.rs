@@ -1,4 +1,4 @@
-//! A mob's behaviour switches for mods: targetable, leashable, navigation ticks under `NoAI`, and
+//! A mob's behaviour switches for mods: targetable, leashable, pushable, pushing, navigation ticks under `NoAI`, and
 //! the tracking and activation ranges. Horizon's own, not vanilla's, kept on the mob
 //! (`Mob::behaviour`) and not saved with it: a mod sets them again when the mob loads.
 use super::{Game, commands::Target};
@@ -46,6 +46,30 @@ impl Game<'_> {
     pub(super) fn entity_set_leashable(&mut self, entity: EntityRef, leashable: bool) -> bool {
         self.flag_mob_mut(entity)
             .map(|m| m.behaviour.unleashable = !leashable)
+            .is_some()
+    }
+
+    /// Whether a mod left the mob open to shoves. None for anything but a mob.
+    pub(super) fn entity_pushable(&self, entity: EntityRef) -> Option<bool> {
+        Some(!self.flag_mob(entity)?.behaviour.unpushable)
+    }
+
+    /// Stops (`false`) or allows again shoves on the mob. False for anything but a mob.
+    pub(super) fn entity_set_pushable(&mut self, entity: EntityRef, pushable: bool) -> bool {
+        self.flag_mob_mut(entity)
+            .map(|m| m.behaviour.unpushable = !pushable)
+            .is_some()
+    }
+
+    /// Whether a mod left the mob shoving others. None for anything but a mob.
+    pub(super) fn entity_pushes(&self, entity: EntityRef) -> Option<bool> {
+        Some(!self.flag_mob(entity)?.behaviour.shoves_nothing)
+    }
+
+    /// Stops (`false`) or allows again the mob's own shoves. False for anything but a mob.
+    pub(super) fn entity_set_pushes(&mut self, entity: EntityRef, pushes: bool) -> bool {
+        self.flag_mob_mut(entity)
+            .map(|m| m.behaviour.shoves_nothing = !pushes)
             .is_some()
     }
 
@@ -221,6 +245,17 @@ mod tests {
                 ),
                 (Some(true), Some(true), Some(false), None, None)
             );
+            assert_eq!((e.pushable(game), e.pushes(game)), (Some(true), Some(true)));
+            assert!(e.set_pushable(game, false) && e.set_pushes(game, false));
+            assert_eq!(
+                (e.pushable(game), e.pushes(game)),
+                (Some(false), Some(false))
+            );
+            assert!(e.set_pushable(game, true) && e.set_pushes(game, true));
+            assert_eq!((e.pushable(game), e.pushes(game)), (Some(true), Some(true)));
+            let me = game.entity(20).unwrap();
+            assert_eq!((me.pushable(game), me.pushes(game)), (None, None));
+            assert!(!me.set_pushable(game, false) && !me.set_pushes(game, false));
             // Nothing is saved: the flags are not in the mob's tag.
             assert!(mob(game, pig).behaviour == Default::default());
 

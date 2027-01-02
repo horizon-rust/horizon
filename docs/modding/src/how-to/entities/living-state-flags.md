@@ -166,7 +166,7 @@ underwater or activator ejection.
 
 ## Behaviour switches
 
-Five switches are Horizon's own, not vanilla's, and sit on a mob: none is saved with it, so a mod sets them again
+Seven switches are Horizon's own, not vanilla's, and sit on a mob: none is saved with it, so a mod sets them again
 when the mob loads. Each reads back through its own call and returns `false` (or `None` from a read) for anything
 but a mob.
 
@@ -176,6 +176,10 @@ on it is refused as for any invalid target. Brain-backed species pick targets th
 not reach. `entity.set_leashable(host, false)` refuses a player's lead on the mob (`Mob.canBeLeashed`); `true` gives
 the species' own rule back and does not let a species lead that vanilla refuses. `entity.leash_to` skips the rule, as
 in vanilla, and a lead the mob already holds is kept.
+
+`entity.set_pushable(host, false)` keeps mobs, boats and minecarts from shoving the mob, and
+`entity.set_pushes(host, false)` keeps it from shoving them or the host's player. A guest's client works out its
+own shoves, so a guest is still pushed off the mob.
 
 `mob.set_navigation_ticks(host, true)` lets a `NoAI` mob follow the path or move a mod gave it: `PathNavigation.tick`,
 the move, look and jump controls and the travel they drive run, with gravity, fluids and pushes, while neither goals

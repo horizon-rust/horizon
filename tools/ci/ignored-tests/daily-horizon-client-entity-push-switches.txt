@@ -1,0 +1,2 @@
+horizon-client-lib mobs::ai::same_vehicle_push_tests::the_push_switches_stop_shoving_and_being_shoved lib daily resources
+horizon-client game::boat_passengers::tests::a_boat_cannot_pick_up_a_mob_that_refuses_pushes lib daily resources

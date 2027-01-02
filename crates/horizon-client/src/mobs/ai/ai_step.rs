@@ -335,6 +335,7 @@ impl Mob {
     pub fn pushable(&self) -> bool {
         let declared = self.kind.flags.is_pushable;
         self.alive()
+            && !self.behaviour.unpushable
             && (self.entity_ticking
                 || self.species() == Species::Parrot
                 || crate::mobs::equine::is_equine(self.species())
@@ -460,7 +461,8 @@ pub(in crate::mobs) fn push_entities(
     }
     // An empty doPush suppresses the contact effects (including Warden anger)
     // and both impulses for this turn only. Cramming above still sees the crowd.
-    if m.kind.flags.skip_do_push {
+    // A mod's `set_pushes(false)` does the same.
+    if m.kind.flags.skip_do_push || m.behaviour.shoves_nothing {
         crate::mobs::world::give_push_targets(targets);
         return;
     }

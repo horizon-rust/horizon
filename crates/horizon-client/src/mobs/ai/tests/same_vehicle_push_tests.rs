@@ -305,6 +305,50 @@ fn a_mob_in_a_crowded_pen_pushes_at_most_the_cap() {
     assert_eq!(pushed(0, &crowd), (1..12).collect::<Vec<u32>>());
 }
 
+/// A mod's push switches: `set_pushes(false)` shoves nobody, and `set_pushable(false)` keeps
+/// a mob where it is whether it is the one walking in or the one walked into.
+#[test]
+#[ignore = "daily"]
+fn the_push_switches_stop_shoving_and_being_shoved() {
+    let mut pair = None;
+    assert!(
+        with_test_world(&[], |_, types| {
+            let chicken = |id: u32| {
+                let at = Vec3::new(0.5 + f64::from(id) * 0.2, 64.0, 0.5);
+                let kind = std::sync::Arc::new(types.types["minecraft:chicken"].clone());
+                Mob::new(id, kind, at, 0.0)
+            };
+            pair = Some((chicken(0), chicken(1)));
+        }),
+        "vanilla data is missing"
+    );
+    let Some((pusher, other)) = pair else {
+        return;
+    };
+    // Whether the other chicken was shoved, and whether the pusher was.
+    let shoved = |pusher: &Mob, other: &Mob| {
+        let mut pusher = pusher.clone();
+        let mut events = Vec::new();
+        let crowd = [other.seen(None, &crate::items::Items::empty())];
+        with_test_world(&crowd, |w, _| {
+            let mut level = crate::health::TestLevel::new(0);
+            push_entities(&mut pusher, w, &mut level.level(), &mut events)
+        });
+        let other = events.iter().any(|e| matches!(e, MobEvent::Push { .. }));
+        (other, pusher.velocity != Vec3::ZERO)
+    };
+    assert_eq!(shoved(&pusher, &other), (true, true));
+    let mut quiet = pusher.clone();
+    quiet.behaviour.shoves_nothing = true;
+    assert_eq!(shoved(&quiet, &other), (false, false));
+    let mut planted = pusher.clone();
+    planted.behaviour.unpushable = true;
+    assert_eq!(shoved(&planted, &other), (true, false));
+    let mut statue = other.clone();
+    statue.behaviour.unpushable = true;
+    assert_eq!(shoved(&pusher, &statue), (false, false));
+}
+
 /// MSPT of one tick of a crowded chicken pen with the cap off and at 8 (run by hand with
 /// `--ignored --nocapture`; needs the vanilla data). It measures the pushes a mob gives; the
 /// received counts the mob loop adds are not simulated.

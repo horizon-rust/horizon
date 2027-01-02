@@ -416,6 +416,7 @@ impl Game<'_> {
                     && m.alive()
                     && !m.kind.flags.skip_do_push
                     && m.species() != Species::Bat
+                    && !m.behaviour.shoves_nothing
                     && reach.is_none_or(|r| self.mob_may_meet_cart(r, m, cells, &mut near))
                     && pushable_by(teams.of(Who::Mob(m.id)), None, true)
             })
@@ -557,6 +558,7 @@ impl Game<'_> {
                 .map(|&j| &self.mobs[j as usize])
                 .filter(|m| {
                     m.kind.flags.is_pushable != Some(false)
+                        && !m.behaviour.unpushable
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && !carriers.contains(&m.id)
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
@@ -641,6 +643,7 @@ impl Game<'_> {
                         && m.extra.mount != Some(c.id)
                         && hitbox.intersects(m.bounds())
                         && m.kind.flags.is_pushable != Some(false)
+                        && !m.behaviour.unpushable
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                         && pickup_instead_of_push(m.species(), m.extra.mount.is_some(), false)
@@ -685,6 +688,7 @@ impl Game<'_> {
                     !m.removed
                         && hitbox.intersects(m.bounds())
                         && m.kind.flags.is_pushable != Some(false)
+                        && !m.behaviour.unpushable
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
                 .map(|m| m.id)

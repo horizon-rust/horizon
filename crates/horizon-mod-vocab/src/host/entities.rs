@@ -742,6 +742,16 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_targetable(&self, entity: EntityRef) -> Option<bool>;
     /// Side: server.
+    /// Whether the mob can be shoved, as far as a mod's switch goes (`set_pushable`; true until a
+    /// mod says otherwise). None for anything but a mob.
+    #[access(WorldOnly)]
+    fn entity_pushable(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the mob shoves others, as far as a mod's switch goes (`set_pushes`; true until a
+    /// mod says otherwise). None for anything but a mob.
+    #[access(WorldOnly)]
+    fn entity_pushes(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
     /// Whether a mod left a player's lead allowed on the mob (`set_leashable`; true until a mod
     /// says otherwise). It is the switch only: a species that takes no lead in vanilla stays
     /// refused whatever it reads. None for anything but a mob.
@@ -1532,6 +1542,20 @@ pub trait EntitiesBackendMut {
     /// False for anything but a mob.
     #[access(WorldOnly)]
     fn entity_set_targetable(&mut self, entity: EntityRef, targetable: bool) -> bool;
+    /// Side: server.
+    /// Stops (`false`) or allows again other entities shoving the mob (`Entity.isPushable`):
+    /// mobs, boats and minecarts leave it where it is. `true` gives vanilla's own answer back.
+    /// Horizon's own switch; transient, never saved. A guest's client still shoves its own
+    /// player off the mob. False for anything but a mob.
+    #[access(WorldOnly)]
+    fn entity_set_pushable(&mut self, entity: EntityRef, pushable: bool) -> bool;
+    /// Side: server.
+    /// Stops (`false`) or allows again the mob's own shoving of others
+    /// (`LivingEntity.pushEntities`). Cramming damage is unchanged. Horizon's own switch;
+    /// transient, never saved. A guest's client still shoves its own player off the mob. False
+    /// for anything but a mob.
+    #[access(WorldOnly)]
+    fn entity_set_pushes(&mut self, entity: EntityRef, pushes: bool) -> bool;
     /// Side: server.
     /// Refuses (`false`) or allows again a player's lead on the mob (`Mob.canBeLeashed`'s
     /// answer to a lead put on by a player). `entity_leash_to` skips `canBeLeashed`, as in

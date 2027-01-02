@@ -52,6 +52,7 @@ impl Game<'_> {
             if !m.alive()
                 || m.species() == horizon_client::mobs::Species::Bat
                 || m.kind.flags.skip_do_push
+                || m.behaviour.shoves_nothing
                 || self
                     .riding
                     .is_some_and(|v| v == m.id || m.extra.mount == Some(v))
