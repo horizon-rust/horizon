@@ -414,7 +414,7 @@ mod tests {
                 _: &mut dyn mod_api::ServerHost,
                 event: &mut mod_api::LivingDeathEvent<'_>,
             ) -> mod_api::Flow {
-                let id = event.entity.id();
+                let id = event.entity;
                 self.0.lock().unwrap().push(id);
                 if id == SPARED {
                     mod_api::Flow::Cancel
