@@ -1719,22 +1719,22 @@ impl Game<'_> {
                 Some(Ok(k)) => k,
                 Some(Err(button)) => {
                     let action = arg(2)?;
-                    if self.screen == Screen::Playing
+                    let acts = self.screen == Screen::Playing
                         && self.shared_default_acts(
                             button,
                             horizon_client::keybinds::key_name(physical),
-                        )
-                    {
-                        if action != "up" {
-                            self.mouse_mapping(button, true, Source::Agent)?;
-                        }
-                        // A repeat keeps the key held, as the window's.
-                        if action == "up" || action == "tap" {
-                            self.mouse_mapping(button, false, Source::Agent)?;
-                        }
+                        );
+                    if acts && action != "up" {
+                        self.mouse_mapping(button, true, Source::Agent)?;
                     }
                     if action == "tap" {
                         self.key_press_canceled(physical, false, false);
+                    }
+                    // A repeat keeps the key held, as the window's.
+                    if acts && matches!(action, "up" | "tap") {
+                        self.mouse_mapping(button, false, Source::Agent)?;
+                    }
+                    if action == "tap" {
                         self.physical_keys.remove(&physical);
                     }
                     return control_ack();

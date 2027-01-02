@@ -193,7 +193,8 @@ fn control_chat_waits_for_the_server_to_hear_the_keys_released() {
 }
 
 /// `key_mapping_pre` is asked for agent control's keys and buttons as for the window's, with or
-/// without an agent's own session, and a press it cancels is not held.
+/// without an agent's own session, and a press it cancels is not held. A release is asked about
+/// while the mapping is still down.
 #[test]
 #[ignore = "daily"]
 fn control_keys_and_buttons_ask_the_mods_first() {
@@ -202,10 +203,16 @@ fn control_keys_and_buttons_ask_the_mods_first() {
     impl Hooks for NoSneaking {
         fn key_mapping_pre(
             &self,
-            _: &mut dyn mod_api::ClientHost,
+            host: &mut dyn mod_api::ClientHost,
             event: &mut mod_api::KeyMappingPreEvent,
         ) -> Flow {
-            let heard = format!("{} {}", event.mapping, event.pressed);
+            let down = host.mapping(event.mapping).unwrap().unwrap().down;
+            let heard = match (event.pressed, down) {
+                (true, _) => "pressed",
+                (false, true) => "released",
+                (false, false) => "released, was not down",
+            };
+            let heard = format!("{} {heard}", event.mapping);
             self.0.lock().unwrap().push(heard);
             if event.mapping == "key.sneak" {
                 return Flow::Cancel;
@@ -233,17 +240,22 @@ fn control_keys_and_buttons_ask_the_mods_first() {
             for line in ["key w up", "key shift up", "mouse right click"] {
                 command(game, line);
             }
+            game.settings.keys.set("key.use", "key.keyboard.r");
+            command(game, "key r tap");
+            game.settings.keys.set("key.use", "key.mouse.right");
             assert_eq!(
                 *heard.lock().unwrap(),
                 [
-                    "key.jump true",
-                    "key.jump false",
-                    "key.sneak true",
-                    "key.forward true",
-                    "key.forward false",
-                    "key.sneak false",
-                    "key.use true",
-                    "key.use false",
+                    "key.jump pressed",
+                    "key.jump released",
+                    "key.sneak pressed",
+                    "key.forward pressed",
+                    "key.forward released",
+                    "key.sneak released, was not down",
+                    "key.use pressed",
+                    "key.use released",
+                    "key.use pressed",
+                    "key.use released",
                 ],
                 "{session:?}"
             );
