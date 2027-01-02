@@ -62,6 +62,8 @@ pub(super) enum Job {
     /// for in the save under: the saved one is taken instead, if there is one.
     Recheck(Chunk, Option<u64>),
     Light(i32, i32, Box<Region>, u64, bool),
+    /// A column the GPU lit, or gave back: what to call on a worker for its light.
+    Lit(Box<dyn FnOnce() -> Done + Send>),
     /// Four columns to light, each with its sequence, and the square around them.
     LightFour([((i32, i32), u64); 4], Box<light_four::Square>, bool),
     Mesh(
@@ -129,6 +131,16 @@ pub(super) struct Queued {
     pub(super) order: u64,
     pub(super) job: Job,
 }
+impl Queued {
+    /// Ahead of every other: it holds memory that others wait for.
+    pub(super) fn first(self) -> Self {
+        Self {
+            priority: i64::MIN,
+            at: None,
+            ..self
+        }
+    }
+}
 impl PartialEq for Queued {
     fn eq(&self, o: &Self) -> bool {
         self.priority == o.priority && self.order == o.order
@@ -164,16 +176,18 @@ impl JobQueue {
         Some((job, cancelled))
     }
 
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Queued) -> bool) {
-        self.pending.retain(|job| {
-            if keep(job) {
-                return true;
-            }
+    /// The jobs `keep` turns down, to be dropped without the queue's lock: a GPU result that
+    /// goes can put jobs that waited for it in the queue.
+    pub(super) fn release(&mut self, keep: impl FnMut(&Queued) -> bool) -> Vec<Queued> {
+        let queued = std::mem::take(&mut self.pending).into_vec();
+        let (kept, released): (Vec<_>, Vec<_>) = queued.into_iter().partition(keep);
+        self.pending = BinaryHeap::from(kept);
+        for job in &released {
             if let Job::Mesh(.., seq, _) = &job.job {
                 self.cancelled_meshes.remove(seq);
             }
-            false
-        });
+        }
+        released
     }
 }
 
@@ -182,6 +196,8 @@ pub(super) struct Shared {
     /// What meshing reads (block models and sprites), swapped when resource
     /// packs reload; each mesh job takes the current one.
     pub(super) context: RwLock<Arc<WorkerContext>>,
+    /// Lights new columns on the GPU, if it is on ([`Streaming::use_gpu`]).
+    pub(super) gpu_light: std::sync::OnceLock<gpu_light::GpuLight>,
     pub(super) chain: decoration_chain::Chain,
     pub(super) done: Mailbox,
     /// Only workers use this pool; frames never wait for its lock. Retaining
@@ -202,6 +218,7 @@ impl Shared {
         Self {
             queue: Mutex::default(),
             context: RwLock::new(context),
+            gpu_light: Default::default(),
             chain: Default::default(),
             done: Mailbox::default(),
             meshes: Mutex::default(),
@@ -442,6 +459,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
                 Job::Decorate(..) | Job::DecorateNext(..) => 2,
                 Job::Finish(..) | Job::Recheck(..) => 3,
                 Job::Light(..) | Job::LightFour(..) => 4,
+                Job::Lit(..) => 8,
                 Job::Mesh(..) => 5,
                 _ => 6,
             };
@@ -459,6 +477,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             Job::Decorate(..) | Job::DecorateNext(..) => "stream.decorate",
             Job::Finish(..) | Job::Recheck(..) => "stream.finish",
             Job::Light(..) | Job::LightFour(..) => "stream.light",
+            Job::Lit(..) => "stream.light",
             Job::Mesh(..) => "stream.mesh",
             _ => "stream.other",
         });
@@ -698,8 +717,12 @@ impl<G: ChunkGenerator> Jobs<G> {
                 return None;
             }
             Job::Light(x, z, region, seq, sky) => {
+                if gpu_light::light_later(shared, light, (x, z), &region, seq, sky, again) {
+                    return None;
+                }
                 Done::Lit(x, z, light_chunk(&borrow(&region), light, sky), seq)
             }
+            Job::Lit(finish) => finish(),
             Job::LightFour(columns, region, sky) => {
                 Done::LitFour(columns, light_four::light_four(&region, light, sky))
             }
@@ -780,13 +803,11 @@ pub(super) fn rank_again(
 /// `ChunkTaskPriorityQueue.release(pos, clearQueue=true)`: the jobs queued for the
 /// `gone` columns are dropped, so a view that moved or shrank does not wait behind the
 /// generation of the chunks it left. A job without a column (a save, meshes to free)
-/// stays, as vanilla keeps the tasks of a chunk that is still loaded. Returns how many
-/// jobs went.
-pub(super) fn release_columns(queue: &mut JobQueue, gone: &FxHashSet<(i32, i32)>) -> usize {
-    if gone.is_empty() {
-        return 0;
+/// stays, as vanilla keeps the tasks of a chunk that is still loaded. Returns the
+/// jobs that went.
+pub(super) fn release_columns(queue: &mut JobQueue, gone: &FxHashSet<(i32, i32)>) -> Vec<Queued> {
+    if queue.pending.is_empty() || gone.is_empty() {
+        return Vec::new();
     }
-    let before = queue.pending.len();
-    queue.retain(|job| job.at.is_none() || job.columns().any(|at| !gone.contains(&at)));
-    before - queue.pending.len()
+    queue.release(|job| job.at.is_none() || job.columns().any(|at| !gone.contains(&at)))
 }

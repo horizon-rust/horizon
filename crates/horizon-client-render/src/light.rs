@@ -274,6 +274,11 @@ impl LightTables {
         bottom & 0xF != 0
             || ((top | bottom) >= 16 && self.packed_blocked(top, bottom, Direction::Down as usize))
     }
+    /// What `streaming/gpu_light.rs` gives its shaders: `info` by state, the closed faces by pair of
+    /// types, and the number of types.
+    pub(crate) fn gpu_tables(&self) -> (&[u32], &[u8], usize) {
+        (&self.info, &self.block_masks, self.types)
+    }
     pub fn emission(&self, state: u32) -> u8 {
         self.cells[state as usize].emission
     }
@@ -343,10 +348,10 @@ mod layers;
 mod relight;
 mod scratch;
 
-pub(crate) use chunk_light::light_chunks_with_scratch;
 #[cfg(test)]
-use chunk_light::{At, light_chunk_with_scratch, pack_lighting, states_of};
+use chunk_light::{At, pack_lighting, states_of};
 pub use chunk_light::{apply_lighting, apply_relighting, light_chunk};
+pub(crate) use chunk_light::{light_chunk_with_scratch, light_chunks_with_scratch};
 use chunk_light::{nibble, section_needs_compact};
 #[cfg(test)]
 use layers::light_exact_eq;

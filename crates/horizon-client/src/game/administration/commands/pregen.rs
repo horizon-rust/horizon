@@ -277,6 +277,7 @@ impl Game<'_> {
         // time. Keep the spawn search's requests in every pass, including
         // the next tick's update. Otherwise the first pass consumes them
         // and the second can evict chunks a joining player still needs.
+        let mut sent = Instant::now();
         let areas = self.streaming.extra.len();
         let mut waiting = std::mem::take(&mut self.spawn_wait);
         self.streaming.extra.extend(
@@ -297,6 +298,13 @@ impl Game<'_> {
             self.streaming
                 .wait((until - now).min(Duration::from_millis(5)));
             self.update_world();
+            // With GPU Chunk Loading the player's own chunks go as they are ready, not only once a tick.
+            if players && self.streaming.on_gpu() && sent.elapsed() >= Duration::from_millis(10) {
+                sent = Instant::now();
+                if let Some(host) = self.lan.as_mut() {
+                    host.hub.send_ready_chunks(&self.world, &self.streaming);
+                }
+            }
         }
         self.streaming.extra.truncate(areas);
         waiting.append(&mut self.spawn_wait);

@@ -37,6 +37,7 @@ impl Streaming {
             queue.pending = BinaryHeap::from(saves);
             queue.cancelled_meshes.clear();
         }
+        // Without the lock: a GPU result that goes can put jobs that waited for it in the queue.
         for job in dropped {
             self.take_back(job);
         }

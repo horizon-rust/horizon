@@ -561,6 +561,67 @@ fn passes_between_ticks_do_not_bring_the_unload_sweep_forward() {
     assert!(!world.chunks.contains_key(&(100, 0)));
 }
 
+/// The last result of a GPU batch puts the jobs that waited for its memory in the queue as it goes, so
+/// no queued job may be dropped with the queue locked.
+#[test]
+#[ignore = "daily"]
+fn queued_gpu_results_are_dropped_without_the_queue_locked() {
+    struct Result(Arc<Shared>, Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Result {
+        fn drop(&mut self) {
+            if self.0.queue.try_lock().is_ok() {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+    struct Unused;
+    impl ChunkGenerator for Unused {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+            Box::new(())
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            Chunk::empty(0, 0)
+        }
+    }
+    impl Source for Unused {
+        fn next(&self) -> Option<horizon_threads::jobs::Rank> {
+            None
+        }
+        fn run(&self, _: usize) -> bool {
+            unreachable!()
+        }
+    }
+    let mut streaming = Streaming::new(Arc::new(Unused), resources_context(), 1);
+    // Even an aborted source locks its queue to look for saves. Unregister it so only
+    // forget_columns or abort_generation can hold the lock when the result is dropped.
+    streaming.jobs = horizon_threads::jobs::pool().register(Arc::new(Unused));
+    let shared = streaming.shared.clone();
+    let unlocked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let queue = |x| {
+        let result = Result(shared.clone(), unlocked.clone());
+        shared.queue.lock().unwrap().pending.push(Queued {
+            priority: 0,
+            at: Some((x, 0)),
+            bias: 0,
+            order: 0,
+            job: Job::Lit(Box::new(move || {
+                drop(result);
+                unreachable!()
+            })),
+        });
+    };
+    let dropped = || unlocked.load(std::sync::atomic::Ordering::Relaxed);
+    queue(1);
+    let mut world = World::new(BlockStateId(0), 0);
+    streaming.forget_columns(&mut world, &[(1, 0)].into_iter().collect());
+    assert_eq!(dropped(), 1);
+    queue(2);
+    streaming.abort_generation();
+    assert_eq!(dropped(), 2);
+}
+
 #[test]
 fn checked_out_proto_is_the_read_only_state_given_to_the_save_job() {
     struct Access;
@@ -2288,20 +2349,20 @@ fn a_released_column_keeps_no_queued_job() {
     };
     // Nothing goes for a column that is still loaded, or for nothing at all.
     let mut queue = queued();
-    assert_eq!(release_columns(&mut queue, &FxHashSet::default()), 0);
+    assert_eq!(release_columns(&mut queue, &FxHashSet::default()).len(), 0);
     assert_eq!(
-        release_columns(&mut queue, &[(20, 20)].into_iter().collect()),
+        release_columns(&mut queue, &[(20, 20)].into_iter().collect()).len(),
         0
     );
     assert_eq!(queue.pending.len(), 5);
     // Both of (0, 0)'s jobs go, its neighbour's and the save stay.
     let gone: FxHashSet<(i32, i32)> = [(0, 0)].into_iter().collect();
-    assert_eq!(release_columns(&mut queue, &gone), 2);
+    assert_eq!(release_columns(&mut queue, &gone).len(), 2);
     assert_eq!(pops(queue.pending), [None, Some((1, 0)), Some((9, 9))]);
     // Every column leaving at once: only the jobs without one are left.
     let mut queue = queued();
     let all: FxHashSet<(i32, i32)> = [(0, 0), (1, 0), (9, 9)].into_iter().collect();
-    assert_eq!(release_columns(&mut queue, &all), 4);
+    assert_eq!(release_columns(&mut queue, &all).len(), 4);
     assert_eq!(pops(queue.pending), [None]);
 }
 

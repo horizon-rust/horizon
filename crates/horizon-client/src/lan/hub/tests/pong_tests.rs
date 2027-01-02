@@ -148,7 +148,7 @@ fn chunk_pacing_gates_on_end_to_end_ping_backlog_and_preserves_high_rtt_links() 
     });
     // Even with sender.pending == 0 (e.g. behind a loopback proxy), >= 12 excess unanswered
     // pings pauses chunk batches completely.
-    assert!(hub.next_batch(0, &world, None).is_none());
+    assert!(hub.next_batch(0, &world, None, false).is_none());
 
     // Moderate excess backlog (6..12) throttles to 1 in-flight batch capped at 4 chunks.
     hub.guests.update(0, |g| {
@@ -156,7 +156,7 @@ fn chunk_pacing_gates_on_end_to_end_ping_backlog_and_preserves_high_rtt_links() 
         g.unacknowledged = 1;
     });
     assert!(
-        hub.next_batch(0, &world, None).is_none(),
+        hub.next_batch(0, &world, None, false).is_none(),
         "throttled link must wait while a batch is already unacknowledged"
     );
     hub.guests.update(0, |g| {
@@ -164,7 +164,7 @@ fn chunk_pacing_gates_on_end_to_end_ping_backlog_and_preserves_high_rtt_links() 
         g.batch_quota = 0.0;
     });
     let throttled = hub
-        .next_batch(0, &world, None)
+        .next_batch(0, &world, None, false)
         .expect("throttled link still makes bounded forward progress when idle");
     assert_eq!(throttled.near.len(), 4);
 
@@ -174,7 +174,7 @@ fn chunk_pacing_gates_on_end_to_end_ping_backlog_and_preserves_high_rtt_links() 
         g.batch_quota = 0.0;
     });
     let high_rtt = hub
-        .next_batch(0, &world, None)
+        .next_batch(0, &world, None, false)
         .expect("healthy high-RTT link stays unthrottled");
     assert_eq!(high_rtt.near.len(), 18);
 }
@@ -490,9 +490,9 @@ fn chunk_batch_backpressure_and_congested_mob_throttling() {
         g.sender.pending.store(300 << 10, Ordering::Relaxed);
     });
     hub.ticks = 10;
-    assert!(hub.next_batch(0, &world, None).is_none());
+    assert!(hub.next_batch(0, &world, None, false).is_none());
     hub.guests[0].sender.pending.store(0, Ordering::Relaxed);
-    assert!(hub.next_batch(0, &world, None).is_some());
+    assert!(hub.next_batch(0, &world, None, false).is_some());
 
     // Congested viewer throttles redundant non-player living-mob motion/head updates
     // while never dropping player updates.

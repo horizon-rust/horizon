@@ -801,7 +801,12 @@ impl Streaming {
         // were queued for (#3629). What stays in `dirty_light` is asked
         // for again, from the current centre, as capacity frees.
         if !world.dirty_light.is_empty() {
-            let room = (workers * 4 * scale).saturating_sub(self.lighting.len());
+            let room = workers * 4 * scale;
+            let room = match self.shared.gpu_light.get() {
+                Some(gpu) if gpu.is_open() => room.max(gpu_light::ROOM),
+                _ => room,
+            };
+            let room = room.saturating_sub(self.lighting.len());
             {
                 let ranges = self.ranges();
                 for &(x, z) in world.dirty_light.iter() {
