@@ -4,7 +4,7 @@
 
 #[allow(unsafe_code)]
 mod native_libraries;
-pub use native_libraries::{GAME_BUILD_ID, RUSTC_VERSION, main};
+pub use native_libraries::{GAME_BUILD_ID, RUSTC_VERSION, main, start};
 
 mod loading;
 pub use loading::{BuiltinMod, main_with, register_builtin};

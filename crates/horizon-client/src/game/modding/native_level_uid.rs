@@ -24,7 +24,7 @@ pub(super) fn read_or_make_uid(folder: &Path) -> Option<u128> {
     // read the same one afterwards.
     let part = folder.join(format!("{UID_FILE}.{made:032x}.tmp"));
     std::fs::write(&part, made.to_be_bytes()).ok()?;
-    let linked = std::fs::hard_link(&part, &file);
+    let linked = horizon_core::publish::publish_new(&part, &file);
     let _ = std::fs::remove_file(&part);
     match linked {
         Ok(()) => Some(made),

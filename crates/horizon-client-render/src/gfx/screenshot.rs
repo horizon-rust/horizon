@@ -293,7 +293,7 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>) 
             Err(e) => return Err(e.into()),
         }
     };
-    let published = write(&temp).and_then(|()| match std::fs::hard_link(&temp, path) {
+    let published = write(&temp).and_then(|()| match horizon_core::publish::publish_new(&temp, path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             log::warn!(
@@ -304,7 +304,7 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>) 
         }
         Err(e) => Err(e.into()),
     });
-    if let Err(e) = std::fs::remove_file(&temp) {
+    if let Err(e) = horizon_core::publish::remove(&temp) {
         log::warn!(
             "Horizon renderer: couldn't remove the temporary screenshot {}: {e}",
             temp.display()

@@ -143,6 +143,11 @@ pub const DIST_BASES: &[&str] = &["https://dl.playhorizon.dev/{tag}/{file}"];
 pub const HORIZON_MIXINS_SOURCE: &str =
     "https://codeload.github.com/horizon-rust/horizon-mixins/tar.gz";
 
+/// AngelAuraMC's OpenJDK 25 for Android, the runtime Amethyst (PojavLauncher's successor) installs:
+/// the phone's first setup runs it, and checks it against a pinned SHA-256.
+pub const ANDROID_JAVA: &str =
+    "https://github.com/AngelAuraMC/angelauramc-openjdk-build/releases/download/download_jre25";
+
 /// Where the fork publishes each game build's mod SDK (`sdk-<build id>`) and the game releases
 /// whose `sdk.json` names their build; a release's tag and file follow. `HORIZON_SDK_BASE`
 /// overrides it.

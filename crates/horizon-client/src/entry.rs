@@ -46,6 +46,23 @@ pub(crate) fn failure_shown(error: &str) -> bool {
     })
 }
 
+/// android: the activity the game runs in, which winit builds its event loop from.
+#[cfg(target_os = "android")]
+pub use winit::platform::android::activity::AndroidApp;
+#[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<AndroidApp> = std::sync::OnceLock::new();
+
+/// android: the activity `android_main` was given. Set once, before [`prepare`].
+#[cfg(target_os = "android")]
+pub fn set_android_app(app: AndroidApp) {
+    let _ = ANDROID_APP.set(app);
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_app() -> Option<AndroidApp> {
+    ANDROID_APP.get().cloned()
+}
+
 /// Validated startup state. No native hooks or workers may run before prepare returns.
 pub struct Startup {
     launch: LaunchArguments,

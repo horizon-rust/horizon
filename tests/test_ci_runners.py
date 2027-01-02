@@ -1243,7 +1243,7 @@ class VerifyGateTests(unittest.TestCase):
             f"{ndk_bin}/aarch64-linux-android21-clang", f"{ndk_bin}/llvm-ar",
             "check", "--locked", "--target", "aarch64-linux-android", "--no-default-features",
             "-p", "horizon-threads", "-p", "horizon-system", "-p", "horizon-client-input", "-p", "horizon-client-render",
-            "-p", "horizon-client",
+            "-p", "horizon-client", "-p", "horizon-android", "-p", "horizon-android-setup",
         ])
 
     def test_the_decision_is_the_one_the_parts_made_themselves(self):

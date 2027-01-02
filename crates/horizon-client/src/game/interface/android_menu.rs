@@ -2,7 +2,8 @@
 //! Menu touch (Android touch input, parts 9a/11b): a finger in a menu is a
 //! direct-position virtual mouse through the pad's synthetic pointer seam
 //! (`pad_menu/pointer.rs`), so every screen keeps its mouse behaviour with
-//! no touch code of its own. One finger moves and presses, dragging drags;
+//! no touch code of its own. A tap clicks as the finger lifts, dragging drags,
+//! and a drag that starts on a button clicks nothing;
 //! a second finger turns the gesture into a two-finger scroll, and a quick
 //! two-finger tap is a right click at the midpoint. Touch clicks are marked
 //! synthetic exactly as the pad's are, so native mod mouse hooks skip them
@@ -159,7 +160,7 @@ enum Intent {
     Move((f32, f32)),
     Press((f32, f32)),
     Release((f32, f32)),
-    /// The left press is given up (a second finger landed, or the system
+    /// The left press is given up (a second finger landed on a drag, or the system
     /// cancelled): release where the pointer sits, click nothing. Carries
     /// whether the held press is the right button, captured before any
     /// state reset can lose it.
@@ -174,12 +175,25 @@ struct Finger {
     at: (f32, f32),
 }
 
+/// What the frame drew under a finger that landed.
+#[derive(Clone, Copy)]
+struct Landing {
+    button: bool,
+    text: bool,
+}
+
 /// The menu-touch gesture state: finger ownership by id, so a second finger
 /// can never steal the first finger's drag.
 #[derive(Default)]
 pub(super) struct MenuTouch {
-    /// The finger driving the pointer, its left press held.
+    /// The finger driving the pointer.
     primary: Option<Finger>,
+    /// It drags with the left press held; until then the pointer waits where it landed.
+    pressed: bool,
+    /// What it landed on, once a frame has drawn the pointer there.
+    landed: Option<Landing>,
+    /// A drag that ended before a frame had said what it landed on: from where, to where.
+    unplaced: Option<((f32, f32), (f32, f32))>,
     /// The second finger of a two-finger gesture.
     second: Option<Finger>,
     /// When the gesture's first finger landed (`TAP_TIME` runs from here).
@@ -201,6 +215,10 @@ pub(super) struct MenuTouch {
     /// A touch press is being dispatched: options sliders drag relative to
     /// the grab point instead of jumping to the finger.
     pub(super) press_active: bool,
+    /// A tap since the last frame, and whether the last one was on a text box: `None` until a
+    /// frame has placed it (`touch_cursor`).
+    tapped: bool,
+    tapped_text: Option<bool>,
     /// The aux grid is open; its latches, cleared on screen change.
     aux_open: bool,
     shift_latch: bool,
@@ -245,7 +263,10 @@ impl MenuTouch {
                 self.two_since = Some(now);
                 self.primary_start = at;
                 self.primary_moved = false;
-                vec![Intent::Press(at)]
+                self.pressed = false;
+                self.landed = None;
+                self.unplaced = None;
+                vec![Intent::Move(at)]
             }
             (Some(_), None) => {
                 // The second finger gives up the press and starts a
@@ -256,7 +277,11 @@ impl MenuTouch {
                 self.two_travel = 0.0;
                 self.wheel_rest = 0.0;
                 self.two_tap = !self.primary_moved;
-                vec![Intent::CancelPress(std::mem::take(&mut self.press_right))]
+                if std::mem::take(&mut self.pressed) {
+                    vec![Intent::CancelPress(std::mem::take(&mut self.press_right))]
+                } else {
+                    Vec::new()
+                }
             }
             (Some(_), Some(_)) => {
                 self.dead.push(id);
@@ -302,7 +327,16 @@ impl MenuTouch {
     /// second finger, so the midpoint's travel is what counts).
     fn dragged(&mut self, dx: f32, dy: f32, at: (f32, f32)) -> Vec<Intent> {
         if self.second.is_none() {
-            return vec![Intent::Move(at)];
+            if self.pressed {
+                return vec![Intent::Move(at)];
+            }
+            // A drag presses where the finger landed: it holds the slider, scroll bar or item
+            // there. Before a frame has said what that is, it waits.
+            if self.primary_moved && self.landed.is_some_and(|l| !l.button) {
+                self.pressed = true;
+                return vec![Intent::Press(self.primary_start), Intent::Move(at)];
+            }
+            return Vec::new();
         }
         self.two_travel += (dx * dx + dy * dy).sqrt();
         // Finger drags down, the list follows: wheel up.
@@ -328,10 +362,29 @@ impl MenuTouch {
         if self.second.is_none() {
             self.primary = None;
             self.two_since = None;
-            return if clean {
-                vec![Intent::Release(at)]
+            let start = self.primary_start;
+            return if std::mem::take(&mut self.pressed) {
+                vec![if clean {
+                    Intent::Release(at)
+                } else {
+                    Intent::CancelPress(std::mem::take(&mut self.press_right))
+                }]
+            } else if clean
+                && !self.primary_moved
+                // The final position can arrive only on Ended.
+                && (at.0 - start.0).hypot(at.1 - start.1) < TAP_SLOP_PX
+            {
+                self.tapped = true;
+                self.tapped_text = self.landed.map(|l| l.text);
+                vec![Intent::Press(start), Intent::Release(start)]
+            } else if clean && self.landed.is_some_and(|l| !l.button) {
+                // A drag whose last move came before a frame had said what it holds.
+                vec![Intent::Press(start), Intent::Move(at), Intent::Release(at)]
             } else {
-                vec![Intent::CancelPress(std::mem::take(&mut self.press_right))]
+                if clean && self.landed.is_none() {
+                    self.unplaced = Some((start, at));
+                }
+                Vec::new()
             };
         }
         // One finger of a two-finger gesture lifted: the gesture is over.
@@ -361,12 +414,29 @@ impl MenuTouch {
         }
     }
 
+    /// The drag that waited for a frame, once one has said that no button is under it.
+    fn placed(&mut self) -> Vec<Intent> {
+        let Some(landed) = self.landed else {
+            return Vec::new();
+        };
+        match self.unplaced.take() {
+            Some((start, at)) if !landed.button => {
+                vec![Intent::Press(start), Intent::Move(at), Intent::Release(at)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Release everything (the menu closed under the finger, focus went):
     /// no held button or dead finger survives into the next screen.
     fn clear(&mut self) -> Vec<Intent> {
-        let held = self.primary.is_some() && self.second.is_none();
+        let held = self.pressed;
         let right = self.press_right;
-        *self = Self::default();
+        *self = Self {
+            tapped: self.tapped,
+            tapped_text: self.tapped_text,
+            ..Self::default()
+        };
         if held {
             vec![Intent::CancelPress(right)]
         } else {
@@ -418,7 +488,12 @@ impl Game<'_> {
         // A tap that put focus in a text field opens the keyboard over it,
         // the touch answer to the pad's auto-open. Chat's field always has
         // focus, so the first tap in chat opens it too.
-        if released && self.pad.menu.osk.is_none() && self.text_field_focused() {
+        // A platform with a keyboard of its own shows that one (`sync_ime`).
+        if released
+            && !horizon_client::typing::shows()
+            && self.pad.menu.osk.is_none()
+            && self.text_field_focused()
+        {
             self.pad_open_horizon_keyboard();
             self.touch_menu.osk_touch = true;
         }
@@ -614,6 +689,16 @@ impl Game<'_> {
         }
     }
 
+    /// A quick drag of the last frame, now that it was drawn (`touch_cursor`).
+    pub(super) fn finish_menu_drag(&mut self, event_loop: &dyn EventLoopCtl) {
+        if !self.pad_in_menu() {
+            self.touch_menu.unplaced = None;
+            return;
+        }
+        let intents = self.touch_menu.placed();
+        self.touch_intents(event_loop, intents);
+    }
+
     /// The menu closed under a finger, or another device took over:
     /// release the held press so nothing stays clicked in play.
     pub(super) fn clear_menu_touch(&mut self, event_loop: &dyn EventLoopCtl) {
@@ -623,6 +708,47 @@ impl Game<'_> {
         }
         let intents = self.touch_menu.clear();
         self.touch_intents(event_loop, intents);
+    }
+
+    /// The mouse cursor a frame's widgets asked for, and whether a button did: what a finger that
+    /// landed is on. The I-beam says a text box.
+    #[cfg(target_os = "android")]
+    pub(super) fn touch_cursor(
+        &mut self,
+        wanted: horizon_client::widgets::Cursor,
+        on_button: bool,
+    ) {
+        let touch = &mut self.touch_menu;
+        let text = wanted == horizon_client::widgets::Cursor::Ibeam;
+        let waits = touch.primary.is_some() && touch.second.is_none() && !touch.pressed;
+        if waits || touch.unplaced.is_some() {
+            touch.landed = Some(Landing {
+                button: on_button,
+                text,
+            });
+        }
+        if !std::mem::take(&mut touch.tapped) {
+            return;
+        }
+        // A tap too quick for a frame to have drawn it.
+        touch.tapped_text.get_or_insert(text);
+        // Back put the keyboard away while the text box kept the focus: a tap brings it back.
+        if self.ime_allowed
+            && self.touch_wants_keyboard()
+            && let Some(window) = &self.window
+        {
+            if !horizon_client::typing::show(true) {
+                window.set_ime_allowed(true);
+            }
+        }
+    }
+
+    /// Whether the system keyboard may come up for the text box that has the focus. Title
+    /// screens focus one as they open (the world list's search), and the keyboard would cover
+    /// their buttons, so there it waits for a tap on a box, and a tap elsewhere puts it away.
+    #[cfg(target_os = "android")]
+    pub(super) fn touch_wants_keyboard(&self) -> bool {
+        self.title.is_none() || self.touch_menu.tapped_text == Some(true)
     }
 
     /// Run `f` with the latched Shift/Ctrl held as a keyboard holds them.
@@ -688,18 +814,78 @@ mod tests {
         (x, y)
     }
 
+    fn landing(button: bool) -> Option<Landing> {
+        Some(Landing {
+            button,
+            text: false,
+        })
+    }
+
     #[test]
-    fn tap_presses_and_releases_at_the_finger() {
+    fn tap_clicks_where_the_finger_landed_as_it_lifts() {
         let mut touch = MenuTouch::default();
         let now = Instant::now();
         assert_eq!(
             touch.on_touch(1, TouchPhase::Started, at(10.0, 20.0), now),
-            vec![Intent::Press(at(10.0, 20.0))]
+            vec![Intent::Move(at(10.0, 20.0))]
         );
         assert_eq!(
             touch.on_touch(1, TouchPhase::Ended, at(11.0, 20.0), now),
-            vec![Intent::Release(at(11.0, 20.0))]
+            vec![
+                Intent::Press(at(10.0, 20.0)),
+                Intent::Release(at(10.0, 20.0))
+            ]
         );
+    }
+
+    #[test]
+    fn a_drag_that_starts_on_a_button_clicks_nothing() {
+        let mut touch = MenuTouch::default();
+        let now = Instant::now();
+        touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+        touch.landed = landing(true);
+        for (phase, x) in [(TouchPhase::Moved, 20.0), (TouchPhase::Ended, 40.0)] {
+            assert_eq!(touch.on_touch(1, phase, at(x, 0.0), now), Vec::new());
+        }
+    }
+
+    #[test]
+    fn a_drag_waits_for_the_frame_that_says_what_it_landed_on() {
+        let mut touch = MenuTouch::default();
+        let now = Instant::now();
+        touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+        let moved = touch.on_touch(1, TouchPhase::Moved, at(20.0, 0.0), now);
+        assert_eq!(moved, Vec::new());
+        touch.landed = landing(false);
+        assert_eq!(
+            touch.on_touch(1, TouchPhase::Moved, at(30.0, 0.0), now),
+            vec![Intent::Press(at(0.0, 0.0)), Intent::Move(at(30.0, 0.0))]
+        );
+        assert_eq!(
+            touch.on_touch(1, TouchPhase::Ended, at(31.0, 0.0), now),
+            vec![Intent::Release(at(31.0, 0.0))]
+        );
+    }
+
+    #[test]
+    fn a_drag_quicker_than_a_frame_still_drags_but_presses_no_button() {
+        for button in [false, true] {
+            let mut touch = MenuTouch::default();
+            let now = Instant::now();
+            touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+            touch.on_touch(1, TouchPhase::Moved, at(20.0, 0.0), now);
+            let ended = touch.on_touch(1, TouchPhase::Ended, at(30.0, 0.0), now);
+            assert_eq!(ended, Vec::new());
+            assert_eq!(touch.placed(), Vec::new());
+            touch.landed = landing(button);
+            let drag = vec![
+                Intent::Press(at(0.0, 0.0)),
+                Intent::Move(at(30.0, 0.0)),
+                Intent::Release(at(30.0, 0.0)),
+            ];
+            assert_eq!(touch.placed(), if button { Vec::new() } else { drag });
+            assert_eq!(touch.placed(), Vec::new());
+        }
     }
 
     #[test]
@@ -707,9 +893,10 @@ mod tests {
         let mut touch = MenuTouch::default();
         let now = Instant::now();
         touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+        touch.landed = landing(false);
         assert_eq!(
             touch.on_touch(1, TouchPhase::Moved, at(20.0, 0.0), now),
-            vec![Intent::Move(at(20.0, 0.0))]
+            vec![Intent::Press(at(0.0, 0.0)), Intent::Move(at(20.0, 0.0))]
         );
         // The second finger cancels the press into a scroll gesture; the
         // first finger's later lift clicks nothing.
@@ -782,7 +969,7 @@ mod tests {
         let later = now + Duration::from_millis(350);
         assert_eq!(
             touch.on_touch(2, TouchPhase::Started, at(30.0, 10.0), later),
-            vec![Intent::CancelPress(false)]
+            Vec::new()
         );
         let end = now + Duration::from_millis(400);
         assert!(
@@ -867,12 +1054,20 @@ mod tests {
     fn cancel_and_clear_release_without_clicking() {
         let mut touch = MenuTouch::default();
         let now = Instant::now();
-        touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+        let drag = |touch: &mut MenuTouch| {
+            touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+            touch.landed = landing(false);
+            touch.on_touch(1, TouchPhase::Moved, at(20.0, 0.0), now);
+        };
+        drag(&mut touch);
         assert_eq!(
-            touch.on_touch(1, TouchPhase::Cancelled, at(0.0, 0.0), now),
+            touch.on_touch(1, TouchPhase::Cancelled, at(20.0, 0.0), now),
             vec![Intent::CancelPress(false)]
         );
         touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+        let cancelled = touch.on_touch(1, TouchPhase::Cancelled, at(0.0, 0.0), now);
+        assert_eq!(cancelled, Vec::new());
+        drag(&mut touch);
         assert_eq!(touch.clear(), vec![Intent::CancelPress(false)]);
         assert_eq!(touch.clear(), Vec::new());
     }
@@ -880,6 +1075,7 @@ mod tests {
     #[test]
     fn clear_reports_a_held_right_press_once() {
         let mut touch = MenuTouch {
+            pressed: true,
             press_right: true,
             primary: Some(Finger {
                 id: 1,
