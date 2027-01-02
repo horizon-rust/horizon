@@ -113,6 +113,9 @@ impl<R: RandomSource> LootContext<'_, R> {
     }
 }
 
+/// `SetNameFunction.createResolver`: the function and one text of it. None keeps the text.
+pub type ResolveText<'a> = dyn Fn(&Value, &Value) -> Option<Value> + 'a;
+
 pub(super) struct LootContext<'a, R> {
     pub(super) query: std::rc::Rc<horizon_world::loot::query::LootQuery>,
     pub(super) items: &'a Items,
@@ -146,6 +149,8 @@ pub(super) struct LootContext<'a, R> {
     pub(super) dynamic: &'a [ItemStack],
     /// A command's test of a condition (`LootContextParamSets.COMMAND`): it answers every one.
     pub(super) command: Option<&'a dyn Fn(&Value) -> bool>,
+    /// A command's answer to [`ResolveText`]; other rolls keep the text.
+    pub(super) text: Option<&'a ResolveText<'a>>,
 }
 
 /// `ContextIntProvider.getInt` outside a roll, for `/item modify`.
@@ -358,6 +363,7 @@ impl<'a, R> LootContext<'a, R> {
             keep_empty: false,
             dynamic: &[],
             command: None,
+            text: None,
         }
     }
 }

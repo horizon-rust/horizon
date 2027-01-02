@@ -69,8 +69,10 @@ def cases(cmd, setup):
                      'uuid:[I;9,300,70000,0],name:"N"}}]}'):
         ops += fills(f'{{type:"modify_contents",component:"bundle_contents",modifier:{function}}}', 'bundle_contents',
                      item=bundle)
-    ops += fills(f'{{type:"set_contents",component:"bundle_contents",entries:[{{type:"item",name:"stone",'
-                 f'modifier:{data}}}]}}', 'bundle_contents', item='bundle')
+    stone = f'{{type:"item",name:"stone",modifier:{data}}}'
+    for entry in (stone, f'{{type:"loot_table",value:{{pools:[{{rolls:1,entries:[{stone}]}}]}}}}'):
+        ops += fills(f'{{type:"set_contents",component:"bundle_contents",entries:[{entry}]}}', 'bundle_contents',
+                     item='bundle')
     # A source that is in another dimension than the command, which looks for other entities in its own.
     for text in (*texts[:1], *texts[4:6], texts[7], texts[12]):
         ops += fills(f'{{type:"set_name",entity:"this",name:{text}}}', 'custom_name', at=' in the_nether')

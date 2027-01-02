@@ -43,7 +43,7 @@ pub use consumable::{parse_consumable, parse_consume_effect, parse_death_effects
 use loader::{load_instruments, load_songs};
 use loot::{custom_data_tags, split_stack};
 pub(crate) use loot_eval::effect_chance;
-use loot_eval::{BLOCK_STATE, LootContext, NESTED_ROLLS};
+use loot_eval::{BLOCK_STATE, LootContext, NESTED_ROLLS, ResolveText};
 pub use loot_eval::{int_provider, int_provider_with};
 #[cfg(test)]
 use loot_modifiers::mod_function;

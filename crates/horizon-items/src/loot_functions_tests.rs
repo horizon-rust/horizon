@@ -1,6 +1,7 @@
 //! The functions the items engine leaves to the world's loot engine, against what vanilla
 //! 26.4.1's `/loot` gave with them; tools/test_items_loot_functions_parity.py runs both games.
 use crate::items::{ItemStack, Items, has_pending_map, take_pending_map};
+use horizon_core::nbt::Tag;
 use horizon_core::random::{LegacyRandom, RandomSource};
 use horizon_world::loot::{LootData, PackOverlay};
 use serde_json::{Value, json};
@@ -190,7 +191,13 @@ fn a_function_runs_on_a_stack_without_a_table() {
         ),
     ] {
         let mut beef = ItemStack::new("minecraft:beef", 5);
-        items.run_modifier_function(&function, &mut beef, &mut LegacyRandom::new(1), &|_| false);
+        items.run_modifier_function(
+            &function,
+            &mut beef,
+            &mut LegacyRandom::new(1),
+            &|_| false,
+            &|_, _| None,
+        );
         assert_eq!(Some(beef), stack(want), "{function}");
     }
 }
@@ -214,9 +221,50 @@ fn a_function_inside_a_commands_function_asks_the_command() {
             &mut bundle,
             &mut LegacyRandom::new(1),
             &|_| holds,
+            &|_, _| None,
         );
         let count = bundle.data().unwrap().bundle_contents[0].count;
         assert_eq!(count, want, "{modifier} {holds}");
+    }
+}
+
+/// `SetNameFunction.run` and `SetLoreFunction.run` resolve their text each time they run.
+#[test]
+fn a_function_inside_a_commands_function_resolves_its_text_for_each_stack() {
+    let (items, _loot) = loaded("nested-text", "beef", json!([]));
+    let named = json!([
+        {"type": "minecraft:set_name", "entity": "this", "name": "a"},
+        {"type": "minecraft:set_lore", "entity": "this", "mode": "append", "lore": ["b"]},
+        {"type": "minecraft:filtered", "item_filter": {"items": "minecraft:dirt"},
+            "on_pass": {"type": "minecraft:set_name", "entity": "this", "name": "unused"}}]);
+    let mut bundle = ItemStack::new("minecraft:bundle", 1);
+    bundle.data_mut().bundle_contents = vec![ItemStack::new("minecraft:stone", 1); 2];
+    let asked = std::cell::RefCell::new(Vec::new());
+    items.run_modifier_function(
+        &json!({"type": "minecraft:modify_contents",
+            "component": "minecraft:bundle_contents", "modifier": named}),
+        &mut bundle,
+        &mut LegacyRandom::new(1),
+        &|_| true,
+        &|_, text| {
+            let mut asked = asked.borrow_mut();
+            asked.push(text.clone());
+            Some(json!(asked.len().to_string()))
+        },
+    );
+    assert_eq!(
+        *asked.borrow(),
+        [json!("a"), json!("b"), json!("a"), json!("b")]
+    );
+    let held = &bundle.data().unwrap().bundle_contents;
+    for (stack, (name, line)) in held.iter().zip([("1", "2"), ("3", "4")]) {
+        let data = stack.data().unwrap();
+        assert_eq!(
+            data.other("minecraft:custom_name"),
+            Some(&Tag::String(name.into()))
+        );
+        let lines = Tag::List(vec![Tag::String(line.into())]);
+        assert_eq!(data.other("minecraft:lore"), Some(&lines));
     }
 }
 

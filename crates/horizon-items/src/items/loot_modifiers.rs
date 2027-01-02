@@ -232,12 +232,13 @@ impl<R: RandomSource> LootContext<'_, R> {
                     stack.count = count.max(0) as u32;
                 }
                 // SetNameFunction.run: the component the target names
-                // (custom_name by default), set as a chest's roll sets it. As in
-                // the main loot engine, an `entity` resolver is not modelled.
+                // (custom_name by default), set as a chest's roll sets it.
                 "minecraft:set_name" if !f["name"].is_null() => {
                     let target = f["target"].as_str().unwrap_or("custom_name");
                     let id = format!("minecraft:{target}");
-                    stack.data_mut().set_loot_name(&id, &f["name"]);
+                    let resolved = self.text.and_then(|text| text(f, &f["name"]));
+                    let name = resolved.as_ref().unwrap_or(&f["name"]);
+                    stack.data_mut().set_loot_name(&id, name);
                     stack.tidy();
                 }
                 // SetAttributesFunction: each modifier's slot is picked
@@ -749,6 +750,16 @@ impl<R: RandomSource> LootContext<'_, R> {
                             kind, data, ctx, stack, self.items,
                         );
                     });
+                }
+                "minecraft:set_lore" if self.text.is_some() => {
+                    let mut resolved = f.clone();
+                    let lines = resolved["lore"].as_array_mut();
+                    for line in lines.into_iter().flatten() {
+                        if let Some(text) = self.text.and_then(|text| text(f, line)) {
+                            *line = text;
+                        }
+                    }
+                    self.shared_function(&resolved, stack, map, random);
                 }
                 // Every other vanilla function is the world's loot engine's.
                 _ => self.shared_function(f, stack, map, random),
