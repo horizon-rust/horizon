@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::connection_group", "handle:LevelRef::set_connection_group", "method:BlockAndTintGetter::connection_group"]
+why = "Blocks with identical states can belong to distinct multiblocks. Publish an opaque number per loaded position on the server, read it on either side or in a face picker, and opt a connected-texture rule into matching it."
+migrate = "Additive. Existing rules need no change; custom BlockAndTintGetter implementations default to no group. Use horizon.connectGroup=true to require two present, equal groups in addition to the normal join."

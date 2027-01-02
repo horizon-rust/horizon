@@ -112,6 +112,12 @@ impl ColorResolverRegistry {
 /// fluid and the light of an unloaded chunk. Block entities are snapshotted into the region for
 /// [`BlockAndTintGetter::model_data`].
 pub trait BlockAndTintGetter {
+    /// The connection group the server published at `pos` in this mesh snapshot.
+    /// No group outside the region, on an unsupported connection or where none was set.
+    /// To join two blocks, require `Some` on both: two absent groups never join.
+    fn connection_group(&self, _pos: [i32; 3]) -> Option<u64> {
+        None
+    }
     /// `BlockGetter.getBlockState`: the state at `pos`.
     fn block_state(&self, pos: [i32; 3]) -> BlockState;
     /// `BlockGetter.getFluidState`: the fluid at `pos`, the empty fluid where there is none.

@@ -687,6 +687,8 @@ pub(super) struct Remote {
     pub(super) entities_left: bool,
     /// The other levels' worlds the server opened on `horizon:levels` (`viewed_worlds`).
     pub(in crate::game) viewed: super::viewed_worlds::ViewedWorlds,
+    /// Shared by the player's own and all viewed levels, including across a world swap.
+    pub(in crate::game) group_budget: horizon_client::world::GroupBudget,
     /// The level's hashed seed (login, respawn): the folder of its kept chunks
     /// (`server_terrain::level_dir`).
     pub(super) hashed_seed: i64,

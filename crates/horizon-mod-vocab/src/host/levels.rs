@@ -213,6 +213,12 @@ pub trait LevelsBackend {
     /// Reads parked server levels and the current client level without loading chunks.
     #[access(WorldOnly)]
     fn level_block_floor_height(&self, level: LevelRef, pos: [i32; 3]) -> Option<f64>;
+    /// Side: both.
+    /// The resident connection group at this block, including tentative writes on the
+    /// server. Reads a parked level or a viewed client level too. None if absent, stale,
+    /// unloaded, outside build height or not synchronized. Never loads a chunk.
+    #[access(WorldOnly)]
+    fn level_connection_group(&self, level: LevelRef, pos: [i32; 3]) -> Option<u64>;
     /// Side: server.
     /// The biome id selected by `LevelReader.getBiome` and this level's biome zoom.
     /// Reads an active or parked server level. None for a
@@ -2600,6 +2606,20 @@ pub trait LevelsBackendMut {
     /// once per column. Outside a transaction they run immediately.
     #[access(WorldOnly)]
     fn level_set_biome(&mut self, level: LevelRef, pos: [i32; 3], biome: &str) -> bool;
+    /// Side: server.
+    /// Publish an opaque connection group for this block, or clear it with None. All u64
+    /// values, including zero, are valid. A different stored state or unloading the chunk
+    /// clears it; it is not saved. A transaction exposes the tentative value to reads,
+    /// restores it silently on abort and publishes only at the outer commit.
+    /// False for no change, a stale, parked, client or unavailable position, air, or
+    /// adding a new entry past 4,096 per chunk. Never loads a chunk.
+    #[access(WorldOnly)]
+    fn level_set_connection_group(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        group: Option<u64>,
+    ) -> bool;
     /// Side: server.
     /// Set the biome of every 4x4x4 cell that holds a block of the half-open box `min <= pos < max`
     /// to `biome` (`minecraft:plains`), as `/fillbiome` does, and return how many cells changed.

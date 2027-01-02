@@ -1209,6 +1209,8 @@ pub struct Chunk {
     /// from here, and a cell without an entry emits its state's own light. Asked on the thread that
     /// owns the level, dropped with the chunk, never saved.
     pub dynamic_emission: crate::fast_hash::FxHashMap<u32, u8>,
+    /// Optional per-cell connection groups; shared by mesh snapshots, not saved.
+    pub(crate) groups: Option<Arc<crate::world::connection_groups::ColumnGroups>>,
     /// The chunk came in holding a `dynamic_light` state and its cells are not asked yet: no light
     /// job reads it until they are (`streaming::light_region_ready`).
     pub dynamic_pending: bool,
@@ -1346,6 +1348,7 @@ impl Chunk {
             container_stack_limits: Default::default(),
             entities: Vec::new(),
             dynamic_emission: Default::default(),
+            groups: None,
             dynamic_pending: false,
         }
     }
@@ -1513,6 +1516,9 @@ impl Chunk {
         // `Heightmap.update`: a write two or more below a map's height can't
         // move it. Any other change rebuilds that map on the next read.
         if previous != v {
+            if self.groups.is_some() {
+                self.clear_group(x, y, z);
+            }
             // A part's answer was for the state the cell held.
             if !self.dynamic_emission.is_empty() {
                 self.dynamic_emission.remove(&((s as u32) << 12 | i as u32));
@@ -1526,6 +1532,9 @@ impl Chunk {
     /// Section `s`'s block states replaced whole (a bulk edit): its storage
     /// compacted, and the heightmaps built again on their next read.
     pub fn replace_blocks(&mut self, s: usize, values: &[u32; 4096]) {
+        if self.groups.is_some() {
+            self.replace_section_groups(s, values);
+        }
         // The parts' answers of the cells whose state changes go with it.
         let old = &self.sections[s];
         self.dynamic_emission.retain(|&cell, _| {

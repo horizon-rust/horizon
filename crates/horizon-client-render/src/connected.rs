@@ -515,6 +515,33 @@ impl ConnectedTextures {
         neighbour: impl Fn([i32; 3]) -> u32,
         biome: impl Fn() -> Option<&'b str>,
         texture: impl Fn() -> Option<Axes>,
+        overlay: impl FnMut(Overlay),
+    ) -> Pick {
+        self.pick_with_groups(
+            state,
+            layer,
+            face,
+            pos,
+            neighbour,
+            |_| None,
+            biome,
+            texture,
+            overlay,
+        )
+    }
+
+    /// As [`Self::pick`], with the immutable mesh region's group lookup at absolute positions.
+    /// Neither the source nor the neighbour is queried for rules that did not opt in.
+    pub fn pick_with_groups<'b>(
+        &self,
+        state: u32,
+        layer: u16,
+        face: Face,
+        pos: [i32; 3],
+        neighbour: impl Fn([i32; 3]) -> u32,
+        group: impl Fn([i32; 3]) -> Option<u64>,
+        biome: impl Fn() -> Option<&'b str>,
+        texture: impl Fn() -> Option<Axes>,
         mut overlay: impl FnMut(Overlay),
     ) -> Pick {
         let (mut by_state, mut by_layer) = (
@@ -553,6 +580,7 @@ impl ConnectedTextures {
                     face,
                     pos,
                     &neighbour,
+                    &group,
                     &biome,
                     &texture,
                     &mut overlay,
@@ -591,6 +619,7 @@ impl ConnectedTextures {
                         face,
                         pos,
                         &neighbour,
+                        &group,
                         &biome,
                         &texture,
                         &mut overlay,
@@ -615,6 +644,7 @@ impl ConnectedTextures {
         face: Face,
         pos: [i32; 3],
         neighbour: &impl Fn([i32; 3]) -> u32,
+        group: &impl Fn([i32; 3]) -> Option<u64>,
         biome: &impl Fn() -> Option<&'b str>,
         texture: &impl Fn() -> Option<Axes>,
         overlay: &mut impl FnMut(Overlay),
@@ -634,6 +664,7 @@ impl ConnectedTextures {
         }
         let info = self.states.get(state as usize).copied().unwrap_or_default();
         let join = &r.overlay;
+        let own_group = rule.connect_group.then(|| group(pos)).flatten();
         let joins = |offset: [i32; 3]| {
             let other = neighbour(offset);
             let block_joins = if join.listed || join.any() {
@@ -657,6 +688,12 @@ impl ConnectedTextures {
                 }
             };
             if !block_joins {
+                return false;
+            }
+            if rule.connect_group
+                && (own_group.is_none()
+                    || own_group != group(std::array::from_fn(|i| pos[i] + offset[i])))
+            {
                 return false;
             }
             match &rule.connect_height {
@@ -878,6 +915,36 @@ mod tests {
     }
 
     const GLASS: &str = "matchBlocks=glass\nmethod=ctm\ntiles=0-46";
+
+    #[test]
+    fn connection_group_requires_two_present_equal_values_and_the_normal_join() {
+        let pick = |rule: &str, a, b, state| {
+            let ctm = world(&[("glass.properties", rule)]);
+            ctm.pick_with_groups(
+                1,
+                3,
+                Face::North,
+                [16, -1, 7],
+                |o| if o == [-1, 0, 0] { state } else { 0 },
+                |p| match p {
+                    [16, -1, 7] => a,
+                    [15, -1, 7] => b,
+                    _ => None,
+                },
+                || None,
+                || None,
+                |_| {},
+            )
+        };
+        let rule = format!("{GLASS}\nhorizon.connectGroup=true");
+        assert_eq!(pick(&rule, Some(0), Some(0), 1), tile(1001));
+        assert_eq!(pick(&rule, Some(0), Some(0), 2), tile(1000));
+        assert_eq!(pick(&rule, Some(0), Some(u64::MAX), 1), tile(1000));
+        assert_eq!(pick(&rule, Some(0), None, 1), tile(1000));
+        assert_eq!(pick(&rule, None, Some(0), 1), tile(1000));
+        assert_eq!(pick(&rule, None, None, 1), tile(1000));
+        assert_eq!(pick(GLASS, Some(0), Some(1), 1), tile(1001));
+    }
 
     #[test]
     fn glass_joins_its_neighbours() {

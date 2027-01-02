@@ -4460,6 +4460,61 @@ fn a_passage_makes_the_hub_record_the_chunks_it_sends() {
     assert_eq!(got, expected);
 }
 
+#[test]
+fn connection_groups_follow_chunks_and_updates_only_for_negotiated_holders() {
+    use crate::lan::Out;
+    use horizon_protocol::connection_groups as groups;
+    use horizon_world::registry::BlockStateId;
+    let (mut hub, negotiated) = hub_with_a_guest();
+    let legacy = add_broadcast_test_guest(&mut hub, 2);
+    hub.guests.update(0, |g| g.sender.connection_groups = true);
+    let mut world = floor_at(1);
+    let pos = [2, 63, 3];
+    assert!(world.store_connection_group(pos, Some(7)));
+    world.block_log = Some(Vec::new());
+    let read = |rx: &std::sync::mpsc::Receiver<Out>| {
+        terrain_view_tests::drain(rx)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                C::CustomPayload(p) if p.channel == groups::CHANNEL => {
+                    let (key, table) = groups::decode(&p.data).unwrap();
+                    assert_eq!(key, (0, 0));
+                    Some(("groups", Some(table)))
+                }
+                C::LevelChunkWithLight(c) if c.x == 0 && c.z == 0 => Some(("chunk", None)),
+                C::BlockUpdate(b) if b.pos == pos => Some(("block", None)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    send_chunks(&mut hub, &mut world);
+    let chunk = || ("chunk", None);
+    let snapshot = |group| ("groups", Some([((63 << 8) | 50, (1, group))].into()));
+    assert_eq!(read(&negotiated), [chunk(), snapshot(7)]);
+    assert_eq!(read(&legacy), [chunk()]);
+
+    for group in [8, 9] {
+        assert!(world.store_connection_group(pos, Some(group)));
+        world.publish_connection_group(pos);
+    }
+    hub.broadcast_block_changes(&mut world);
+    assert_eq!(read(&negotiated), [snapshot(9)]);
+    assert!(read(&legacy).is_empty());
+
+    world.bulk_log.insert((0, 0));
+    hub.broadcast_block_changes(&mut world);
+    assert_eq!(read(&negotiated), [chunk(), snapshot(9)]);
+    assert_eq!(read(&legacy), [chunk()]);
+
+    world.set(2, 63, 3, BlockStateId(0)).unwrap();
+    hub.broadcast_block_changes(&mut world);
+    assert_eq!(
+        read(&negotiated),
+        [("block", None), ("groups", Some(groups::Groups::new()))]
+    );
+    assert_eq!(read(&legacy), [("block", None)]);
+}
+
 /// #26733: a miss is answered once for each reference sent, with its hash.
 #[test]
 fn a_chunk_miss_is_taken_once_for_its_reference() {

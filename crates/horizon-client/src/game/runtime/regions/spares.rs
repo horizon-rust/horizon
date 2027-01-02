@@ -164,6 +164,7 @@ impl Spares {
         game.streaming.forced.clear();
         game.streaming.compact_forced.clear();
         game.world.block_log_held.clear();
+        game.world.connection_group_log.clear();
         game.sculk.swap_level(&mut Default::default());
         game.clear_client_particles();
         game.ordered = Default::default();

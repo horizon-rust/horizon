@@ -532,6 +532,13 @@ impl Hub {
                 .iter()
                 .map(|&i| g.chunk_queue[i])
                 .chain(far.iter().map(|&i| g.far_queue[i]));
+            let groups: Vec<_> = if g.sender.connection_groups {
+                keys.clone()
+                    .filter_map(|key| self.group_packet(g.conn, world, key, false))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let overlays = self.terrain_overlays(g.conn, world, keys);
             let protected = self.terrain_protected(g.conn, &g.dimension);
             let batch = self.tag_chunks(i, batch, chunks, &hashes, world, &protos);
@@ -585,6 +592,9 @@ impl Hub {
                 }
                 if !overlays.is_empty() {
                     g.sender.send_many(overlays);
+                }
+                if !groups.is_empty() {
+                    g.sender.send_many(groups);
                 }
                 if watching {
                     // ChunkMap.markChunkPendingToSend, then PlayerChunkSender.sendChunk's end:

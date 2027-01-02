@@ -95,7 +95,7 @@ fn uses_registered_payload_codec(channel: &str, play: bool, clientbound: bool) -
         crate::player_displacement::CHANNEL => play,
         crate::custom_book::CHANNEL => play || clientbound,
         // Configuration both ways (the capability), play clientbound only.
-        crate::viewed_levels::CHANNEL => !play || clientbound,
+        crate::viewed_levels::CHANNEL | crate::connection_groups::CHANNEL => !play || clientbound,
         _ => false,
     }
 }
@@ -152,7 +152,23 @@ impl<const CLIENTBOUND: bool, const PLAY: bool> PayloadCodec<CLIENTBOUND, PLAY> 
         {
             return Err(Error::new("invalid custom-book capability version"));
         }
-        if PLAY && !CLIENTBOUND && channel == crate::viewed_levels::CHANNEL {
+        if channel == crate::connection_groups::CHANNEL {
+            let limit = if PLAY {
+                crate::connection_groups::MAX_BYTES
+            } else {
+                2
+            };
+            if body.len() > limit {
+                return Err(Error::payload_too_large(channel, body.len(), limit));
+            }
+        }
+        if PLAY
+            && !CLIENTBOUND
+            && matches!(
+                channel,
+                crate::viewed_levels::CHANNEL | crate::connection_groups::CHANNEL
+            )
+        {
             return Err(Error::new(format!("{channel} is clientbound only in play")));
         }
         // Configuration and play both ways keep the serverbound custom payload cap for
@@ -277,6 +293,7 @@ mod tests {
             ("horizon:recipe_transfer", [false, false, true, true]),
             ("horizon:recipe_book_settings", [false, true, true, true]),
             ("horizon:levels", [true, true, false, true]),
+            ("horizon:connection_groups", [true, true, false, true]),
         ] {
             for ((play, clientbound), registered) in
                 [(false, false), (false, true), (true, false), (true, true)]
@@ -407,6 +424,30 @@ mod tests {
         .unwrap_err();
         assert!(error.0.contains("must be empty"));
         assert!(error.payload_limit().is_none());
+    }
+
+    #[test]
+    fn connection_groups_refuse_wrong_direction_and_oversize_before_dispatch() {
+        use crate::connection_groups::{ANSWER, CHANNEL, MAX_BYTES};
+        let mut body = Writer::new();
+        body.string(CHANNEL);
+        body.bytes(&ANSWER);
+        assert!(is_reserved_channel(CHANNEL));
+        assert!(
+            configuration::Serverbound::decode(
+                ids::configuration::serverbound::CUSTOM_PAYLOAD,
+                &body.data
+            )
+            .is_ok()
+        );
+        assert!(
+            play::Serverbound::decode(ids::play::serverbound::CUSTOM_PAYLOAD, &body.data).is_err()
+        );
+        body.data
+            .extend(std::iter::repeat_n(0, MAX_BYTES + 1 - ANSWER.len()));
+        assert!(
+            play::Clientbound::decode(ids::play::clientbound::CUSTOM_PAYLOAD, &body.data).is_err()
+        );
     }
 
     #[test]

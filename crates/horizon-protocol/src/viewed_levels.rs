@@ -461,13 +461,17 @@ fn head(kind: u8, level: Level) -> Writer {
 /// that its play clientbound codec does not read exactly.
 fn check_level_scoped(id: i32, body: &[u8], revision: u8) -> Result<(), ViewedLevelsError> {
     let sound = revision >= REVISION_3 && SOUNDS.contains(&id);
-    if !LEVEL_SCOPED.contains(&id) && !sound {
+    // A group table is scoped like its column. Never admit arbitrary plugin messages
+    // (especially another levels run); the receiver also checks the negotiated capability.
+    let groups = revision >= REVISION_4 && id == id::CUSTOM_PAYLOAD;
+    if !LEVEL_SCOPED.contains(&id) && !sound && !groups {
         return Err(ViewedLevelsError::NotLevelScoped(id));
     }
     let scoped =
         match Clientbound::decode(id, body).map_err(|_| ViewedLevelsError::MalformedPacket(id))? {
             Clientbound::GameEvent(e) => WEATHER_EVENTS.contains(&e.event),
             Clientbound::LevelEvent(e) => !e.global,
+            Clientbound::CustomPayload(p) => p.channel == crate::connection_groups::CHANNEL,
             _ => true,
         };
     if scoped {
@@ -611,6 +615,31 @@ mod tests {
                 Some(ViewedLevelsError::NotLevelScoped(packet_id))
             );
         }
+    }
+
+    #[test]
+    fn connection_groups_are_the_only_custom_payload_scoped_to_a_bound_level() {
+        let level = Level::Bound { slot: 2, epoch: 5 };
+        let groups = crate::connection_groups::packet((2, -3), &Default::default());
+        let wrapped = received(&Run::new(level, &groups).unwrap().finish());
+        let Message::Run { packets, .. } = Message::decode_in(&wrapped.data, REVISION_4).unwrap()
+        else {
+            panic!("expected run");
+        };
+        let (id, body) = packets[0];
+        assert_eq!(Clientbound::decode(id, body).unwrap().encode(), groups);
+        let other = Clientbound::CustomPayload(CustomPayload {
+            channel: crate::menu_extra::CHANNEL.into(),
+            data: Vec::new(),
+        });
+        assert!(matches!(
+            Run::new(level, &other.encode()),
+            Err(ViewedLevelsError::NotLevelScoped(_))
+        ));
+        assert_eq!(
+            check_level_scoped(id, body, REVISION_3),
+            Err(ViewedLevelsError::NotLevelScoped(id))
+        );
     }
 
     #[test]

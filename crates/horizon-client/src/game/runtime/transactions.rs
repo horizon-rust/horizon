@@ -135,6 +135,8 @@ pub(super) struct Level {
     saved_pots: HashMap<Pos, Option<horizon_core::nbt::Tag>>,
     /// Each block's state before this transaction first wrote it.
     blocks: HashMap<Pos, BlockStateId>,
+    /// First group before either a group edit or a staged state replacement, by stored cell.
+    groups: HashMap<Pos, Option<u64>>,
     /// Composter-local random streams before this depth first evaluated their layers.
     composter_randoms: ComposterRandoms,
     /// Each quart cell before this transaction first wrote it.
@@ -794,6 +796,9 @@ impl Game<'_> {
                     for (pos, state) in level.blocks {
                         self.transactions[idx].blocks.entry(pos).or_insert(state);
                     }
+                    for (pos, group) in std::mem::take(&mut level.groups) {
+                        self.transactions[idx].groups.entry(pos).or_insert(group);
+                    }
                     for (pos, biome) in level.biomes {
                         self.transactions[idx].biomes.entry(pos).or_insert(biome);
                     }
@@ -872,6 +877,7 @@ impl Game<'_> {
                             game.commit_independent_blocks(
                                 dimension,
                                 independent_blocks,
+                                level.groups,
                                 removed_block_entities,
                                 independent_after,
                                 block_entities,
@@ -1038,6 +1044,22 @@ impl Game<'_> {
             level.surviving_chunks.insert((pos[0] >> 4, pos[2] >> 4));
             if replaced {
                 level.unjournaled_blocks.insert((pos[0], pos[1], pos[2]));
+            }
+        }
+        // Groups belong to a state, even across a property-only replacement. An immediate
+        // write that survives abort must not inherit the previous state's group on rollback.
+        if before != after {
+            let (x, z) = self.world.stored_column(pos[0], pos[2]);
+            let mut cleared = false;
+            for level in self.transactions.iter_mut() {
+                if level.dimension == Some(dim) {
+                    cleared |= level.groups.remove(&(x, pos[1], z)).flatten().is_some();
+                }
+            }
+            // The tentative edit may already have cleared the cell, so this write alone
+            // would otherwise fail to tell clients that its old group is gone.
+            if cleared {
+                self.world.publish_connection_group(pos);
             }
         }
         // A snapshot taken before this replacement belongs to the dead pot. Drop it from
@@ -1462,6 +1484,20 @@ impl Game<'_> {
         (delivered, if crafted { delivered } else { 0 })
     }
 
+    pub(super) fn journal_connection_group(&mut self, pos: [i32; 3], group: Option<u64>) -> bool {
+        let old = self.world.connection_group(pos);
+        if old == group || !self.world.store_connection_group(pos, group) {
+            return false;
+        }
+        if let Some(level) = entities::open_in(&mut self.transactions, self.dim) {
+            let (x, z) = self.world.stored_column(pos[0], pos[2]);
+            level.groups.entry((x, pos[1], z)).or_insert(old);
+        } else {
+            self.world.publish_connection_group(pos);
+        }
+        true
+    }
+
     /// Sets the block at `pos` to `state`. In a transaction, stored only, keeping the old
     /// state, and set with its updates at the root commit; otherwise at once
     /// (`Level.setBlock`).
@@ -1484,8 +1520,13 @@ impl Game<'_> {
         };
         let key = (pos[0], pos[1], pos[2]);
         let old = self.world.block(pos[0], pos[1], pos[2]);
+        let old_group = self.world.connection_group(pos);
         if !self.world.set_stored(pos[0], pos[1], pos[2], state) {
             return false;
+        }
+        if old != state && old_group.is_some() {
+            let (x, z) = self.world.stored_column(pos[0], pos[2]);
+            level.groups.entry((x, pos[1], z)).or_insert(old_group);
         }
         level.blocks.entry(key).or_insert(old);
         level.after.push(After::Block(key, flags));
@@ -1743,6 +1784,7 @@ impl Game<'_> {
         self.register_made_maps(level.maps);
         self.commit_block_effects(
             &level.blocks,
+            level.groups,
             &level.removed_block_entities,
             &level.block_entities,
             level.after,
@@ -1766,6 +1808,7 @@ impl Game<'_> {
         &mut self,
         dimension: Option<super::Dim>,
         blocks: HashMap<Pos, BlockStateId>,
+        groups: HashMap<Pos, Option<u64>>,
         removed_block_entities: std::collections::HashSet<Pos>,
         after: Vec<After>,
         block_entities: HashMap<Pos, Kept>,
@@ -1778,7 +1821,13 @@ impl Game<'_> {
             );
             return;
         }
-        self.commit_block_effects(&blocks, &removed_block_entities, &block_entities, after);
+        self.commit_block_effects(
+            &blocks,
+            groups,
+            &removed_block_entities,
+            &block_entities,
+            after,
+        );
         self.commit_block_entities(dimension, block_entities);
     }
     /// What a commit tells the world for its block writes and notices, each storage once,
@@ -1787,6 +1836,7 @@ impl Game<'_> {
     fn commit_block_effects(
         &mut self,
         blocks: &HashMap<Pos, BlockStateId>,
+        groups: HashMap<Pos, Option<u64>>,
         removed_block_entities: &std::collections::HashSet<Pos>,
         block_entities: &HashMap<Pos, Kept>,
         after: Vec<After>,
@@ -1824,13 +1874,29 @@ impl Game<'_> {
                         self.restore_removed_block_entity(pos, kept);
                     }
                     if now != was {
-                        // The stored state back, so the one real write sees the change.
+                        // Rewinding the state for the one real write must not consume
+                        // a group the mod published *after* its staged replacement.
+                        let at = [pos.0, pos.1, pos.2];
+                        let group = self.world.connection_group(at);
                         self.world.set_stored(pos.0, pos.1, pos.2, was);
-                        let _ = self.level_set_with_flags([pos.0, pos.1, pos.2], now, flags);
+                        let _ = self.level_set_with_flags(at, now, flags);
+                        if group.is_some()
+                            && self.world.block(pos.0, pos.1, pos.2) == now
+                            && self.world.connection_group(at).is_none()
+                        {
+                            self.world.store_connection_group(at, group);
+                            // The client must rebind even an equal number to the new state.
+                            self.world.publish_connection_group(at);
+                        }
                     }
                 }
                 After::Biome(key) if !biome_columns.insert(key) => {}
                 after => self.run_after(after),
+            }
+        }
+        for ((x, y, z), old) in groups {
+            if self.world.connection_group([x, y, z]) != old {
+                self.world.publish_connection_group([x, y, z]);
             }
         }
     }
@@ -2010,6 +2076,18 @@ impl Game<'_> {
         }
         for (pos, state) in level.blocks {
             self.world.set_stored(pos.0, pos.1, pos.2, state);
+        }
+        // Free newly occupied cells first. At the per-column limit a transaction can
+        // move a group to a different cell; restoration cannot depend on hash order.
+        for (&(x, y, z), group) in &level.groups {
+            if group.is_none() {
+                self.world.store_connection_group([x, y, z], None);
+            }
+        }
+        for ((x, y, z), group) in level.groups {
+            if group.is_some() {
+                self.world.store_connection_group([x, y, z], group);
+            }
         }
         for (chunk, randoms) in level.composter_randoms {
             self.transactions

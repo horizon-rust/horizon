@@ -112,6 +112,14 @@ Summary: 51 rows; 42 work, 7 partly (OptiFine/EMF entity models, random entity t
 emissive textures, CIT, GUI sprite scaling, core shaders), 1 no (villager hats), 1 doesn't apply. Every vanilla loader in the list above
 reads the pack; what is left is villager hats, the GUI scaling types and the core shaders, plus the OptiFine-format extras.
 
+### Connected textures by multiblock
+
+Add `horizon.connectGroup=true` to an OptiFine CTM rule to require that the block and each neighbour it
+would join have the same server-published connection group. Missing groups never match, even on two
+otherwise identical blocks. Without the option (or with `false`), joins are unchanged. This is a Horizon
+extension; see [connection groups](modding/src/how-to/client/connected-textures.md#parts-with-the-same-state-but-different-owners)
+for the mod API, limits and a horizontal rule.
+
 ## Gaps and their work
 
 | Gap | Size | Where |

@@ -156,9 +156,21 @@ mod tests {
         let reason =
             |d: cfg::Disconnect| horizon_protocol::text::plain(&d.reason, &Default::default());
         let mut asked = None;
+        let mut asked_groups = false;
         loop {
             let (id, body) = c.recv().unwrap();
             match cfg::Clientbound::decode(id, &body).unwrap() {
+                cfg::Clientbound::CustomPayload(p)
+                    if p.channel == horizon_protocol::connection_groups::CHANNEL =>
+                {
+                    use horizon_protocol::connection_groups::{ANSWER, CHANNEL, QUERY};
+                    assert!(!asked_groups);
+                    asked_groups = true;
+                    assert_eq!(p.data, QUERY);
+                    if answer.is_some() {
+                        c.send(&payload(CHANNEL, ANSWER.to_vec())).unwrap();
+                    }
+                }
                 cfg::Clientbound::CustomPayload(p) if p.channel == menu_extra::CHANNEL => {
                     asked = Some(p.data);
                     if let Some(data) = answer {
@@ -193,6 +205,8 @@ mod tests {
         while Instant::now() < deadline {
             for receipt in lan.poll() {
                 if let (NetEvent::Joined(j), _) = receipt.into_parts() {
+                    assert_eq!(asked_groups, brand == "horizon");
+                    assert_eq!(j.sender.connection_groups, asked_groups && answer.is_some());
                     return Joined {
                         asked,
                         kept: Ok(j.sender.menu_extra_rev),

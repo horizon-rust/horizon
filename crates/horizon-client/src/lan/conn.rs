@@ -289,6 +289,8 @@ pub struct PlayerSender {
     /// The `horizon:menu_extra` payload layout the client reads: its revision answer,
     /// 0 for one that did not answer (the legacy layout, a menu of a block only).
     pub menu_extra_rev: u8,
+    /// Agreed to receive this revision's `horizon:connection_groups` column snapshots.
+    pub connection_groups: bool,
     /// The chunks its client keeps (`chunk_ref`); none when it is sent every chunk in full.
     pub chunk_holds: Option<Arc<super::chunk_ref::Holds>>,
     /// The play packets sent and received, by id, while a mod counts them; shared with the

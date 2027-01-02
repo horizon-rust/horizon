@@ -120,7 +120,75 @@ impl Hub {
         }
     }
 
+    /// The group snapshot is separate from cached chunk bytes and any chunk references.
+    /// A projected terrain view must not disclose the positions or states of hidden blocks.
+    pub(in crate::lan) fn group_packet(
+        &self,
+        conn: u32,
+        world: &World,
+        key: (i32, i32),
+        send_empty: bool,
+    ) -> Option<Vec<u8>> {
+        use horizon_protocol::connection_groups::{Groups, packet};
+        let chunk = world.chunks.get(&key)?;
+        let key = (chunk.x, chunk.z);
+        let Some(groups) = chunk.connection_groups() else {
+            return send_empty.then(|| packet(key, &Groups::new()));
+        };
+        if self.terrain_active() {
+            let terrain = self.lan.shared.terrain.read();
+            if let Some((view, rules)) = terrain.view(conn, &self.config.dimension) {
+                let visible: Groups = groups
+                    .iter()
+                    .filter_map(|(&p, &(state, group))| {
+                        let pos = (
+                            (key.0 << 4) | (p & 15),
+                            p >> 8,
+                            (key.1 << 4) | (p >> 4 & 15),
+                        );
+                        (view.state(world, rules, pos, state) == state)
+                            .then_some((p, (state, group)))
+                    })
+                    .collect();
+                return (send_empty || !visible.is_empty()).then(|| packet(key, &visible));
+            }
+        }
+        Some(packet(key, groups))
+    }
+
     pub(in crate::lan) fn broadcast_block_changes(&mut self, world: &mut World) {
+        self.broadcast_block_updates(world);
+        if world.connection_group_log.is_empty() {
+            return;
+        }
+        // The entire column once per broadcast, after *all* its block updates. Only sent
+        // columns need updates: a new watcher receives a fresh table with its batch.
+        let mut keys: Vec<_> = world.connection_group_log.drain().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let mut ordinary: Vec<_> = self.holders(key).collect();
+            ordinary.retain(|&(i, level)| {
+                let g = &self.guests[i];
+                if !g.sender.connection_groups || matches!(level, Some(Level::Index(_))) {
+                    return false;
+                }
+                if !self.terrain_protected(g.conn, &self.config.dimension) {
+                    return true;
+                }
+                if let Some(body) = self.group_packet(g.conn, world, key, true) {
+                    self.send_to_holders(&[(i, level)], &body);
+                }
+                false
+            });
+            if let Some(&(i, _)) = ordinary.first()
+                && let Some(body) = self.group_packet(self.guests[i].conn, world, key, true)
+            {
+                self.send_to_holders(&ordinary, &body);
+            }
+        }
+    }
+
+    fn broadcast_block_updates(&mut self, world: &mut World) {
         self.prepare_terrain_pass();
         let has_views = self.has_terrain_views();
         // The states this tick's writes replaced: what a protected view's neighbours showed before.
@@ -187,6 +255,9 @@ impl Hub {
                 if !ordinary.is_empty() {
                     let body = self.encoder.body_in(chunk, world);
                     self.send_to_holders(&ordinary, &body);
+                    if chunk.connection_groups().is_some() {
+                        world.connection_group_log.insert(key);
+                    }
                 }
                 if recording {
                     // The prediction's replay excuses a client near the column: any of its blocks may have
@@ -304,6 +375,15 @@ impl Hub {
                 continue;
             }
             let section = [sx, sy, sz];
+            // A visibility change alone can expose or hide a grouped neighbour.
+            if has_views
+                && world
+                    .chunks
+                    .get(&(sx, sz))
+                    .is_some_and(|c| c.connection_groups().is_some())
+            {
+                world.connection_group_log.insert((sx, sz));
+            }
             // The packet state: a pending override (`World::block_packet_states`, a
             // pre-load state re-sent after a block entity load) or the authoritative one.
             let state_at = |(x, y, z)| world.packet_block((x, y, z)).0;

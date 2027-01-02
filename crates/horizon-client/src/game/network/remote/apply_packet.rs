@@ -64,6 +64,14 @@ impl Game<'_> {
             {
                 self.remote_book_settings(&p.data);
             }
+            C::CustomPayload(p) if p.channel == horizon_protocol::connection_groups::CHANNEL => {
+                if let Some(remote) = &self.remote
+                    && remote.registries.connection_groups
+                {
+                    self.world
+                        .receive_connection_groups(&remote.group_budget, &p.data);
+                }
+            }
             // The synced attachments of a holder the server shows the window.
             C::CustomPayload(p) if p.channel == horizon_protocol::attachment_sync::CHANNEL => {
                 self.remote_attachment_sync(&p.data);

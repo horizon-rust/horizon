@@ -250,17 +250,25 @@ pub(super) struct Region<'r, 't, 'c> {
     pub(super) nether: bool,
 }
 
-impl Region<'_, '_, '_> {
+impl<'a> Tints<'a> {
     /// The loaded chunk holding `pos`, if the region has it.
-    fn chunk(&self, [x, _, z]: [i32; 3]) -> Option<&Chunk> {
-        let tints = self.tints.borrow();
-        let [cx, cz, _] = tints.origin;
+    fn chunk(&self, [x, _, z]: [i32; 3]) -> Option<&'a Chunk> {
+        let [cx, cz, _] = self.origin;
         let (rx, rz) = ((x >> 4) - cx + 1, (z >> 4) - cz + 1);
         if (0..3).contains(&rx) && (0..3).contains(&rz) {
-            tints.region[rz as usize][rx as usize]
+            self.region[rz as usize][rx as usize]
         } else {
             None
         }
+    }
+    pub(super) fn connection_group(&self, pos @ [x, y, z]: [i32; 3]) -> Option<u64> {
+        self.chunk(pos)?.connection_group(x & 15, y, z & 15)
+    }
+}
+
+impl Region<'_, '_, '_> {
+    fn chunk(&self, pos: [i32; 3]) -> Option<&Chunk> {
+        self.tints.borrow().chunk(pos)
     }
     /// The stored light at `pos`, `sky << 4 | block`: full sky and no block light where the
     /// region has no chunk, as an unloaded chunk reads.
@@ -273,6 +281,9 @@ impl Region<'_, '_, '_> {
 }
 
 impl BlockAndTintGetter for Region<'_, '_, '_> {
+    fn connection_group(&self, pos: [i32; 3]) -> Option<u64> {
+        self.tints.borrow().connection_group(pos)
+    }
     fn block_state(&self, pos: [i32; 3]) -> mod_api::BlockState {
         let states = &self.tables.mod_tints.values().states;
         *states

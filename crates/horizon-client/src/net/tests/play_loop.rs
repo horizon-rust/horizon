@@ -142,6 +142,10 @@ fn configuration_answers_the_menu_extra_revision_query() {
             channel: "horizon:menu_extra".into(),
             data: horizon_protocol::menu_extra::query(),
         }),
+        cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+            channel: horizon_protocol::connection_groups::CHANNEL.into(),
+            data: horizon_protocol::connection_groups::QUERY.to_vec(),
+        }),
         cfg::Clientbound::FinishConfiguration(Empty),
     ] {
         server.send(&packet.encode()).unwrap();
@@ -150,6 +154,10 @@ fn configuration_answers_the_menu_extra_revision_query() {
         cfg::Serverbound::CustomPayload(cfg::CustomPayload {
             channel: "horizon:menu_extra".into(),
             data: horizon_protocol::menu_extra::answer(),
+        }),
+        cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+            channel: horizon_protocol::connection_groups::CHANNEL.into(),
+            data: horizon_protocol::connection_groups::ANSWER.to_vec(),
         }),
         cfg::Serverbound::FinishConfiguration(Empty),
     ] {
@@ -160,7 +168,10 @@ fn configuration_answers_the_menu_extra_revision_query() {
     let revision = thread
         .join()
         .unwrap()
-        .map(|registries| registries.menu_extra_revision)
+        .map(|registries| {
+            assert!(registries.connection_groups);
+            registries.menu_extra_revision
+        })
         .unwrap_or(0);
     drop(writer);
     std::fs::remove_dir_all(root).unwrap();

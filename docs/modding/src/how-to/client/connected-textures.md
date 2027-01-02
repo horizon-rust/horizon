@@ -88,10 +88,63 @@ What the mesher does with it:
   answers with `SpritePick::Keep`, and the rest of the block, keep them.
 
 `level` is the section's chunk and its eight neighbours: block states, their properties through
-`face.metadata`, fluids and light, but no block entities, so keep what decides the join (the multiblock's shape, its
-size, its axis) in block state properties, as Create does. A block change remeshes the blocks within one of it, so
+`face.metadata`, fluids, light and connection groups, but no live block entities. Keep shape and axis in block
+state properties and use a connection group for membership. A block change remeshes the blocks within one of it, so
 read only the face's own block, its six neighbours and the diagonals between them. A picker runs on several threads
 at once and has no `Host`: keep it free of mutable state.
+
+## Parts with the same state but different owners
+
+For two adjacent walls of identical casings, give each multiblock a different `u64` and publish it for each
+part on the server. Zero is a valid group. The number is opaque, shared by all mods and sent to clients: choose
+distinct numbers for structures that must not join, and don't put private data in them.
+
+```rust,ignore
+// Native or Wasm. `level` is a LevelRef, `host` a server host.
+let changed = level.set_connection_group(host, pos, Some(machine_id));
+let current = level.connection_group(host, pos);
+// On disassembly, if the casing stays in place:
+level.set_connection_group(host, pos, None);
+```
+
+Add one line to a CTM rule in `assets/mymod/optifine/ctm/casing.properties`:
+
+```properties
+matchBlocks=mymod:casing
+method=horizontal
+tiles=0-3
+horizon.connectGroup=true
+```
+
+This adds a condition to **each** neighbour test, including diagonals. The usual block, state, sprite or
+height test must still pass. Both groups must be present and equal. Two missing groups never join. This does
+not change block models, collision, ordinary face culling, or rules without the option. A native picker can
+make the same check in `pick`, using the worker's immutable region rather than a live host:
+
+```rust,ignore
+let joined = level.connection_group(face.pos)
+    .is_some_and(|id| level.connection_group(neighbour_pos) == Some(id));
+```
+
+- `set_connection_group` returns `true` only for a change. It refuses stale or parked handles, unloaded
+  positions, air, positions outside build height and cells locked for transfer. There are at most 4,096
+  groups per chunk column. At capacity change or clear an existing value before adding another.
+- A group lives only while its block state and chunk remain. A different state (even another property
+  value) clears it. Groups are **not saved**. Publish again after loading the chunk or replacing a part.
+  `connection_group` reads on either side, returning `None` for an unavailable block or group.
+- Writes are visible inside a transaction. Aborting restores the prior group along with any staged block
+  without sending an update or remeshing. Inner commits merge into their parent; committing the outer
+  transaction publishes the final values and remeshes affected sections on both sides of a border.
+  Ordinary, non-transactional block changes still survive abort.
+- Only a client that answers the `horizon:connection_groups` revision 1 query receives snapshots. A snapshot
+  replaces the column's groups after its chunks or updates, excluding blocks hidden by a terrain view.
+  The client holds at most 262,144 entries across its level, viewed levels and outstanding mesh snapshots.
+  It drops data for unknown columns and discards a replacement that cannot fit, including the stale table.
+  Missing data means separate parts until the next successful snapshot. No vanilla packet changes.
+
+To check the boundary, place two casings at `(15, 63, 5)` and `(16, 63, 5)`. Matching groups give the two
+ends of the row; clearing or changing either gives two isolated tiles. Repeat the change inside an aborted
+transaction: both ends should stay joined. Committing it should change both tiles without a block update.
 
 ## Joins by block alone: no code
 

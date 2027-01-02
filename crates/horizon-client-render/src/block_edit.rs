@@ -102,6 +102,9 @@ impl World {
             values.clear();
             values.resize_with(sections, || None);
             let mut any = 0u64;
+            // A second run can put the original state back. That still replaced the
+            // grouped block, even though comparing just the final section can't tell.
+            let mut replaced = crate::fast_hash::FxHashSet::default();
             for &i in list {
                 let r = runs[i as usize];
                 let (lx, lz) = (r.x & 15, r.z & 15);
@@ -131,6 +134,9 @@ impl World {
                             }
                         }
                         vals[at] = r.state;
+                        if chunk.groups.is_some() && chunk.connection_group(lx, yy, lz).is_some() {
+                            replaced.insert((lx, yy, lz));
+                        }
                         changed[s] = true;
                         any += 1;
                         if let Some(writes) = &mut self.recorder_writes
@@ -155,6 +161,9 @@ impl World {
             self.chunks
                 .mutate_chunk(key, |chunk| {
                     let chunk = std::sync::Arc::make_mut(chunk);
+                    for (x, y, z) in replaced {
+                        chunk.clear_group(x, y, z);
+                    }
                     for s in 0..sections {
                         if changed[s]
                             && let Some(v) = &values[s]
@@ -229,6 +238,33 @@ mod tests {
             state,
             only,
         }
+    }
+
+    #[test]
+    fn connection_groups_clear_only_where_a_run_replaced_the_block() {
+        let mut world = World::new(BlockStateId(0), 0);
+        let mut chunk = Chunk::empty(0, 0);
+        for x in 0..3 {
+            chunk.set(x, 2, 0, 1);
+        }
+        world.chunks.insert((0, 0), Arc::new(chunk));
+        for x in 0..3 {
+            assert!(world.store_connection_group([x, 2, 0], Some(5)));
+        }
+        world.edit_runs(
+            &[
+                run(0, 0, 2, 2, 2, None),
+                run(0, 0, 2, 2, 1, None),
+                run(1, 0, 2, 2, 1, None),
+                run(2, 0, 2, 2, 2, Some(0)),
+            ],
+            |_, state| state == 0,
+            |_| false,
+        );
+        assert_eq!(world.block(0, 2, 0), BlockStateId(1));
+        assert_eq!(world.connection_group([0, 2, 0]), None);
+        assert_eq!(world.connection_group([1, 2, 0]), Some(5));
+        assert_eq!(world.connection_group([2, 2, 0]), Some(5));
     }
 
     #[test]

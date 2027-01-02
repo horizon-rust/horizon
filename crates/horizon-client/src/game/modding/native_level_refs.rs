@@ -622,6 +622,28 @@ impl Game<'_> {
         Some(self.native_level_read_world(level)?.shape.logical_height)
     }
 
+    pub(super) fn level_connection_group(&self, level: LevelRef, pos: [i32; 3]) -> Option<u64> {
+        self.native_level_view_world(level)?.connection_group(pos)
+    }
+
+    pub(super) fn level_set_connection_group(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        group: Option<u64>,
+    ) -> bool {
+        if !self.native_level_write_allowed(level, pos)
+            || self.dim.key() != level.dimension()
+            || self
+                .res
+                .facts()
+                .is_air(self.world.block(pos[0], pos[1], pos[2]))
+        {
+            return false;
+        }
+        self.journal_connection_group(pos, group)
+    }
+
     /// `BlockGetter.getBlockFloorHeight` with an empty collision context.
     /// Uses the normal dynamic shapes, querying below only when this shape is empty.
     pub(super) fn level_block_floor_height(

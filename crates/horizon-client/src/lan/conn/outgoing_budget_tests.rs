@@ -27,6 +27,7 @@ fn sender(framing: Framing) -> PlayerSender {
         announced: Arc::default(),
         viewed_levels: Default::default(),
         menu_extra_rev: 0,
+        connection_groups: false,
         chunk_holds: None,
         packet_counts: Arc::default(),
         connect: None,

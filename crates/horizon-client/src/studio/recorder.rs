@@ -350,7 +350,8 @@ impl PacketRecorder for StudioRecorder {
 /// the privacy policy. `AddEntity` retains its entity id and state, but gets a
 /// fresh UUID so the recording cannot link that entity to an account UUID.
 /// `horizon:attachment_sync` is kept for the recording player under [`RECORDER_UUID`];
-/// a sync for another player is dropped, and other custom payloads are not persisted.
+/// a sync for another player is dropped. Valid connection-group snapshots are also kept
+/// so replayed terrain uses the same joins. All other custom payloads are dropped.
 fn recordable<'a>(
     packet: &play::Clientbound,
     packet_id: i32,
@@ -375,6 +376,12 @@ fn recordable<'a>(
             let mut reader = Reader::new(&encoded);
             let id = reader.varint().ok()?;
             Some((id, Cow::Owned(reader.rest().to_vec())))
+        }
+        P::CustomPayload(custom)
+            if custom.channel == horizon_protocol::connection_groups::CHANNEL =>
+        {
+            horizon_protocol::connection_groups::decode(&custom.data)?;
+            Some((packet_id, Cow::Borrowed(payload)))
         }
         P::CustomPayload(custom)
             if custom.channel == horizon_protocol::attachment_sync::CHANNEL =>
@@ -602,6 +609,24 @@ mod tests {
                 packet.name()
             );
         }
+    }
+
+    #[test]
+    fn studio_recording_keeps_only_well_formed_connection_groups() {
+        use horizon_protocol::connection_groups::{CHANNEL, packet};
+        let body = packet((4, -7), &[(123, (3, 42))].into());
+        let mut reader = Reader::new(&body);
+        let id = reader.varint().unwrap();
+        let payload = reader.rest();
+        let packet = play::Clientbound::decode(id, payload).unwrap();
+        let (saved_id, saved) = recordable(&packet, id, payload, None).unwrap();
+        assert_eq!(saved_id, id);
+        assert_eq!(saved.as_ref(), payload);
+        let malformed = play::Clientbound::CustomPayload(cfg::CustomPayload {
+            channel: CHANNEL.into(),
+            data: vec![1],
+        });
+        assert!(recordable(&malformed, id, b"unused", None).is_none());
     }
 
     #[test]
