@@ -9,6 +9,26 @@ fn mob(id: u32, species: Species, at: Vec3) -> Mob {
     Arc::make_mut(&mut kind).species = species;
     Mob::new(id, kind, at, 0.0)
 }
+
+#[test]
+#[ignore = "daily"]
+fn angry_player_valid_requires_the_guarded_uuid() {
+    let ran = with_test_world(&[], |w, _| {
+        let mut w = w.clone();
+        let mut selected = test_player(Vec3::new(2.0, 64.0, 0.0));
+        selected.uuid = [2, 0, 0, 0];
+        w.player = Some(selected);
+        let mut piglin = mob(1, Species::Piglin, Vec3::new(0.0, 64.0, 0.0));
+        register_piglin(&mut piglin);
+        set_guarded_anger_target(&mut piglin, Some([1, 0, 0, 0]));
+        piglin.ai.target = Some(Who::Player);
+        assert!(!angry_player_valid(&piglin, &w));
+
+        piglin.extra.piglin.guarded_angry_at = Some(Some([2, 0, 0, 0]));
+        assert!(angry_player_valid(&piglin, &w));
+    });
+    assert!(ran, "vanilla data is missing");
+}
 /// Tick the target goals as the AI tick does, past their random interval,
 /// until one takes a target.
 fn acquire(m: &mut Mob, w: &MobWorld) -> Option<Who> {

@@ -306,6 +306,7 @@ fn combat_follows_the_attacker_across_reconnects() {
         Species::Wolf,
         Species::ZombifiedPiglin,
         Species::Piglin,
+        Species::PiglinBrute,
         Species::Zombie,
     ] {
         let mut m = make_mob(species, "minecraft:test");
@@ -319,9 +320,10 @@ fn combat_follows_the_attacker_across_reconnects() {
         assert_eq!(player_for(&m, None, &guests, Some(8)).0, Some(8));
         m.age = 200;
         assert_eq!(player_for(&m, None, &guests, Some(7)).0, Some(8));
-        if species == Species::Piglin {
+        if matches!(species, Species::Piglin | Species::PiglinBrute) {
             m.extra.piglin.angry_at = Some(Who::Player);
             m.extra.anger = 300;
+            m.extra.piglin.guarded_angry_at = Some(Some(attacker.uuid));
         } else if species == Species::Zombie {
             m.ai.target = Some(Who::Player);
         } else {
@@ -329,8 +331,79 @@ fn combat_follows_the_attacker_across_reconnects() {
         }
         assert_eq!(player_for(&m, None, &guests, Some(7)).0, Some(9));
         guests[1].1.creative = true;
-        assert_eq!(player_for(&m, None, &guests, Some(9)).0, Some(9));
+        let expected = if matches!(species, Species::Piglin | Species::PiglinBrute) {
+            Some(8)
+        } else {
+            Some(9)
+        };
+        assert_eq!(player_for(&m, None, &guests, Some(9)).0, expected);
+        if matches!(species, Species::Piglin | Species::PiglinBrute) {
+            guests[1].1.creative = false;
+            assert_eq!(player_for(&m, None, &guests, Some(8)).0, Some(9));
+        }
     }
+}
+
+#[test]
+fn angry_piglin_follows_the_sensed_gold_less_target() {
+    let mut angry = view(10.0, false);
+    angry.uuid = [1, 2, 3, 4];
+    let mut eligible = view(1.0, false);
+    eligible.uuid = [5, 6, 7, 8];
+    let mut piglin = make_mob(Species::Piglin, "minecraft:piglin");
+    piglin.extra.anger = 600;
+    piglin.extra.piglin.angry_at = Some(Who::Player);
+    piglin.extra.piglin.guarded_angry_at = Some(Some(angry.uuid));
+    piglin.extra.piglin.gold_less_player = Some(eligible.uuid);
+
+    let mut angry = angry;
+    angry.creative = true;
+    let guests = vec![(7, angry), (8, eligible)];
+    assert_eq!(
+        player_for(&piglin, None, &guests, Some(7)),
+        (Some(8), false)
+    );
+    assert_eq!(
+        player_for(&piglin, None, &guests, Some(8)),
+        (Some(8), false)
+    );
+}
+
+#[test]
+fn angry_piglin_brute_fallback_outlives_retaliation_window() {
+    let mut attacker = view(10.0, false);
+    attacker.uuid = [1, 2, 3, 4];
+    attacker.creative = true;
+    let mut bystander = view(1.0, false);
+    bystander.uuid = [5, 6, 7, 8];
+
+    let mut brute = make_mob(Species::PiglinBrute, "minecraft:piglin_brute");
+    brute.extra.anger = 300;
+    brute.extra.piglin.angry_at = Some(Who::Player);
+    brute.extra.piglin.guarded_angry_at = Some(Some(attacker.uuid));
+    brute.ai.guest_identity = Some((9, attacker.uuid));
+    brute.age = 200;
+
+    let guests = vec![(8, bystander), (9, attacker)];
+    assert_eq!(player_for(&brute, None, &guests, Some(9)), (Some(8), false));
+}
+
+#[test]
+fn angry_piglin_switches_to_a_second_close_attacker_uuid() {
+    let mut first = view(10.0, false);
+    first.uuid = [1, 2, 3, 4];
+    let mut second = view(10.5, false);
+    second.uuid = [5, 6, 7, 8];
+    let mut piglin = make_mob(Species::Piglin, "minecraft:piglin");
+    piglin.extra.anger = 600;
+    piglin.extra.piglin.angry_at = Some(Who::Player);
+    piglin.extra.piglin.guarded_angry_at = Some(Some(first.uuid));
+    piglin.ai.target = Some(Who::Player);
+    piglin.ai.last_hurt_by = Some(Who::Player);
+    piglin.ai.last_hurt_by_uuid = Some(second.uuid);
+
+    let guests = vec![(7, first), (8, second)];
+    assert_eq!(player_for(&piglin, None, &guests, Some(7)), (Some(8), true));
 }
 
 #[test]

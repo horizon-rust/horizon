@@ -669,6 +669,9 @@ pub(super) fn piglin_hurt(
             // adults around it called to the same (`broadcastAngerTarget`
             // sets theirs when the game applies it).
             set_anger_target(m, by, (species == Some(Species::Hoglin)).then_some(lr));
+            if by == Who::Player {
+                m.extra.piglin.guarded_angry_at = Some(m.ai.last_hurt_by_uuid);
+            }
             // `maybeRetaliate`: `broadcastAngerTarget` calls the adult piglins around it
             // to the attacker, a brute's as a piglin's: the piglins and the brutes.
             broadcast_anger(m, w, by, events);

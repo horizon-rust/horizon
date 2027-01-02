@@ -21,3 +21,4 @@ horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_switches_to_its
 horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_switches_from_a_goldless_player_to_a_nemesis lib daily resources
 horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_switches_to_a_nearer_wither_boss lib daily resources
 horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_acquires_the_sensed_nemesis_not_the_eye_nearest lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::angry_player_valid_requires_the_guarded_uuid lib daily resources

@@ -18,7 +18,7 @@ impl Game<'_> {
         let accepted = self.set_event_ai_target(mob, Some(target), player);
         // `PiglinAi.setAngerTarget` where the recipient is a
         // piglin or brute (see `apply_piglin_anger_target`).
-        self.apply_piglin_anger_target(mob, previous_angry, accepted);
+        self.apply_piglin_anger_target(mob, previous_angry, accepted, player);
     }
 
     pub(super) fn defer_piglin_hunt(&mut self, mob: u32) {
@@ -57,6 +57,16 @@ impl Game<'_> {
                     who,
                     (species == Some(Species::Hoglin)).then_some(&mut self.world.random),
                 );
+                if who == Who::Player {
+                    let uuid = self
+                        .lan_acting_uuid
+                        .map(horizon_client::lan::playerdata::uuid_ints)
+                        .or(self.level.player_uuid);
+                    horizon_client::mobs::piglin::set_guarded_anger_target(
+                        &mut self.mobs[at],
+                        uuid,
+                    );
+                }
             }
         }
     }
