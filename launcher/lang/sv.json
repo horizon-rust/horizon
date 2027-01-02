@@ -1421,5 +1421,6 @@
   "Couldn't load dependencies.": "Det gick inte att läsa in beroenden.",
   "Horizon Launcher is already open.": "Horizon Launcher is already open.",
   "OK": "OK",
-  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open",
+  "A running game uses the same folder. Close it before you play this instance.": "Ett spel som redan körs använder samma mapp. Stäng det innan du startar den här instansen."
 }
