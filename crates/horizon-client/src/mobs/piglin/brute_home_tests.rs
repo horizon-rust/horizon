@@ -120,6 +120,42 @@ fn a_brute_waits_between_its_walks_about_home() {
         "vanilla data is missing"
     );
 }
+/// `StrollToPoi` only sets `WALK_TARGET`: `MoveToTargetSink(150, 250)` turns to it and
+/// keeps its timeout, so a walk home that is renewed every 80 ticks still times out.
+#[test]
+#[ignore = "daily"]
+fn a_renewed_walk_home_keeps_its_timeout() {
+    assert!(
+        with_built_test_world(&[], build, |w, _| {
+            let mut w = w.clone();
+            let mut test_level = crate::health::TestLevel::new(3);
+            let mut events = Vec::new();
+            let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some([24, 0, 0]));
+            let mut goal = IdleMovement::new([(IdleBehaviour::StrollToHome(0.6), 1)]);
+            let mut walked = 0;
+            loop {
+                w.game_time = 1000 + walked;
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                if walked == 0 {
+                    assert!(goal.can_use(&mut m, &mut cx));
+                    goal.start(&mut m, &mut cx);
+                } else if !goal.can_continue(&mut m, &mut cx) {
+                    break;
+                }
+                goal.tick(&mut m, &mut cx);
+                m.age += 1;
+                walked += 1;
+                assert!(walked < 1000, "the walk never times out");
+            }
+            assert!((150..=252).contains(&walked), "{walked}");
+        }),
+        "vanilla data is missing"
+    );
+}
 /// `SetWalkTargetFromLookTarget.create(speed, 3)`: a hoglin walks toward
 /// what it looks at within 8, a piglin does the same unless it sees a
 /// loved item, and neither walks to what is already within 3 or past 8.

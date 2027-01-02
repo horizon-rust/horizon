@@ -242,6 +242,8 @@ pub struct Sink {
     min: i32,
     max: i32,
     until: Option<i32>,
+    /// `lastTargetPos`.
+    to: [i32; 3],
 }
 impl Sink {
     pub fn new(min: i32, max: i32) -> Self {
@@ -249,6 +251,7 @@ impl Sink {
             min,
             max,
             until: None,
+            to: [0; 3],
         }
     }
     pub fn running(&self) -> bool {
@@ -269,6 +272,13 @@ impl Sink {
             let still = !m.ai.nav.is_done() && walk.is_some_and(|w| !w.reached(m));
             if now > until || !still {
                 self.stop(m, walk);
+            } else if let Some(target) = *walk
+                && (0..3)
+                    .map(|i| (target.pos[i] - self.to[i]).pow(2))
+                    .sum::<i32>()
+                    > 4
+            {
+                self.set_off(m, cx, target);
             }
             return;
         }
@@ -277,12 +287,20 @@ impl Sink {
             *walk = None;
             return;
         }
+        if self.set_off(m, cx, target) {
+            self.until = Some(now + duration(cx.level.random(), self.min, self.max));
+        } else {
+            *walk = None;
+        }
+    }
+    /// `tryComputePath` and `start`; the old path stays when there is no new one.
+    fn set_off(&mut self, m: &mut Mob, cx: &mut Cx, target: WalkTarget) -> bool {
         let at = [
             f64::from(target.pos[0]) + 0.5,
             f64::from(target.pos[1]),
             f64::from(target.pos[2]) + 0.5,
         ];
-        // `tryComputePath`: to the block itself, with no reach.
+        // To the block itself, with no reach.
         let mut path = m.create_path_to(cx.w, target.pos, 0);
         if path.is_none() {
             // A partial step toward it (`DefaultRandomPos.getPosTowards`).
@@ -290,11 +308,11 @@ impl Sink {
                 .default_random_pos_towards(cx.w, 10, 7, at, std::f64::consts::FRAC_PI_2)
                 .and_then(|p| m.create_path_to(cx.w, p.map(|c| c.floor() as i32), 0));
         }
-        if m.nav_move_to_path(cx.w, path, target.speed) {
-            self.until = Some(now + duration(cx.level.random(), self.min, self.max));
-        } else {
-            *walk = None;
+        if path.is_none() {
+            return false;
         }
+        self.to = target.pos;
+        m.nav_move_to_path(cx.w, path, target.speed)
     }
 }
 use horizon_core::nbt::{Compound, Tag};

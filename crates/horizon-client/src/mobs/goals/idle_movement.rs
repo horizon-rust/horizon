@@ -157,7 +157,6 @@ impl IdleMovement {
                 if now > entry.next_ok {
                     entry.next_ok = now + 80;
                     let to = m.extra.home.map(|at| WalkTarget::new(at, *speed, 2));
-                    self.stop_walk(m, cx);
                     self.walk_to(to, m, cx);
                 }
             }
@@ -167,7 +166,6 @@ impl IdleMovement {
                     let to = m
                         .land_random_pos(cx.w, 8, 6)
                         .map(|at| WalkTarget::new(at.map(jmath::floor_i32), *speed, 1));
-                    self.stop_walk(m, cx);
                     self.walk_to(to, m, cx);
                 }
             }
@@ -179,7 +177,11 @@ impl IdleMovement {
             IdleBehaviour::DoNothing => {}
         }
     }
+    /// Sets `WALK_TARGET`: a stroll that runs turns to it and keeps its timeout.
     fn walk_to(&mut self, to: Option<WalkTarget>, m: &mut Mob, cx: &mut Cx) {
+        if self.running == Running::Walk {
+            self.stop_walk(m, cx);
+        }
         self.walk = to;
         self.sink.tick(m, cx, &mut self.walk);
         if self.walk.is_some() {
