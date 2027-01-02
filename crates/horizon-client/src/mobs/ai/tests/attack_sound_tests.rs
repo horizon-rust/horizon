@@ -2,8 +2,8 @@ use super::*;
 use crate::mobs::world::with_test_world;
 use std::sync::Arc;
 
-/// The sounds `do_hurt_target` raises for `kind` on a blow at `target` that
-/// landed, with `silent` set on the attacker; `None` without the extracted data.
+/// The sounds `do_hurt_target` raises for `kind` if its blow at `target`
+/// hurt (`MobEvent::IfHit`), with `silent` set on the attacker; `None` without the extracted data.
 fn attack_sounds(kind: &str, target: Who, silent: bool) -> Option<Vec<(&'static str, f32, f32)>> {
     let mut heard = Vec::new();
     let ran = with_test_world(&[], |w, types| {
@@ -24,7 +24,10 @@ fn attack_sounds(kind: &str, target: Who, silent: bool) -> Option<Vec<(&'static 
         heard = events
             .iter()
             .filter_map(|e| match e {
-                MobEvent::Sound(s, _, volume, pitch) => Some((*s, *volume, *pitch)),
+                MobEvent::IfHit { event, .. } => match &**event {
+                    MobEvent::Sound(s, _, volume, pitch) => Some((*s, *volume, *pitch)),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect();

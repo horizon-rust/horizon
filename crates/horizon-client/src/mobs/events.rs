@@ -880,6 +880,12 @@ pub enum MobEvent {
     /// `post_attack` ignite from `EnchantmentHelper.doPostAttackEffects`,
     /// which `Mob.doHurtTarget` runs only once `hurtServer` accepted the hit.
     IgniteIfHit(Who, i32),
+    /// What a `doHurtTarget` does inside its `if (wasHurt)`: `event` runs only
+    /// if the attack event on `target` before it hurt (`combat.hit_landed`).
+    IfHit {
+        target: Who,
+        event: Box<MobEvent>,
+    },
     /// Two animals bred: the game spawns the baby and resets the partner.
     Breed {
         parent: u32,
@@ -1137,6 +1143,7 @@ impl MobEvent {
             | Self::StabDismount { target }
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
+            | Self::IfHit { target, .. }
             | Self::MaceHurtEnemyIfHit { target, .. }
             | Self::IronGolemHit { target, .. }
             | Self::HoglinAttackTarget { target, .. }

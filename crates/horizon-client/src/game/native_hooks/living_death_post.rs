@@ -98,6 +98,32 @@ mod tests {
         mob
     }
 
+    /// The player's credit is the blow's: a `mob_killed` listener that hurts the dead mob
+    /// again, a refused hit, does not take it away.
+    #[test]
+    #[ignore = "daily"]
+    fn a_listener_that_hurts_the_dead_mob_keeps_the_kill_credit() {
+        struct Again;
+        #[mod_api::__subscriptions]
+        impl Hooks for Again {
+            fn mob_killed(&self, host: &mut dyn ServerHost, event: &mut MobKilledEvent) {
+                let dead = host.entity(event.entity).unwrap();
+                let hurt = dead.hurt(host, "minecraft:generic", 1.0, None, None);
+                assert_eq!(hurt, Some(false));
+            }
+        }
+        let mods = vec![ModEntry::new("again", Box::new(Again))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            with_game(|game| {
+                let mob = sheep(game, Damage::player([0.0; 3]));
+                game.mobs.last_mut().unwrap().player_blamed = true;
+                game.native_kill_event(game.mobs.len() - 1);
+                game.credit_player_hit(mob.id);
+                assert!(game.last_hurt_by_player.contains_key(&mob.id));
+            });
+        });
+    }
+
     /// One notice per death, at the end: after `living_death` (unless it
     /// cancelled), the drop list and the experience, and before the tick is
     /// done. A player's blow and fall damage carry their damage types; the

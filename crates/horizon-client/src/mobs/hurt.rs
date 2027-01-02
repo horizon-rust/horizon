@@ -84,6 +84,7 @@ impl Mob {
         passed_invulnerability: &mut bool,
     ) -> bool {
         self.hurt_tail_ran = false;
+        self.player_blamed = false;
         axolotl::before_damage(self, amount, &source);
         raider::note_hurt(self);
         // SulfurCube.hurtServer: the priming and a block's immune knockback

@@ -437,7 +437,7 @@ impl Game<'_> {
                     force: false,
                 });
             }
-            self.remember_mob_player_credit(self.mobs[index].id);
+            self.credit_player_hit(self.mobs[index].id);
             let sound = if crit {
                 "minecraft:entity.player.attack.crit"
             } else if scale > 0.9 {

@@ -587,6 +587,8 @@ impl Game<'_> {
         };
         let old_health = self.mobs[index].health;
         let hurt = deals_damage && self.hurt_by_player(index, total, Damage::spear(from));
+        // A sulfur cube with a block answers true and blames nobody.
+        let blamed = hurt && self.mobs[index].player_blamed;
         if hurt && old_health > 0.0 && !self.mobs[index].alive() {
             self.native_kill_event(index);
         }
@@ -650,7 +652,7 @@ impl Game<'_> {
         // damageStatsAndHearts.
         let actual = old_health - self.mobs[index].health;
         self.damage_stats_and_hearts(actual, feet, height);
-        if hurt {
+        if blamed {
             self.remember_mob_player_credit(id);
         }
         if let Some(p) = self.player.as_mut()

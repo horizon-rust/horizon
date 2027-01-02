@@ -269,6 +269,10 @@ pub fn acts_on_player(e: &MobEvent) -> bool {
             }
             | MobEvent::Ignite(Who::Player, _)
             | MobEvent::IgniteIfHit(Who::Player, _)
+            | MobEvent::IfHit {
+                target: Who::Player,
+                ..
+            }
             | MobEvent::MaceHurtEnemyIfHit {
                 target: Who::Player,
                 ..

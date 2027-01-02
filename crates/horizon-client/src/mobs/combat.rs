@@ -1,6 +1,6 @@
 //! A mob's `CombatTracker`: the hits it took lately, which its death message
 //! is built from (`TamableAnimal.die` sends it to the owner).
-use super::{Damage, Mob, MobEvent, Species, Who, goals::Cx};
+use super::{Damage, Mob, MobEvent, MobWorld, Species, Who, goals::Cx};
 use crate::blocks::Fluid;
 use horizon_core::random::RandomSource;
 
@@ -264,35 +264,7 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     if m.species() != Species::Creeper {
         cx.events.push(cx.w.set_last_hurt_mob(m.id, who, true));
     }
-    // Mob.doHurtTarget ends with playAttackSound once the hit landed.
-    if super::creaking::is_creaking(m) {
-        m.voice("entity.creaking.attack", cx.events);
-    }
-    // Rabbit.playAttackSound: only the killer bunny.
-    if m.species() == Species::Rabbit {
-        super::rabbit::attack_sound(m, cx.events);
-    }
-    // Panda.playAttackSound: playSound(PANDA_BITE, 1.0, 1.0).
-    if m.species() == Species::Panda && !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
-        cx.events
-            .push(MobEvent::Sound("entity.panda.bite", at, 1.0, 1.0));
-    }
-    // Axolotl.playAttackSound: playSound(AXOLOTL_ATTACK, 1.0, 1.0). For a mob
-    // target `mob_hits_mob` plays it, once the bite hurt.
-    if m.species() == Species::Axolotl && !m.silent && !matches!(who, Who::Mob(_)) {
-        let at = [m.position.x, m.position.y, m.position.z];
-        cx.events
-            .push(MobEvent::Sound("entity.axolotl.attack", at, 1.0, 1.0));
-    }
-    // Dolphin.playAttackSound: playSound(DOLPHIN_ATTACK, 1.0, 1.0), once
-    // the blow landed. A dolphin that is hurt takes its attacker as a target
-    // and strikes with the melee goal, so its bite is heard as it lands.
-    if m.species() == Species::Dolphin && !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
-        cx.events
-            .push(MobEvent::Sound("entity.dolphin.attack", at, 1.0, 1.0));
-    }
+    play_attack_sound_if_hit(m, who, cx.w, cx.events);
     // `Zombie.doHurtTarget` (every zombie): drawn here, lit if the blow hurt.
     // Queue this after the attack so the handler reads this blow's hit outcome.
     let difficulty = cx.w.difficulty.effective;
@@ -317,6 +289,25 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
             }));
     }
     let _ = Fluid::None;
+}
+
+/// `LivingEntity.playAttackSound` of a blow on `who` that did nothing but damage
+/// (`Mob.doHurtTarget`'s `if (wasHurt)`): its pitch is drawn now, and it is heard
+/// only if the attack event before it hurt.
+pub(super) fn play_attack_sound_if_hit(
+    m: &mut Mob,
+    who: Who,
+    w: &MobWorld,
+    events: &mut Vec<MobEvent>,
+) {
+    let mut sounds = Vec::new();
+    super::spear_use::play_attack_sound(m, &mut sounds, matches!(who, Who::Mob(_)));
+    events.extend(sounds.into_iter().map(|sound| {
+        w.route_player_event(MobEvent::IfHit {
+            target: who,
+            event: Box::new(sound),
+        })
+    }));
 }
 
 #[cfg(test)]

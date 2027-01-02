@@ -508,6 +508,14 @@ impl Game<'_> {
             None => self.last_hurt_by_player.remove(&victim),
         };
     }
+    /// `LivingEntity.resolvePlayerResponsibleForDamage` for the acting player's last hit on
+    /// `victim`. A hit refused before it (the hurt cooldown, an enderman's dodge) names
+    /// nobody; one blocked whole or taken by a creaking's heart does.
+    pub(in crate::game) fn credit_player_hit(&mut self, victim: u32) {
+        if self.mobs.iter().any(|m| m.id == victim && m.player_blamed) {
+            self.remember_mob_player_credit(victim);
+        }
+    }
     /// Remember the acting player for a mob's `lastHurtByPlayer`.
     pub(in crate::game) fn remember_mob_player_credit(&mut self, victim: u32) {
         if let Some(uuid) = self.player_uuid_of(self.lan_acting) {

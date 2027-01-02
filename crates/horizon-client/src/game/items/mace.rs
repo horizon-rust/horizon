@@ -403,6 +403,7 @@ impl Game<'_> {
         );
         // Captured now: the outbox handed back below can hurt this mob again.
         let tail_ran = self.mobs[index].hurt_tail_ran;
+        let blamed = self.mobs[index].player_blamed;
         let health_changed = self.mobs[index].health != old_health;
         let (resisted, absorbed) = swap_dealt_stats(&mut self.mobs[index], pending);
         self.mobs[index].attacker_aim = None;
@@ -421,6 +422,8 @@ impl Game<'_> {
         });
         self.mobs[index].outbox = rest;
         let _ = self.handle_mob_events(hits);
+        // The caller's `credit_player_hit` asks about this blow, not one those dealt.
+        self.mobs[index].player_blamed = blamed;
         // LivingEntity.getDamageAfterMagicAbsorb and actuallyHurt:
         // Stats.DAMAGE_DEALT_RESISTED and DAMAGE_DEALT_ABSORBED for the attacking player,
         // awarded here, during that player's own attack (a server's guest has its own
@@ -1125,7 +1128,7 @@ impl Game<'_> {
                 }
                 let level = crate::game::entity::damage_level_of!(self, &attack);
                 self.mobs[i].knockback(level, 0.4, xd, zd, &source, amount);
-                self.remember_mob_player_credit(self.mobs[i].id);
+                self.credit_player_hit(self.mobs[i].id);
                 self.post_attack(
                     i,
                     weapon.as_ref(),

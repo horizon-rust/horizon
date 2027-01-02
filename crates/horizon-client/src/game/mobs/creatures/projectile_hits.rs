@@ -18,7 +18,7 @@ impl Game<'_> {
     /// and `player_killed_entity`, as the arrow's hit does.
     pub(super) fn player_hurt_mob(&mut self, p: &Projectile, id: u32) {
         if p.owner == Some(Who::Player) {
-            self.remember_mob_player_credit(id);
+            self.credit_player_hit(id);
         }
     }
     /// `LivingEntity.hurtServer` for a snowball, egg or pearl (`kind`) that hurt the mob `id`,

@@ -933,7 +933,8 @@ impl Game<'_> {
                         );
                         self.settle_creaking_hurt(victim);
                         if hurt {
-                            if source.attacker == Some(Who::Player) {
+                            // A sulfur cube with a block answers true and blames nobody.
+                            if self.mobs[i].player_blamed {
                                 let guest = damage_owner.2;
                                 if let Some(uuid) = attack.player_uuid {
                                     self.last_hurt_by_player.insert(

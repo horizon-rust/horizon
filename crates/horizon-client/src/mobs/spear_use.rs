@@ -440,8 +440,13 @@ fn stab_attack(
         // stab affected its target. A damaging stab of a mob leaves the
         // axolotl's sound to `mob_hits_mob`, which plays it when the hit
         // lands hurt, so it is not played twice; a knockback-only stab
-        // and a stab of the player still play it here.
-        play_attack_sound(m, events, deals_damage && matches!(target, Who::Mob(_)));
+        // and a stab of the player still play it here. A stab that only
+        // damages is heard only if the target took it.
+        if deals_knockback || dismounted {
+            play_attack_sound(m, events, deals_damage && matches!(target, Who::Mob(_)));
+        } else {
+            super::combat::play_attack_sound_if_hit(m, target, w, events);
+        }
     }
     affected
 }
@@ -478,12 +483,12 @@ fn spear_damage_kind(m: &Mob) -> (DamageKind, &'static str) {
     (DamageKind::Named(named), named.name)
 }
 
-/// `LivingEntity.playAttackSound` of the stabbing mob, as the melee path in
-/// `combat::do_hurt_target` plays it: the species overrides (Creaking,
+/// `LivingEntity.playAttackSound` of a stabbing mob, or of the melee path in
+/// `combat::do_hurt_target`: the species overrides (Creaking,
 /// Rabbit, Panda, Axolotl, Dolphin) and nothing for the rest. With
 /// `damaging_mob`, the axolotl's sound is skipped: `mob_hits_mob` plays it
-/// for the damaging hit on a mob, and this stab must not play it again.
-fn play_attack_sound(m: &mut Mob, events: &mut Vec<MobEvent>, damaging_mob: bool) {
+/// for the damaging hit on a mob, and this blow must not play it again.
+pub(super) fn play_attack_sound(m: &mut Mob, events: &mut Vec<MobEvent>, damaging_mob: bool) {
     if super::creaking::is_creaking(m) {
         m.voice("entity.creaking.attack", events);
     }

@@ -8,20 +8,24 @@ use horizon_client::motion::PlayerMotion;
 use horizon_core::geometry::Vec3;
 use horizon_world::food::Difficulty;
 
-fn spawn(game: &mut Game<'_>, id: u32, kind: &str, position: Vec3) -> u32 {
+pub(super) fn spawn(game: &mut Game<'_>, id: u32, kind: &str, position: Vec3) -> u32 {
     let kind = game.res.mob_types().get(kind).unwrap().clone();
     game.mobs.push(Mob::new(id, kind, position, 0.0));
     id
 }
 
-/// One `Bee.doHurtTarget` from the bee, then the game's event handling.
-fn sting(game: &mut Game<'_>, bee_id: u32, who: Who) {
+/// One `doHurtTarget` from the bee, or another mob, then the game's event handling.
+pub(super) fn sting(game: &mut Game<'_>, bee_id: u32, who: Who) {
     let mut mobs = game.mobs.lift();
     let i = mobs.iter().position(|m| m.id == bee_id).unwrap();
     let mut test_level = horizon_client::health::TestLevel::new(0);
     let mut events = Vec::new();
+    let others: Vec<_> = (mobs.iter())
+        .filter(|m| m.id != bee_id)
+        .map(|m| crate::game::creatures::seen(m, None, game.items()))
+        .collect();
     {
-        let w = game.mob_world_base(&[]);
+        let w = game.mob_world_base(&others);
         let mut cx = Cx {
             w: &w,
             level: &mut test_level.level(),
@@ -143,4 +147,29 @@ fn a_landed_sting_sets_the_stinger_and_poisons_on_normal_and_hard() {
             "{difficulty:?}"
         );
     }
+}
+
+/// `Bee.doHurtTarget` hurts with `damageSources().sting(this)`: a player it
+/// kills "was stung to death by" it, not slain.
+#[test]
+#[ignore = "daily"]
+fn a_sting_hurts_a_player_as_a_sting() {
+    let mut resources = None;
+    let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+    game.build_registries();
+    game.world.health_rules.difficulty = Difficulty::Normal;
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+    let bee = spawn(&mut game, 45, "minecraft:bee", Vec3::new(1.5, 64.0, 0.5));
+    sting(&mut game, bee, Who::Player);
+    let player = game.player.as_mut().unwrap();
+    assert!(player.health.health() < 20.0, "the sting must land");
+    let events = std::mem::take(&mut player.events);
+    game.record_combat(&events);
+    let text = game.combat_death_message_for(Text::literal("Victim"));
+    assert_eq!(
+        text.translation_key(),
+        Some("death.attack.sting"),
+        "{}",
+        text.plain()
+    );
 }

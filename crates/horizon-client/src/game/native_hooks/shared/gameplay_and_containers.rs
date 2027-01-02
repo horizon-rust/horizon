@@ -480,7 +480,12 @@ impl Game<'_> {
             return;
         }
         let (entity, kind) = (self.mobs[index].id, mob_kind(&self.mobs[index]));
+        let blamed = self.mobs[index].player_blamed;
         self.native_mob_killed(player, entity, &kind);
+        // A listener that hurts the dead mob again must not take this blow's credit away.
+        if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == entity) {
+            mob.player_blamed = blamed;
+        }
     }
     /// The acting player's hit landed on mob `index`, holding `stack`.
     pub(super) fn native_hurt_enemy_event(&mut self, stack: &ItemStack, index: usize) {

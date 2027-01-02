@@ -7,17 +7,38 @@ use horizon_core::geometry::Vec3;
 /// `events[from..]` into `pending`, which the caller adds to each mob's
 /// velocity before its tick (and to every mob once all have ticked). The
 /// other events keep their order.
+///
+/// A throw that needs its blow to land (`MobEvent::IfHit`) goes along with the damage of the
+/// `AttackMob` before it: the blow itself lands once all have ticked, too late for the throw.
 pub fn take_mob_pushes(events: &mut Vec<MobEvent>, from: usize, pending: &mut PendingPushes) {
     // One pass: a crowd's tick holds a push per neighbour, and removing each
     // in place would shift the rest every time.
     let mut kept = from;
+    let mut blow = None;
     for i in from..events.len() {
-        if let MobEvent::Push {
-            target: Who::Mob(id),
-            velocity,
-        } = events[i]
-        {
-            pending.push(id, Vec3::new(velocity[0], velocity[1], velocity[2]));
+        let push = match &events[i] {
+            MobEvent::Push {
+                target: Who::Mob(id),
+                velocity,
+            } => Some((*id, *velocity, PendingPushes::ALWAYS)),
+            MobEvent::AttackMob { target, amount, .. } => {
+                blow = Some((*target, *amount));
+                None
+            }
+            MobEvent::IfHit { event, .. } => match (&**event, blow) {
+                (
+                    MobEvent::Push {
+                        target: Who::Mob(id),
+                        velocity,
+                    },
+                    Some((target, amount)),
+                ) if target == *id => Some((*id, *velocity, amount)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((id, [x, y, z], blow)) = push {
+            pending.push_after_blow(id, Vec3::new(x, y, z), blow);
         } else {
             events.swap(kept, i);
             kept += 1;
@@ -32,17 +53,20 @@ pub fn take_mob_pushes(events: &mut Vec<MobEvent>, from: usize, pending: &mut Pe
 pub struct PendingPushes {
     /// The first and last place in `pushes` of each mob that has any.
     pub(super) ends: crate::fast_hash::FxHashMap<u32, (u32, u32)>,
-    /// Every push, with the place of the same mob's next one.
-    pushes: Vec<(Vec3, u32)>,
+    /// Every push, with the damage of the blow it follows (`ALWAYS` without one) and the
+    /// place of the same mob's next one.
+    pushes: Vec<(Vec3, f32, u32)>,
 }
 impl PendingPushes {
     /// The end of a mob's chain.
     const NONE: u32 = u32::MAX;
+    /// The blow of a push that follows none: it always acts.
+    const ALWAYS: f32 = f32::INFINITY;
     /// `other`'s pushes after these, each mob's in their order.
     pub fn append(&mut self, other: PendingPushes) {
         for (&id, &(first, _)) in &other.ends {
-            for v in other.chain(first) {
-                self.push(id, v);
+            for (v, blow) in other.chain(first) {
+                self.push_after_blow(id, v, blow);
             }
         }
     }
@@ -57,12 +81,32 @@ impl PendingPushes {
         self.ends.is_empty()
     }
     /// The pushes from place `at` on, of the mob they are for.
-    pub(super) fn chain(&self, mut at: u32) -> impl Iterator<Item = Vec3> + '_ {
+    pub(super) fn chain(&self, mut at: u32) -> impl Iterator<Item = (Vec3, f32)> + '_ {
         std::iter::from_fn(move || {
-            let &(v, next) = self.pushes.get(at as usize)?;
+            let &(v, blow, next) = self.pushes.get(at as usize)?;
             at = next;
-            Some(v)
+            Some((v, blow))
         })
+    }
+    /// Push `m` along the chain from `first`, leaving out the throws whose blow
+    /// `LivingEntity.hurtServer` refuses: the mob is dead or invulnerable, or its hurt
+    /// cooldown, from before or from a blow earlier in the chain, covers the damage.
+    fn act_on(&self, m: &mut Mob, first: u32) {
+        let mut covered = if !m.alive() || m.is_invulnerable() {
+            f32::MAX
+        } else if m.invulnerable > 10 {
+            m.last_hurt.min(f32::MAX)
+        } else {
+            f32::NEG_INFINITY
+        };
+        for (v, blow) in self.chain(first) {
+            if blow > covered {
+                apply_push(m, v);
+                if blow != Self::ALWAYS {
+                    covered = blow;
+                }
+            }
+        }
     }
     /// At a full-host boundary, expose queued velocities without walking
     /// every mob in the level. Retain pushes whose target isn't in this pass.
@@ -76,9 +120,7 @@ impl PendingPushes {
         ends.retain(|&id, &mut (first, _)| {
             let Some(i) = locate(id) else { return true };
             let mob = &mut mobs[i];
-            for v in self.chain(first) {
-                apply_push(mob, v);
-            }
+            self.act_on(mob, first);
             updated(mob);
             false
         });
@@ -89,16 +131,19 @@ impl PendingPushes {
         self.ends.contains_key(&id)
     }
     pub fn push(&mut self, id: u32, v: Vec3) {
+        self.push_after_blow(id, v, Self::ALWAYS);
+    }
+    fn push_after_blow(&mut self, id: u32, v: Vec3, blow: f32) {
         if self.ends.is_empty() {
             // Only applied pushes are left.
             self.pushes.clear();
         }
         let at = self.pushes.len() as u32;
-        self.pushes.push((v, Self::NONE));
+        self.pushes.push((v, blow, Self::NONE));
         match self.ends.entry(id) {
             std::collections::hash_map::Entry::Occupied(mut ends) => {
                 let (_, last) = ends.get_mut();
-                self.pushes[*last as usize].1 = at;
+                self.pushes[*last as usize].2 = at;
                 *last = at;
             }
             std::collections::hash_map::Entry::Vacant(ends) => {
@@ -110,9 +155,7 @@ impl PendingPushes {
 
 pub fn apply_mob_pushes(m: &mut Mob, pending: &mut PendingPushes) {
     if let Some((first, _)) = pending.ends.remove(&m.id) {
-        for v in pending.chain(first) {
-            apply_push(m, v);
-        }
+        pending.act_on(m, first);
     }
 }
 

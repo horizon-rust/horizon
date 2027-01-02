@@ -793,7 +793,7 @@ impl Game<'_> {
                 // last player to hurt it (`setLastHurtByPlayer`), so its death
                 // message names them and their item.
                 if hurt && attacker == Some(Who::Player) {
-                    self.remember_mob_player_credit(id);
+                    self.credit_player_hit(id);
                 }
             }
         }

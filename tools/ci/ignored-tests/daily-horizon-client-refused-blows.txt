@@ -1,0 +1,8 @@
+# What a blow does besides its damage, landed or refused: throw, attack sound, damage type, kill credit.
+# PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::combat::bee_sting_tests::a_sting_hurts_a_player_as_a_sting lib daily resources
+horizon-client game::combat::refused_blow_tests::a_hoglin_throws_only_a_target_it_hurt lib daily resources
+horizon-client game::combat::refused_blow_tests::a_hoglin_throws_the_player_who_blocks_it lib daily resources
+horizon-client game::combat::refused_blow_tests::a_throw_moves_its_target_in_the_tick_of_the_blow lib daily resources
+horizon-client game::combat::refused_blow_tests::an_attack_is_heard_only_when_it_hurt lib daily resources
+horizon-client game::native_hooks::living_death_post::tests::a_listener_that_hurts_the_dead_mob_keeps_the_kill_credit lib daily resources

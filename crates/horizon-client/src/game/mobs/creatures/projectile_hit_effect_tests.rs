@@ -251,6 +251,57 @@ fn an_arrow_that_hurts_a_mob_leaves_an_arrow_stuck_in_it() {
     });
 }
 
+/// `LivingEntity.hurtServer` leaves for the hurt cooldown, and
+/// `Enderman.hurtServer` for any projectile, before
+/// `resolvePlayerResponsibleForDamage`: the shooter gets no credit for the kill.
+/// Nor from a sulfur cube with a block, whose `hurtServer` only knocks it about.
+#[test]
+#[ignore = "daily"]
+fn a_refused_shot_gives_its_shooter_no_kill_credit() {
+    with_game(|game| {
+        game.level.player_uuid = Some([0, 0, 0, 123]);
+        let victim = pig(game, 5, 4.5, 4.5);
+        assert!(game.run_command("difficulty normal"));
+        assert!(game.run_command("summon enderman 8.5 200 8.5 {NoAI:1b}"));
+        assert!(game.run_command(
+            "summon sulfur_cube 12.5 200 4.5 {NoAI:1b,equipment:{body:{id:\"minecraft:stone\",count:1}}}"
+        ));
+        let one = |species: Species| {
+            let mut mobs = game.mobs.iter();
+            mobs.find(|m| m.species() == species).unwrap().id
+        };
+        let (enderman, cube) = (one(Species::Enderman), one(Species::SulfurCube));
+        let arrow = ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None,
+        };
+        for (kind, id, cooldown, credited) in [
+            (arrow.clone(), victim, 20, false),
+            (ProjectileKind::WindCharge, victim, 20, false),
+            (arrow.clone(), enderman, 0, false),
+            (arrow.clone(), cube, 0, false),
+            (arrow, victim, 0, true),
+            (ProjectileKind::WindCharge, victim, 0, true),
+        ] {
+            game.last_hurt_by_player.clear();
+            let mob = game.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            (mob.invulnerable, mob.last_hurt) = (cooldown, 100.0);
+            let at = mob.position;
+            let mut shot = Projectile::new(kind, at, Some(Who::Player));
+            shot.velocity = Vec3::new(0.0, 0.0, 1.0);
+            let who = Who::Mob(id);
+            game.projectile_hit(&shot, Hit::Entity { who, at }).unwrap();
+            assert_eq!(
+                game.last_hurt_by_player.contains_key(&id),
+                credited,
+                "{:?} on {id}, cooldown {cooldown}",
+                shot.kind
+            );
+        }
+    });
+}
+
 /// `doPostAttackEffectsWithItemSource`: the firing weapon's attacker-side
 /// post-attack effects land on the victim (a data pack's ignite on a bow).
 #[test]

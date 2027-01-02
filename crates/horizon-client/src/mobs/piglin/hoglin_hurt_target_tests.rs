@@ -43,8 +43,7 @@ fn blow_on_player(
 }
 fn pushed(events: &[MobEvent]) -> Option<[f64; 3]> {
     events.iter().find_map(|e| match e {
-        MobEvent::Push { velocity, .. } => Some(*velocity),
-        MobEvent::ForPlayer { event, .. } => match &**event {
+        MobEvent::IfHit { event, .. } => match &**event {
             MobEvent::Push { velocity, .. } => Some(*velocity),
             _ => None,
         },

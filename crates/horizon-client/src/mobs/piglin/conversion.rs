@@ -277,32 +277,34 @@ pub(super) fn throw_target(m: &mut Mob, who: Who, cx: &mut Cx) {
                 .map_or(0.0, |p| p.knockback_resistance)
         }
     };
-    let power = m.attrs.attack_knockback - resistance;
     let Some(t) = cx.w.target_info(who) else {
         return;
     };
-    if power <= 0.0 {
-        return;
+    // `hurtAndThrowTarget` throws inside `if (wasHurt)`. Drawn here, as the blow is.
+    if let Some(velocity) = throw(m, t.position, resistance) {
+        cx.events.push(cx.w.route_player_event(MobEvent::IfHit {
+            target: who,
+            event: Box::new(MobEvent::Push {
+                target: who,
+                velocity,
+            }),
+        }));
     }
-    let away = Vec3::new(
-        t.position.x - m.position.x,
-        0.0,
-        t.position.z - m.position.z,
-    );
+}
+/// `HoglinBase.throwTarget`'s push on a target at `at` with `resistance`. Besides a
+/// landed blow, `blockedByItem` of an adult hoglin or zoglin throws whoever blocked it.
+pub fn throw(m: &mut Mob, at: Vec3, resistance: f64) -> Option<[f64; 3]> {
+    let power = m.attrs.attack_knockback - resistance;
+    if power <= 0.0 {
+        return None;
+    }
+    let away = Vec3::new(at.x - m.position.x, 0.0, at.z - m.position.z);
     // `yRot` takes the random whole number of degrees as radians, as vanilla does.
     let angle = (m.random.next_int_bound(21).unwrap_or(10) - 10) as f32;
     let scale = power * f64::from(m.random.next_float() * 0.5 + 0.2);
     let push = away.normalize().scale(scale).rotate_y(angle);
     let up = power * f64::from(m.random.next_float()) * 0.5;
-    let event = MobEvent::Push {
-        target: who,
-        velocity: [push.x, up, push.z],
-    };
-    cx.events.push(if who == Who::Player {
-        cx.w.route_player_event(event)
-    } else {
-        event
-    });
+    Some([push.x, up, push.z])
 }
 /// `HoglinAi.onHitTarget`: an adult that hits a piglin while piglins
 /// outnumber the hoglins around it retreats from that piglin and tells the

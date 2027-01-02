@@ -1684,7 +1684,6 @@ pub fn main() -> horizon_client::Result<()> {
                         traces.push(format!("{t} trace {i} {line}"));
                     }
                 }
-                horizon_client::mobs::take_mob_pushes(&mut events, from, &mut pushes);
                 if !alive {
                     m.removed = true;
                 }
@@ -1718,8 +1717,22 @@ pub fn main() -> horizon_client::Result<()> {
                 horizon_client::mobs::warden::hear_mob_events(&mut mobs, &events, from, &w);
                 // Melee hits on other mobs land during the attacker's tick
                 // (LivingEntity.hurtServer), with the sounds they raise.
-                let mut k = from;
+                // What follows a blow only if it hurt (`IfHit`) waits for its answer.
+                let (mut k, mut landed) = (from, false);
                 while k < events.len() {
+                    if let MobEvent::IfHit { event, .. } = &events[k] {
+                        if landed {
+                            let event = (**event).clone();
+                            events[k] = event;
+                            k += 1;
+                        } else {
+                            events.remove(k);
+                        }
+                        continue;
+                    }
+                    if player_damage(&events[k]) > 0.0 {
+                        landed = player_hurt(player.as_ref(), &events[k]);
+                    }
                     let (hit, toss) = match events[k] {
                         MobEvent::AttackMob {
                             target,
@@ -1735,10 +1748,14 @@ pub fn main() -> horizon_client::Result<()> {
                         } => (Some((target, amount, source)), true),
                         _ => (None, false),
                     };
+                    if hit.is_some() {
+                        landed = false;
+                    }
                     if let Some((target, amount, source)) = hit
                         && let Some(t) = mobs.iter_mut().find(|m| m.id == target)
                         && t.damage(&mut test_level.level(), amount, source)
                     {
+                        landed = true;
                         if toss {
                             t.velocity.y +=
                                 f64::from(0.4f32) * (1.0 - t.knockback_resistance()).max(0.0);
@@ -1750,6 +1767,8 @@ pub fn main() -> horizon_client::Result<()> {
                     }
                     k += 1;
                 }
+                // Its pushes of other mobs, a hoglin's throw with them: the blow above settled it.
+                horizon_client::mobs::take_mob_pushes(&mut events, from, &mut pushes);
                 // `Bee.doHurtTarget`: the game applies the stinger, the poison
                 // and the sound only when the sting landed (the scenario's
                 // player is hurtable every tick); a refused one gives the bee

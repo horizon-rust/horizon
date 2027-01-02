@@ -49,7 +49,7 @@ use combat::{angry_mob_valid, angry_player_valid, piglin_nemesis_gate};
 pub(super) use conversion::brute_step;
 pub use conversion::{
     celebrate, client_converting, finish_conversion_drops, hoglin_hurt_target, is_pacified,
-    refuses_love,
+    refuses_love, throw,
 };
 use conversion::{
     check_target, find_hoglin_repellent, find_piglin_repellent, hoglin_repellent,

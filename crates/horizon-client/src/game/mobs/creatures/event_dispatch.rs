@@ -468,6 +468,10 @@ impl Game<'_> {
                 self.ignite_entity(target, seconds)?
             }
             IgniteIfHit(..) => {}
+            IfHit { event, .. } if self.combat.hit_landed => {
+                self.handle_mob_events(vec![*event])?
+            }
+            IfHit { .. } => {}
             // `ItemStack.hurtEnemy` of a mob's mace smash, inside
             // `Mob.doHurtTarget`'s `if (wasHurt)`: gated on the blow
             // before it landing, like the knockback and the ignite.

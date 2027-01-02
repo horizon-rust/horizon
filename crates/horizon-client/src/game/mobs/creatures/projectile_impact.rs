@@ -788,7 +788,7 @@ impl Game<'_> {
                             && horizon_client::mobs::enderman::dodges(m, &source)
                     });
                 if p.owner == Some(Who::Player) {
-                    self.remember_mob_player_credit(id);
+                    self.credit_player_hit(id);
                     if hurt
                         && let Some(m) = self.mobs.iter().find(|m| m.id == id)
                         && m.hurt_tail_ran

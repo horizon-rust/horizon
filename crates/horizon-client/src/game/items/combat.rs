@@ -1706,7 +1706,7 @@ impl Game<'_> {
         let landed = match target {
             Who::Player => {
                 self.combat.post_attack = true;
-                self.hurt_player_from(amount, Some(from), "minecraft:mob_attack", Some(mob), false)
+                self.hurt_player_from(amount, Some(from), "minecraft:sting", Some(mob), false)
             }
             Who::Mob(id) => self.mob_attacks_mob(id, amount, source),
         };
@@ -2107,3 +2107,6 @@ mod criterion_trigger_tests;
 #[cfg(test)]
 #[path = "combat/mob_weapon_hit_tests.rs"]
 mod mob_weapon_hit_tests;
+#[cfg(test)]
+#[path = "combat/refused_blow_tests.rs"]
+mod refused_blow_tests;

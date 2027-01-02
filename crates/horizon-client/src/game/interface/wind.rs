@@ -562,7 +562,7 @@ impl Game<'_> {
                 }
                 self.settle_creaking_hurt(id);
                 if p.owner == Some(Who::Player) {
-                    self.remember_mob_player_credit(id);
+                    self.credit_player_hit(id);
                 }
                 if hurt {
                     self.shot_post_attack(p, who, p.kind.id(), "minecraft:wind_charge");

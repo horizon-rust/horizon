@@ -398,6 +398,9 @@ pub struct Mob {
     /// tail (past every early return, the sulfur cube's included): the one
     /// place `PLAYER_HURT_ENTITY` may fire for a player's hit.
     pub hurt_tail_ran: bool,
+    /// Whether the last `hurt_server` named a player in
+    /// `LivingEntity.resolvePlayerResponsibleForDamage`: a hit refused before it did not.
+    pub player_blamed: bool,
     pub last_damage: Option<(Damage, i64)>,
     pub accepted_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
     pub death_canceled: bool,
@@ -1030,6 +1033,7 @@ impl Mob {
             dealt_absorbed: 0,
             dealt_resisted: 0,
             hurt_tail_ran: false,
+            player_blamed: false,
             last_damage: None,
             accepted_hit: None,
             death_canceled: false,

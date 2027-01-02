@@ -697,7 +697,7 @@ impl Game<'_> {
         if hurt {
             self.resolve_player_responsible(id, damage);
             if damage.attacker == Some(Who::Player) {
-                self.remember_mob_player_credit(id);
+                self.credit_player_hit(id);
                 self.bind_mob_attacker(id, self.lan_acting);
             }
             if health_changed {

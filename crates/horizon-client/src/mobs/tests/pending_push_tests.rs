@@ -5,7 +5,7 @@ use horizon_core::geometry::Vec3;
 fn per_mob(p: &PendingPushes) -> std::collections::BTreeMap<u32, Vec<[f64; 3]>> {
     let mut out = std::collections::BTreeMap::<u32, Vec<[f64; 3]>>::new();
     for (&id, &(first, _)) in &p.ends {
-        out.insert(id, p.chain(first).map(|v| [v.x, v.y, v.z]).collect());
+        out.insert(id, p.chain(first).map(|(v, _)| [v.x, v.y, v.z]).collect());
     }
     out
 }

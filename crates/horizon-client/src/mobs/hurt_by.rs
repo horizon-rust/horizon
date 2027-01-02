@@ -61,6 +61,7 @@ pub(super) fn resolve(m: &mut Mob, source: &Damage) {
         // projection falls back to the level's player where none stands.
         m.ai.last_hurt_by_player = 100;
         m.ai.last_hurt_by_player_ref = None;
+        m.player_blamed = true;
     }
 }
 /// The species' hooks that run before `LivingEntity.hurtServer`'s guards:
