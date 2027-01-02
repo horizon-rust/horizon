@@ -1069,7 +1069,7 @@ impl Launcher {
                     .a11y_name(tr("Add mods"))
                     .child(shell::label(tr("Add mods").to_string()))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.go(Page::Mods);
+                        this.mods_open_browse();
                         cx.notify();
                     })),
             );

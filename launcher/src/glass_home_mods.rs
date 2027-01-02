@@ -1037,7 +1037,7 @@ fn installed_project(entry: &installed::Entry) -> Project {
 /// Find mods: the Mods page, to add some to this instance.
 fn find_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
     Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-        this.go(Page::Mods);
+        this.mods_open_browse();
         cx.notify();
     }))
 }
