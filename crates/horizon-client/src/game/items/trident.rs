@@ -731,6 +731,31 @@ impl Game<'_> {
         t.position = from;
         Some(t)
     }
+    /// Where `t`, about to hit what it met at `to`, comes out of the End gateway it flew
+    /// through on its way there. One that waits for the exit hits it from here first.
+    fn trident_past_gateway(&mut self, t: &ThrownTrident, from: Vec3, to: Vec3) -> Option<Vec3> {
+        if self.remote.is_some() {
+            return None;
+        }
+        let mut sections = std::mem::take(&mut self.end.gateway_sections);
+        let way = self
+            .level_may_hold_gateway(&mut sections)
+            .then(|| self.gateway_in_flight(t, from, to, &mut sections))
+            .flatten();
+        self.end.gateway_sections = sections;
+        let (gateway, exit) = way?;
+        let exit = exit?;
+        let mut flown = t.clone();
+        (flown.previous, flown.position) = (from, to);
+        self.with_entity_held_out(t.id, |game| {
+            let move_there = crate::game::block_ticks::BodyContact {
+                arrow: true,
+                ..crate::game::block_ticks::BodyContact::of(&flown)
+            };
+            game.shot_through_gateway(Target::Trident(t.id), move_there, gateway, exit);
+        });
+        Some(exit)
+    }
     /// `Entity.applyEffectsFromBlocks`: apply movement effects before impact callbacks run.
     fn trident_block_effects(
         &mut self,
@@ -935,7 +960,7 @@ impl Game<'_> {
             hint = i + 1;
             let at = self.tridents[i].position;
             self.tridents[i].previous = at;
-            if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
+            if !ticking(at.x.floor() as i32, at.z.floor() as i32) || self.waiting_at_gateway(id) {
                 continue;
             }
             if !self.native_tick_pre_one(&mut round, id, "minecraft:trident") {
@@ -1078,6 +1103,9 @@ impl Game<'_> {
                 .expand_towards(t.velocity)
                 .inflate(Vec3::new(1.0, 1.0, 1.0));
                 t.left_owner = owner_boxes.iter().all(|bounds| !swept.intersects(*bounds));
+            }
+            if !stuck_tick {
+                t.in_ground_time = 0;
             }
             if t.in_ground {
                 // AbstractArrow.tick: `if (lastState != blockState && shouldFall())
@@ -1239,8 +1267,11 @@ impl Game<'_> {
                 if canceled_mob {
                     // No damage, sound or deflection: it flies on.
                 } else if let Some((id, at)) = hit_at {
-                    // The trident stops where it met the box.
+                    // The trident stops where it met the box, or comes out of the gateway there.
                     t.position = at;
+                    if let Some(exit) = self.trident_past_gateway(&t, from, at) {
+                        (t.position, t.previous) = (exit, exit);
+                    }
                     // `Breeze.deflection`: a trident is not a wind charge, so
                     // `PROJECTILE_DEFLECTION` turns it around. `onHit` does not
                     // run, so the breeze takes no damage and Channeling never fires.
@@ -1518,7 +1549,7 @@ impl Game<'_> {
                             t.id,
                             Some(Who::Player),
                             t.guest,
-                            [t.position.x, t.position.y, t.position.z],
+                            [at.x, at.y, at.z],
                         );
                         // `ThrownTrident.onHitEntity`: `playSound(TRIDENT_HIT, 1, 1)`
                         // on the trident's NEUTRAL source.
@@ -1588,6 +1619,10 @@ impl Game<'_> {
                         // AbstractArrow.onHitBlock: `lastState`, then the block
                         // reacts while the trident still has its speed.
                         t.last_state = Some(self.world.block(block.x, block.y, block.z));
+                        let exit = hit_at.and_then(|at| self.trident_past_gateway(&t, from, at));
+                        if let Some(exit) = exit {
+                            (t.position, t.previous) = (exit, exit);
+                        }
                         if let Some(at) = hit_at {
                             let owner = owner.map(|_| Who::Player).or(owner_who);
                             let back = self.trident_block_reaction(i, t, owner, block, at, face);
@@ -1627,6 +1662,7 @@ impl Game<'_> {
                             );
                         }
                         // 0.05 back along signum(movement), stopped, stuck, shaking.
+                        let stop = exit.map_or(stop, |exit| back_off(exit, flight));
                         t.position = stop;
                         t.velocity = Vec3::ZERO;
                         t.in_ground = true;

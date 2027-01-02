@@ -52,7 +52,7 @@ impl Game<'_> {
             && p.kind != ProjectileKind::EnderPearl
             && self.lan_projectile_hit(p, id, at)
         {
-            return self.shot_explodes(p, [at.x, at.y, at.z]);
+            return self.shot_explodes(p, p.position.components());
         }
         // AbstractArrow.onHitEntity and AbstractWindCharge.onHitEntity
         // record contact before asking the victim to take damage. A trident
@@ -257,6 +257,8 @@ impl Game<'_> {
             return Ok(());
         }
         let atp = [at.x, at.y, at.z];
+        // Where it is as it hits: an End gateway on its way took it from there to its exit.
+        let here = p.position.components();
         // Projectile.onHit: the landing is heard, as the shooter's, even in
         // the turn of the player it hit. `killFromHeight` bursts without it.
         if !p.was_height_removed() {
@@ -362,15 +364,15 @@ impl Game<'_> {
                     if self.mobs.iter().any(|m| m.id == id && m.species() == Species::Blaze));
                 let amount = if blaze { 3.0 } else { 0.0 };
                 self.ball_hit_entity(p, hit, "minecraft:snowball", amount, source, aim);
-                self.thrown_break_event(p.id, atp);
-                self.item_burst(atp, p);
+                self.thrown_break_event(p.id, here);
+                self.item_burst(here, p);
             }
             // IceBall.getDamage: ceil(speed * 1.3).
             (ProjectileKind::IceBall, hit) => {
                 let amount = p.ice_ball_damage();
                 self.ball_hit_entity(p, hit, "minecraft:ice_ball", amount, source, aim);
-                self.thrown_break_event(p.id, atp);
-                self.item_burst(atp, p);
+                self.thrown_break_event(p.id, here);
+                self.item_burst(here, p);
                 // ThrowableBallProjectile.onHit after onHitEntity: the break sound.
                 let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
                 self.audio
@@ -379,8 +381,8 @@ impl Game<'_> {
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
                 self.ball_hit_entity(p, hit, t.id, t.damage, source, aim);
-                self.thrown_break_event(p.id, atp);
-                self.item_burst(atp, p);
+                self.thrown_break_event(p.id, here);
+                self.item_burst(here, p);
             }
             (ProjectileKind::Egg, hit) => {
                 if let Hit::Entity {
@@ -427,7 +429,7 @@ impl Game<'_> {
                         // way the egg flew, with no level-random yaw draw.
                         let Some(mut c) = self.create_mob_reason(
                             "minecraft:chicken",
-                            atp,
+                            here,
                             false,
                             SpawnSite::Raw,
                             Some(p.yaw),
@@ -448,8 +450,8 @@ impl Game<'_> {
                         self.insert_spawned_mob(c);
                     }
                 }
-                self.thrown_break_event(p.id, atp);
-                self.item_burst(atp, p);
+                self.thrown_break_event(p.id, here);
+                self.item_burst(here, p);
             }
             (ProjectileKind::EnderPearl, hit) => {
                 self.land_ender_pearl(p, hit, pearl_impact, source, aim);
@@ -570,7 +572,7 @@ impl Game<'_> {
                     }
                 }
                 if !self.in_victims_turn(hit) {
-                    self.shot_explodes(p, atp)?;
+                    self.shot_explodes(p, here)?;
                 }
             }
             // AbstractThrownPotion.onHit, then onHitAsPotion from the stack it
@@ -609,7 +611,8 @@ impl Game<'_> {
                 };
                 let owner = self.potion_owner(p.owner, p.guest);
                 let item = stack.item.to_string();
-                self.splash(
+                self.splash_from(
+                    p.position,
                     stack,
                     at,
                     mob,
@@ -693,7 +696,7 @@ impl Game<'_> {
             },
             // DragonFireball.onHit (its own owner's hit never gets here): the
             // dragon's breath where it burst.
-            (ProjectileKind::DragonFireball, _) => self.dragon_fireball_on_hit(at),
+            (ProjectileKind::DragonFireball, _) => self.dragon_fireball_on_hit(p.position),
             (ProjectileKind::WitherSkull { .. }, hit) => {
                 let who = match hit {
                     Hit::Entity { who, .. } => Some(who),
@@ -701,7 +704,7 @@ impl Game<'_> {
                 };
                 self.wither_skull_hit(p, who)?;
                 if !self.in_victims_turn(hit) {
-                    self.shot_explodes(p, atp)?;
+                    self.shot_explodes(p, here)?;
                 }
             }
             // ShulkerBullet.onHitBlock: `ServerLevel.sendParticles(EXPLOSION, x, y, z,
@@ -711,12 +714,12 @@ impl Game<'_> {
                     horizon_client::particles::ParticleType::Explosion,
                 );
                 self.particles
-                    .send_particles(&options, atp, [0.2; 3], 0.0, 2);
+                    .send_particles(&options, here, [0.2; 3], 0.0, 2);
                 self.lan_send_particles(crate::game::lan_particles::QueuedParticle {
                     dimension: self.dim.id(),
                     options: options.into(),
                     state: None,
-                    at: atp,
+                    at: here,
                     spread: [0.2; 3],
                     speed: [0.0; 3],
                     count: 2,
@@ -724,7 +727,7 @@ impl Game<'_> {
                     force: false,
                 });
                 self.audio
-                    .play("minecraft:entity.shulker_bullet.hit", Some(atp), 1.0, 1.0);
+                    .play("minecraft:entity.shulker_bullet.hit", Some(here), 1.0, 1.0);
             }
             _ => {}
         }
