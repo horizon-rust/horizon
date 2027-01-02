@@ -300,7 +300,10 @@ fn a_far_upgrade_resolves_implicit_minecraft_biomes_like_gameplay() {
 #[test]
 fn direct_far_decode_keeps_legacy_fields_before_the_version() {
     let dir = tempfile::tempdir().unwrap();
-    let save = SaveDir::new(dir.path().to_owned(), LevelShape::NETHER);
+    let save = SaveDir::new(
+        dir.path().join("dimensions/minecraft/the_nether"),
+        LevelShape::NETHER,
+    );
     let decoder = far_decode::FarDecoder {
         registry: registry(),
         biomes: biomes(),
