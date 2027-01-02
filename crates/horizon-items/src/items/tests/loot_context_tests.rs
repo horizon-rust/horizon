@@ -739,6 +739,7 @@ fn ctx<'a>(
         keep_empty: false,
         dynamic: &[],
         command: None,
+        text: None,
     }
 }
 
