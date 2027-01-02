@@ -410,27 +410,33 @@ impl Game<'_> {
         if self.remote.is_none() {
             self.tick_block_entity_servers();
         }
-        let Some(r) = &self.renderer else {
-            return;
-        };
-        // Sorted by position: the order they tick in, and a quick lookup.
-        // Read again only when the drawn block entities changed.
-        let revision = r.block_entity_revision();
-        if self.be_anims.present_revision != Some(revision) {
-            let mut present: Vec<([i32; 3], Ticker)> = r
-                .block_entities()
-                .filter_map(|(p, s)| Some((*p, self.be_anims.ticker(*s)?)))
-                .collect();
-            present.sort_unstable_by_key(|(p, _)| *p);
-            if self.remote.is_none() {
-                self.be_anims.retain_present_preserving_bells(&present);
-            } else {
-                self.be_anims.retain_present(&present);
-            }
-            self.be_anims.present = present;
-            self.be_anims.present_revision = Some(revision);
+        // The client's loaded block entity store, not the renderer's compiled
+        // mesh list: chunk receipt and block updates change this source, and
+        // chunk unload removes its entries. Reuse the position buffer so this
+        // sparse block entity walk does not allocate on steady ticks.
+        let mut positions = std::mem::take(&mut self.be_anims.present);
+        positions.clear();
+        positions.extend(self.world.block_entities.entries().filter_map(|(p, _)| {
+            let state = self.world.block(p.0, p.1, p.2);
+            Some(([p.0, p.1, p.2], self.be_anims.ticker(state.0)?))
+        }));
+        positions.sort_unstable_by_key(|(p, _)| *p);
+        if self.remote.is_none() {
+            self.be_anims.retain_present_preserving_bells(&positions);
+        } else {
+            self.be_anims.retain_present(&positions);
         }
-        let positions = std::mem::take(&mut self.be_anims.present);
+        // Decorated pot tags live in the chunk. Keep event-driven wobble
+        // while the loaded block is still a pot.
+        let world = &self.world;
+        let kinds = &self.be_anims.kinds;
+        self.be_anims.pots.retain(|&[x, y, z], _| {
+            world.is_loaded_at(x, y, z)
+                && matches!(
+                    kinds.get(world.block(x, y, z).0 as usize),
+                    Some(Some(Ticker::Pot))
+                )
+        });
         let players: Vec<[f64; 3]> = match &self.player {
             Some(p) if !self.spectator() => vec![[p.position.x, p.position.y, p.position.z]],
             _ => Vec::new(),
@@ -454,6 +460,29 @@ impl Game<'_> {
         // this client moves itself.
         let mut shulker_pushes = Vec::new();
         for &(pos, ticker) in &positions {
+            // `Level.tickBlockEntities` profiles each client ticker by its
+            // registered block entity type. Resolve the name only while a
+            // recording is active; `guard` then measures the real work below.
+            let client_ticker_runs = matches!(
+                ticker,
+                Ticker::Lid
+                    | Ticker::Book
+                    | Ticker::Skull { .. }
+                    | Ticker::Gateway
+                    | Ticker::Conduit
+            ) || (self.remote.is_some()
+                && matches!(ticker, Ticker::Shulker { .. } | Ticker::Bell));
+            let _span = if client_ticker_runs && horizon_client::spans::recording_here() {
+                let block = self.world.block(pos[0], pos[1], pos[2]);
+                self.pack
+                    .assets
+                    .registry
+                    .state(block)
+                    .and_then(|state| crate::lan::chunks::block_entity_type(&state.name))
+                    .map(horizon_client::spans::guard)
+            } else {
+                None
+            };
             match ticker {
                 Ticker::Lid => self.tick_chest_lid(pos),
                 Ticker::Book => {
@@ -1242,9 +1271,10 @@ mod bell_ownership_tests {
         anims.retain_present_preserving_bells(&[]);
         assert_eq!(anims.bells[&pos].nearby.as_deref(), Some([7].as_slice()));
         assert!(anims.bells[&pos].shaking);
-        assert!(anims.pots.is_empty());
+        assert!(anims.pots.contains_key(&pos));
         anims.retain_present(&[]);
         assert!(anims.bells.is_empty());
+        assert!(anims.pots.contains_key(&pos));
     }
 }
 
@@ -1553,14 +1583,18 @@ mod content_chest_tests {
     const FLAG: &str = "HORIZON_CONTENT_CHEST_CHILD";
     const CRATE: &str = "content_chest_test:crate";
     const COPPER: &str = "content_chest_test:copper_crate";
+    const POT: &str = "content_chest_test:pot";
 
-    /// No block entity type of its own: both blocks are their template's.
+    /// These blocks inherit their block entity types from their templates.
     struct ContentChest;
 
     #[mod_api::__subscriptions]
     impl Hooks for ContentChest {
         fn register(&self, _: &mut dyn Registrar, _: &RegistrationContext) {}
         fn blocks(&self, _: &RegistrationContext, event: &mut BlocksEvent<'_>) {
+            event
+                .blocks
+                .push(mod_api::Block::new(POT, "minecraft:decorated_pot"));
             event
                 .blocks
                 .push(mod_api::Block::new(CRATE, "minecraft:chest"));
@@ -1623,6 +1657,13 @@ mod content_chest_tests {
             let registry = &game.pack.assets.registry;
             let crate_state = registry.default_state(CRATE).unwrap();
             let copper_state = registry.default_state(COPPER).unwrap();
+            let pot = [3, 64, 1];
+            game.world
+                .set(3, 64, 1, registry.default_state(POT).unwrap())
+                .unwrap();
+            game.block_entity_event(pot, 1, 0);
+            game.tick_block_entity_anims();
+            assert!(game.be_anims.pots.contains_key(&pot));
             for (pos, state) in [([1, 64, 1], crate_state), ([2, 64, 1], copper_state)] {
                 assert!(
                     game.level_set_block(level, pos, state, BlockUpdateFlags::NONE)

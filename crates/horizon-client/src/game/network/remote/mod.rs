@@ -1535,6 +1535,7 @@ impl Game<'_> {
     fn tick_remote_player(&mut self, running: bool, hold: bool) -> Result<()> {
         self.tick_remote_player_body(running, hold)
     }
+    #[cfg(test)]
     fn tick_local_player(
         &mut self,
         entity_collisions: Vec<horizon_core::geometry::Aabb>,
@@ -1542,11 +1543,14 @@ impl Game<'_> {
         sprint_window: i32,
         was_gliding_before_hook: Option<bool>,
     ) -> Result<()> {
+        let mut player_span = horizon_client::spans::recording_here()
+            .then(|| horizon_client::spans::guard("minecraft:player"));
         self.tick_local_player_body(
             entity_collisions,
             pushed,
             sprint_window,
             was_gliding_before_hook,
+            &mut player_span,
         )
     }
 

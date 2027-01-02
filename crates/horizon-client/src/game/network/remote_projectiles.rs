@@ -255,15 +255,17 @@ impl Game<'_> {
     /// sheds two entity-effect swirls in its colour while flying, one every
     /// fifth tick in a block; a spectral arrow an effect sparkle at its
     /// position while flying.
-    fn arrow_effect_particles(&mut self) {
-        let mut puffs: Vec<(Vec3, i32, u32)> = Vec::new();
-        for p in &self.creatures.projectiles {
+    fn arrow_effect_particles(&mut self, profiled: usize) {
+        let mut puffs = Vec::new();
+        for (i, p) in self.creatures.projectiles.iter().enumerate() {
             let Some(a) = p.arrow.as_ref().filter(|_| p.is_arrow()) else {
                 continue;
             };
             let at = p.position;
             if p.is_spectral_arrow() {
                 if !p.stuck {
+                    let _trail =
+                        (i < profiled).then(|| horizon_client::spans::guard(p.entity_type()));
                     let options = ParticleOptions::simple(ParticleType::Effect);
                     self.particles.add(&options, [at.x, at.y, at.z], [0.0; 3]);
                 }
@@ -274,10 +276,15 @@ impl Game<'_> {
                 (true, _) => 0,
                 (false, _) => 2,
             };
-            puffs.push((at, a.effect_color, count));
+            if count > 0 && a.effect_color != -1 {
+                puffs.push((i, a.effect_color, count));
+            }
         }
-        for (at, color, count) in puffs {
-            self.arrow_makeparticle(at, color, count);
+        // Spectral sparkles precede all tipped arrow particles.
+        for (i, color, count) in puffs {
+            let p = &self.creatures.projectiles[i];
+            let _trail = (i < profiled).then(|| horizon_client::spans::guard(p.entity_type()));
+            self.arrow_makeparticle(p.position, color, count);
         }
     }
 
@@ -332,16 +339,15 @@ impl Game<'_> {
 
     /// `DragonFireball.getTrailParticle`: dragon breath, where
     /// `createParticleTrail` puts every hurting projectile's trail.
-    pub(super) fn dragon_breath_trails(&mut self) {
+    pub(super) fn dragon_breath_trails(&mut self, profiled: usize) {
         let trail = ParticleOptions::simple(ParticleType::DragonBreath);
-        let at: Vec<Vec3> = self
-            .creatures
-            .projectiles
-            .iter()
-            .filter(|p| p.kind == ProjectileKind::DragonFireball)
-            .map(|p| p.position)
-            .collect();
-        for p in at {
+        for (i, projectile) in self.creatures.projectiles.iter().enumerate() {
+            if projectile.kind != ProjectileKind::DragonFireball {
+                continue;
+            }
+            let _trail =
+                (i < profiled).then(|| horizon_client::spans::guard(projectile.entity_type()));
+            let p = projectile.position;
             self.particles.add(&trail, [p.x, p.y + 0.5, p.z], [0.0; 3]);
         }
     }
@@ -357,16 +363,15 @@ impl Game<'_> {
 
     /// `ShulkerBullet.tick` on a client: two `END_ROD` particles in its
     /// 0.3125 box (`getRandomX(0.5)`, `getRandomY`, `getRandomZ(0.5)`).
-    pub(super) fn shulker_bullet_trails(&mut self) {
-        let bullets: Vec<Vec3> = self
-            .creatures
-            .projectiles
-            .iter()
-            .filter(|p| matches!(p.kind, ProjectileKind::ShulkerBullet { .. }))
-            .map(|p| p.position)
-            .collect();
+    fn shulker_bullet_trails(&mut self, profiled: usize) {
         let options = ParticleOptions::simple(ParticleType::EndRod);
-        for at in bullets {
+        for (i, projectile) in self.creatures.projectiles.iter().enumerate() {
+            if !matches!(projectile.kind, ProjectileKind::ShulkerBullet { .. }) {
+                continue;
+            }
+            let _trail =
+                (i < profiled).then(|| horizon_client::spans::guard(projectile.entity_type()));
+            let at = projectile.position;
             for _ in 0..2 {
                 let p = shulker_bullet_trail_at(at, self.particles.random());
                 self.particles.add(&options, p, [0.0; 3]);
@@ -811,9 +816,14 @@ impl Game<'_> {
         let mut rockets = self.rockets.lift();
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::OwnRocket);
-        for r in rockets.iter_mut().filter(|r| r.attached_to == Some(me)) {
-            self.follow_own_player(r);
-            self.rocket_spark(r);
+        {
+            // Follow only after player motion. The rocket already had a tick.
+            let _follow = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("ct_rocket_follow"));
+            for r in rockets.iter_mut().filter(|r| r.attached_to == Some(me)) {
+                self.follow_own_player(r);
+                self.rocket_spark(r);
+            }
         }
         self.rockets.restore(
             rockets,
@@ -839,6 +849,8 @@ impl Game<'_> {
             Some(world_movement!(self)),
         );
         self.tnts.retain_mut(|t| {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:tnt"));
             // A fluid lookup that fails leaves it where its move put it.
             let _ = t.tick(
                 world,
@@ -867,10 +879,14 @@ impl Game<'_> {
         // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
         // particle at (x, y + 0.5, z). The server's Level.addParticle never
         // reaches this window.
-        let smoking: Vec<Vec3> = self.tnts.iter().map(|t| t.position).collect();
-        let smoke = ParticleOptions::simple(ParticleType::Smoke);
-        for p in smoking {
-            self.particles.add(&smoke, [p.x, p.y + 0.5, p.z], [0.0; 3]);
+        if !self.tnts.is_empty() {
+            let _smoke = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("ct_tnt_smoke"));
+            let smoke = ParticleOptions::simple(ParticleType::Smoke);
+            for t in &self.tnts {
+                let p = t.position;
+                self.particles.add(&smoke, [p.x, p.y + 0.5, p.z], [0.0; 3]);
+            }
         }
         // FallingBlockEntity.tick runs on a client too: the block falls by
         // itself between the server's updates (every 20 ticks), then waits
@@ -878,8 +894,16 @@ impl Game<'_> {
         let mut falling = self.falling.lift();
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::Falling);
-        let mut air = self.air_moves(&falling).into_iter();
+        // All jobs in this batch belong to falling blocks. Measure elapsed
+        // client time once, including the join, without summing worker times.
+        let mut air = {
+            let _batch = (!falling.is_empty() && horizon_client::spans::recording_here())
+                .then(|| horizon_client::spans::guard("ct_falling_air"));
+            self.air_moves(&falling).into_iter()
+        };
         falling.for_each_mut(|f| {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:falling_block"));
             if let Some(moved) = air.next().flatten() {
                 moved.apply(f);
             } else if let Ok(FallStep::Landed(_)) = self.fall_step(f, false, &[]) {
@@ -920,22 +944,28 @@ impl Game<'_> {
                 targets: &[],
                 border: Some(self.border.bounds()),
             };
-            projectiles.for_each_mut(|p| match p.kind {
-                ProjectileKind::Arrow { .. } => {
-                    let _ = horizon_client::arrows::tick_client(p, &arrow_scene);
-                    if let Some(a) = p.arrow.as_mut() {
-                        arrow_events.extend(
-                            std::mem::take(&mut a.events)
-                                .into_iter()
-                                .map(|event| (p.position, event)),
-                        );
+            projectiles.for_each_mut(|p| {
+                let _span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard(p.entity_type()));
+                match p.kind {
+                    ProjectileKind::Arrow { .. } => {
+                        let _ = horizon_client::arrows::tick_client(p, &arrow_scene);
+                        if let Some(a) = p.arrow.as_mut() {
+                            arrow_events.extend(
+                                std::mem::take(&mut a.events)
+                                    .into_iter()
+                                    .map(|event| (p.position, event)),
+                            );
+                        }
                     }
+                    ProjectileKind::ShulkerBullet { .. } => remote_bullet_tick(p, &world),
+                    _ => pearl_sparks.extend(remote_projectile_tick(p, &world)),
                 }
-                ProjectileKind::ShulkerBullet { .. } => remote_bullet_tick(p, &world),
-                _ => pearl_sparks.extend(remote_projectile_tick(p, &world)),
             });
             let mut discarded = Vec::new();
             for t in &mut tridents {
+                let _span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("minecraft:trident"));
                 // `ThrownTrident.tick` on the client discards a returning
                 // trident at a mob owner's eye, as the server does.
                 if t.remote_tick(&world, self.remote_return_owner(t.owner)) {
@@ -947,6 +977,9 @@ impl Game<'_> {
             }
         }
         drop(rain);
+        // SurvivorsFirst appends nested spawns after the projectiles we ticked.
+        // They still emit particles in order, but have no tick to resume yet.
+        let ticked = projectiles.len();
         self.creatures.projectiles.restore(
             projectiles,
             horizon_client::join_seq::RestoreOrder::SurvivorsFirst,
@@ -962,17 +995,28 @@ impl Game<'_> {
         for (at, speed) in pearl_sparks {
             self.particles.add(&portal, at, speed);
         }
-        self.arrow_effect_particles();
-        let trails: Vec<Vec3> = self
-            .creatures
-            .projectiles
-            .iter()
-            .filter(|p| has_smoke_trail(&p.kind))
-            .map(|p| p.position)
-            .collect();
-        self.smoke_trails(trails);
-        self.dragon_breath_trails();
-        self.shulker_bullet_trails();
+        {
+            let profiled = if ticked != 0 && horizon_client::spans::recording_here() {
+                ticked
+            } else {
+                0
+            };
+            let _trails =
+                (profiled != 0).then(|| horizon_client::spans::guard("ct_projectile_trails"));
+            self.arrow_effect_particles(profiled);
+            let smoke = ParticleOptions::simple(ParticleType::Smoke);
+            for (i, projectile) in self.creatures.projectiles.iter().enumerate() {
+                if !has_smoke_trail(&projectile.kind) {
+                    continue;
+                }
+                let _trail =
+                    (i < profiled).then(|| horizon_client::spans::guard(projectile.entity_type()));
+                let p = projectile.position;
+                self.particles.add(&smoke, [p.x, p.y + 0.5, p.z], [0.0; 3]);
+            }
+            self.dragon_breath_trails(profiled);
+            self.shulker_bullet_trails(profiled);
+        }
         self.throwable_bubbles(bubbles);
         // FireworkRocketEntity.tick: a rocket attached to another entity
         // follows it, and every rocket leaves its spark trail on a client. One
@@ -982,6 +1026,8 @@ impl Game<'_> {
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::RemoteRocket);
         for r in &mut rockets {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:firework_rocket"));
             r.remote_step(
                 &mut SceneCollisions {
                     world: &self.world,
@@ -1005,6 +1051,8 @@ impl Game<'_> {
             horizon_client::join_seq::RestoreOrder::SurvivorsFirst,
         );
         for c in &mut self.crystals {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:end_crystal"));
             c.time += 1;
             c.position = step(c.id, c.position);
         }
@@ -1017,6 +1065,8 @@ impl Game<'_> {
     /// `AreaEffectCloud.clientTick` for each cloud a server tracks.
     fn tick_remote_clouds(&mut self) {
         for c in &self.potions.clouds {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:area_effect_cloud"));
             cloud_client_tick(&mut self.particles, c.at, c.radius, c.waiting, &c.particle);
         }
     }

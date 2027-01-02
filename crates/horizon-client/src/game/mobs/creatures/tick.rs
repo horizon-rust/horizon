@@ -698,7 +698,7 @@ impl Game<'_> {
         let delivery = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             while let Some(batch) = pending.batches.front_mut() {
                 self.creatures.deferred_hits = true;
-                let result = self.handle_mob_events_pending(&mut batch.normal);
+                let result = self.handle_mob_events_pending(&mut batch.normal, |_| {});
                 self.creatures.deferred_hits = false;
                 result?;
                 self.lan_guest_mob_events(&mut batch.guests);

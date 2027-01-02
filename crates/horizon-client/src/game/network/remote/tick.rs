@@ -178,7 +178,13 @@ impl Game<'_> {
         // reach its next move, this one.
         let pushed_after = self.remote_pushes(false);
         laps.lap("ct_player_area");
-        self.tick_remote_entities(running);
+        {
+            // `ClientLevel.tickEntities` has this profiler parent even while
+            // the level is frozen; its per-entity scopes follow the existing
+            // frozen and passenger eligibility checks in the dispatch.
+            let _span = horizon_client::spans::guard("entities");
+            self.tick_remote_entities(running);
+        }
         laps.lap("ct_entities");
         self.tick_random_textures();
         // Breeze.tick's block dust: drawn by each client for the breezes it sees.
@@ -190,20 +196,26 @@ impl Game<'_> {
         // Level.tickBlockEntities: a frozen level ticks no block entities.
         // A step advances the moving pistons created by the block event once,
         // rather than finishing them during the frozen ticks between steps.
-        if running {
-            self.tick_block_entity_anims();
-            self.tick_remote_spawners();
-            self.tick_remote_songs();
-            self.client_tick_beacons();
-            self.tick_remote_potent_sulfur();
-            self.with_level(|b, level, ticks| {
-                b.client_tick_block_entities(level, ticks);
-            });
-            // Defer piston entity sweeps (player and other bodies together in
-            // ticker order) until after local travel, keeping pre-tick piston
-            // collision shapes visible during travel.
-            if self.block_ticks.piston_pushes.is_empty() {
-                self.sync_moving_pistons();
+        {
+            let _span = horizon_client::spans::guard("blockEntities");
+            if running {
+                self.tick_block_entity_anims();
+                self.tick_remote_spawners();
+                self.tick_remote_songs();
+                self.client_tick_beacons();
+                self.tick_remote_potent_sulfur();
+                self.with_level(|b, level, ticks| {
+                    b.client_tick_block_entities_with(level, ticks, || {
+                        horizon_client::spans::recording_here()
+                            .then(|| horizon_client::spans::guard("minecraft:piston"))
+                    });
+                });
+                // Defer piston entity sweeps (player and other bodies together in
+                // ticker order) until after local travel, keeping pre-tick piston
+                // collision shapes visible during travel.
+                if self.block_ticks.piston_pushes.is_empty() {
+                    self.sync_moving_pistons();
+                }
             }
         }
         laps.lap("ct_block_entities");
@@ -248,10 +260,15 @@ impl Game<'_> {
         }
         // `ClientLevel.tickNonPassenger` counts the local player before LocalPlayer.tick's
         // loaded check, including while the level is frozen.
+        let entities = horizon_client::spans::guard("entities");
+        let mut player_span = horizon_client::spans::recording_here()
+            .then(|| horizon_client::spans::guard("minecraft:player"));
         if let Some(r) = self.remote.as_mut() {
             r.own_tick_count = r.own_tick_count.wrapping_add(1);
         }
         if self.player.is_none() || !self.remote.as_ref().is_some_and(|r| r.loaded_sent) {
+            drop(player_span);
+            drop(entities);
             // Block entities still tick while LocalPlayer.tick and sendChanges wait for loading.
             return horizon_client::block_contact::in_client_level(self.dim.id(), || {
                 self.push_remote_piston_entities()
@@ -280,7 +297,13 @@ impl Game<'_> {
             self.player_vanilla_collisions()
         };
         let result = horizon_client::block_contact::in_client_level(self.dim.id(), || {
-            self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
+            self.tick_local_player_body(
+                entity_collisions,
+                pushed,
+                sprint_window,
+                pre_hook_gliding,
+                &mut player_span,
+            )
         });
         entity_section_steps::player_after(self, player_from);
         // `EntityEvent.Size` for the pose the tick set.
@@ -288,6 +311,8 @@ impl Game<'_> {
         if let Some(player) = player {
             self.native_player_tick_post(mod_api::__private::PlayerTickPostCall { player });
         }
+        drop(player_span);
+        drop(entities);
         laps.lap("ct_player");
         result
     }
@@ -300,6 +325,7 @@ impl Game<'_> {
         pushed: Vec3,
         sprint_window: i32,
         was_gliding_before_hook: Option<bool>,
+        player_span: &mut Option<horizon_client::spans::Guard>,
     ) -> Result<()> {
         // Player.tick's ItemCooldowns.tick, after Pre and after
         // handleKeybinds: this path replaces `tick_world`'s for a server's
@@ -379,7 +405,6 @@ impl Game<'_> {
         self.rope_rot_old = (self.yaw, self.pitch);
         // Before the tick, and a rider's toggle in `remote_ride`.
         let was_flying = self.player.as_ref().is_some_and(|p| p.flying);
-        let mut laps = horizon_client::spans::laps();
         // Keep the mod part of this tick's movement snapshot distinct for wall escape.
         let mut entity_collisions = entity_collisions;
         let first_mod = entity_collisions.len();
@@ -399,7 +424,10 @@ impl Game<'_> {
         // Entity.rideTick runs the player's travel before seating it.
         let had_vehicle = self.riding.is_some();
         // A passenger moves with its vehicle (Entity.rideTick), not by itself.
-        let riding = !dead && self.remote_ride(keys, sprint_window)?;
+        let riding = !dead && self.remote_ride_profiled(keys, sprint_window, player_span)?;
+        // The driven vehicle has its own sibling scope. Start laps only once
+        // the rider's scope is stable so no lap crosses the vehicle tick.
+        let mut laps = horizon_client::spans::laps();
         // An unavailable seat makes remote_ride detach and walk this tick.
         // We skipped collecting walking obstacles while still mounted.
         let entity_collisions = if had_vehicle && self.riding.is_none() {
@@ -900,7 +928,10 @@ mod tests {
 
             horizon_client::spans::record_here(true);
             let _ = horizon_client::spans::take_raw();
-            game.tick_remote().unwrap();
+            {
+                let _tick = horizon_client::spans::guard("tick");
+                game.tick_remote().unwrap();
+            }
             game.joined_geometry(
                 glam::DVec3::new(0.5, 65.0, 0.5),
                 1.0,
@@ -928,8 +959,28 @@ mod tests {
                 assert!(names.contains(&name), "{name} missing: {names:?}");
             }
             // The entities' steps run inside `ct_entities`, so their times are not counted twice.
+            let mut child = spans
+                .iter()
+                .position(|s| s.name == "minecraft:pig")
+                .unwrap();
+            for parent in ["ct_mobs", "entities", "ct_entities", "tick"] {
+                let depth = spans[child].depth;
+                child = (child + 1..spans.len())
+                    .find(|&i| spans[i].depth < depth)
+                    .unwrap();
+                assert_eq!(spans[child].name, parent);
+                assert_eq!(spans[child].depth + 1, depth);
+            }
+            let mut profile = horizon_client::profiler_chart::FrameProfile::default();
+            profile.add_frame(std::time::Duration::from_secs(1), &spans);
+            assert!(
+                profile
+                    .times(&["tick", "entities"])
+                    .iter()
+                    .any(|row| row.name == "minecraft:pig")
+            );
             let depth = |name| spans.iter().find(|s| s.name == name).unwrap().depth;
-            assert_eq!(depth("ct_mobs"), depth("ct_entities") + 1);
+            assert_eq!(depth("blockEntities"), depth("ct_block_entities") + 1);
             assert_eq!(depth("tp_emitters"), depth("tp_engine") + 1);
         });
     }

@@ -321,6 +321,8 @@ impl Game<'_> {
     }
 
     fn tick_one_bolt(&mut self, b: &mut Bolt) -> bool {
+        let _span = (self.remote.is_some() && horizon_client::spans::recording_here())
+            .then(|| horizon_client::spans::guard("minecraft:lightning_bolt"));
         gp::tick_one_bolt(self, b)
     }
 

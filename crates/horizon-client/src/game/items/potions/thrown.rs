@@ -433,6 +433,8 @@ impl Game<'_> {
     pub(super) fn step_remote_thrown(&mut self) {
         let mut thrown = std::mem::take(&mut self.potions.thrown);
         for t in &mut thrown {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard(t.entity_type()));
             t.previous = t.position;
             t.age += 1;
             if t.age == 1 {

@@ -172,6 +172,8 @@ impl Game<'_> {
     pub(super) fn tick_remote_fangs(&mut self) {
         let mut bursts = Vec::new();
         self.fangs.list.for_each_mut(|f| {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:evoker_fangs"));
             if f.started {
                 f.life -= 1;
                 if f.life == 14 {
@@ -183,6 +185,12 @@ impl Game<'_> {
                 }
             }
         });
+        if bursts.is_empty() {
+            return;
+        }
+        // Keep all fang RNG draws ahead of insertion into the particle engine.
+        let _particles = horizon_client::spans::recording_here()
+            .then(|| horizon_client::spans::guard("ct_fang_particles"));
         let crit = ParticleOptions::simple(ParticleType::Crit);
         for crits in bursts {
             for (at, velocity) in crits {

@@ -574,6 +574,19 @@ impl Game<'_> {
     /// `LocalPlayer.rideTick`: the vehicle moves on the last tick's input;
     /// the player travels on this tick's input before taking its seat.
     pub(super) fn remote_ride(&mut self, keys: Keys, sprint_window: i32) -> Result<bool> {
+        let mut player_span = horizon_client::spans::recording_here()
+            .then(|| horizon_client::spans::guard("minecraft:player"));
+        self.remote_ride_profiled(keys, sprint_window, &mut player_span)
+    }
+
+    /// Only driving interrupts the player's timing. Seat placement and rider
+    /// travel belong to the player, including on passive vehicles.
+    pub(super) fn remote_ride_profiled(
+        &mut self,
+        keys: Keys,
+        sprint_window: i32,
+        player_span: &mut Option<horizon_client::spans::Guard>,
+    ) -> Result<bool> {
         let Some(id) = self.riding else {
             return Ok(false);
         };
@@ -605,7 +618,19 @@ impl Game<'_> {
             // LocalPlayer.aiStep: the jump bar charges while jump is held.
             let jump = self.charge_mount_jump(i, keys);
             if self.drives(&self.mobs[i]) {
+                drop(player_span.take());
+                let mount_span = if horizon_client::spans::recording_here() {
+                    let vanilla_id =
+                        horizon_client::mobs::species::vanilla_id(self.mobs[i].kind.species);
+                    (self.mobs[i].kind.id == vanilla_id)
+                        .then(|| horizon_client::spans::guard(vanilla_id))
+                } else {
+                    None
+                };
                 self.drive_mount(i, keys, jump);
+                drop(mount_span);
+                *player_span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("ct_player_resume"));
             }
             // Another animal moves on the server with the rider's input
             // (PlayerInput); the rider sits where `positionRider` puts it.
@@ -663,8 +688,19 @@ impl Game<'_> {
             let mut b = self.boats[i].clone();
             if self.controls_boat(id) {
                 let before = (b.position, b.yaw);
-                self.step_driven_boat(&mut b);
-                b = self.tick_boat(b, true);
+                drop(player_span.take());
+                b = {
+                    let _boat_span = if horizon_client::spans::recording_here() {
+                        super::remote_objects::boat_tick_span_name(&b.wood, b.chest)
+                            .map(horizon_client::spans::guard)
+                    } else {
+                        None
+                    };
+                    self.step_driven_boat(&mut b);
+                    self.tick_boat(b, true)
+                };
+                *player_span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("ct_player_resume"));
                 (b.previous, b.previous_yaw) = before;
                 b.input = [keys.left, keys.right, keys.forward, keys.backward];
             }
@@ -976,7 +1012,14 @@ impl Game<'_> {
     /// dragged by a column it is inside) and `tickBubbleColumn`'s wobble from
     /// the synched bubble time, followed by the oars on boats this client does not drive.
     pub(super) fn tick_remote_boat_bubbles(&mut self) {
+        let batch = (!self.boats.is_empty() && horizon_client::spans::recording_here())
+            .then(|| horizon_client::spans::guard("ct_boat_bubbles"));
         for i in 0..self.boats.len() {
+            let _boat = batch.as_ref().and_then(|_| {
+                let boat = &self.boats[i];
+                super::remote_objects::boat_tick_span_name(&boat.wood, boat.chest)
+                    .map(horizon_client::spans::guard)
+            });
             let driven = self.controls_boat(self.boats[i].id);
             if !driven {
                 // `AbstractBoat.tick`: the non-authoritative copy carries no

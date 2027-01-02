@@ -97,6 +97,11 @@ pub(super) struct ThrownPotion {
     random: EntityRandom,
 }
 horizon_client::impl_joined!(ThrownPotion);
+impl ThrownPotion {
+    pub(in crate::game) fn entity_type(&self) -> &'static str {
+        self.kind
+    }
+}
 /// `AreaEffectCloud` wait time set by `ThrownLingeringPotion.onHitAsPotion`.
 pub(super) const LINGERING_WAIT: i32 = 10;
 /// `AreaEffectCloud.DEFAULT_REAPPLICATION_DELAY`.

@@ -24,6 +24,9 @@ mod client_living_hurt_tests {
     include!("client_living_hurt_tests.rs");
 }
 
+#[path = "client_tick_profiler_tests.rs"]
+mod client_tick_profiler_tests;
+
 #[test]
 #[ignore = "daily"]
 fn content_do_push_also_controls_a_guests_local_push() {

@@ -937,7 +937,10 @@ impl Game<'_> {
         gp::remote_hook_motion(self, id, v)
     }
     pub(super) fn tick_remote_hooks(&mut self) {
-        gp::tick_remote_hooks(self);
+        gp::tick_remote_hooks_with(self, || {
+            horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:fishing_bobber"))
+        });
     }
     #[cfg(test)]
     fn open_water_type(&self, x: i32, y: i32, z: i32) -> u8 {

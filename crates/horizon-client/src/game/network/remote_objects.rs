@@ -11,6 +11,32 @@ use horizon_core::random::RandomSource;
 use horizon_protocol::entity_data::Value;
 use std::sync::Arc;
 
+pub(super) fn boat_tick_span_name(wood: &str, chest: bool) -> Option<&'static str> {
+    Some(match (wood, chest) {
+        ("oak", false) => "minecraft:oak_boat",
+        ("spruce", false) => "minecraft:spruce_boat",
+        ("birch", false) => "minecraft:birch_boat",
+        ("jungle", false) => "minecraft:jungle_boat",
+        ("acacia", false) => "minecraft:acacia_boat",
+        ("dark_oak", false) => "minecraft:dark_oak_boat",
+        ("mangrove", false) => "minecraft:mangrove_boat",
+        ("cherry", false) => "minecraft:cherry_boat",
+        ("pale_oak", false) => "minecraft:pale_oak_boat",
+        ("bamboo", false) => "minecraft:bamboo_raft",
+        ("oak", true) => "minecraft:oak_chest_boat",
+        ("spruce", true) => "minecraft:spruce_chest_boat",
+        ("birch", true) => "minecraft:birch_chest_boat",
+        ("jungle", true) => "minecraft:jungle_chest_boat",
+        ("acacia", true) => "minecraft:acacia_chest_boat",
+        ("dark_oak", true) => "minecraft:dark_oak_chest_boat",
+        ("mangrove", true) => "minecraft:mangrove_chest_boat",
+        ("cherry", true) => "minecraft:cherry_chest_boat",
+        ("pale_oak", true) => "minecraft:pale_oak_chest_boat",
+        ("bamboo", true) => "minecraft:bamboo_chest_raft",
+        _ => return None,
+    })
+}
+
 /// `Mth.rotLerp(alpha, from, to)`: `from` turned `alpha` of the way to `to` by
 /// the shorter arc (`wrapDegrees` of the difference).
 pub(super) fn rot_lerp(alpha: f32, from: f32, to: f32) -> f32 {
@@ -463,6 +489,11 @@ impl Game<'_> {
     ) {
         let mut cart = 0;
         while cart < self.carts.len() {
+            let _span = if horizon_client::spans::recording_here() {
+                Some(horizon_client::spans::guard(self.carts[cart].kind.id()))
+            } else {
+                None
+            };
             let (id, from, to, kind, fuse, fuel) = self.carts.update(cart, |c| {
                 let from = c.position;
                 c.previous = c.position;
@@ -513,6 +544,14 @@ impl Game<'_> {
         let driven = self.riding.filter(|&id| self.controls_boat(id));
         let mut boat = 0;
         while boat < self.boats.len() {
+            let _span = if horizon_client::spans::recording_here() {
+                (Some(self.boats[boat].id) != driven)
+                    .then(|| boat_tick_span_name(&self.boats[boat].wood, self.boats[boat].chest))
+                    .flatten()
+                    .map(horizon_client::spans::guard)
+            } else {
+                None
+            };
             let (id, from, to) = self.boats.update(boat, |b| {
                 if Some(b.id) == driven {
                     return (b.id, b.position, b.position);
@@ -542,6 +581,8 @@ impl Game<'_> {
         }
         let mut stand = 0;
         while stand < self.armor_stands.len() {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:armor_stand"));
             let (id, from, to) = {
                 let a = &mut self.armor_stands[stand];
                 let from = a.position;

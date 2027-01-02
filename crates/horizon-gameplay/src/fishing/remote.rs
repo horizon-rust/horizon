@@ -184,10 +184,19 @@ pub fn remote_hook_motion<H: FishingHost + ?Sized>(h: &mut H, id: u32, v: Vec3) 
 /// updates (every five ticks), floating in water and riding what it
 /// hooked, as the server's does.
 pub fn tick_remote_hooks<H: FishingHost + ?Sized>(host: &mut H) {
+    tick_remote_hooks_with(host, || ());
+}
+
+/// Keep a caller-owned scope open for each local or remote bobber tick.
+pub fn tick_remote_hooks_with<H: FishingHost + ?Sized, G>(
+    host: &mut H,
+    mut hook_scope: impl FnMut() -> G,
+) {
     if !host.is_remote() {
         return;
     }
     if let Some(mut h) = host.hook_slot_mut().extract() {
+        let _scope = hook_scope();
         h.previous = h.position;
         h.position = h.lerp.step(h.position);
         let before = h.position;
@@ -204,6 +213,7 @@ pub fn tick_remote_hooks<H: FishingHost + ?Sized>(host: &mut H) {
     }
     let mut hooks = host.take_remote_hooks();
     for h in &mut hooks {
+        let _scope = hook_scope();
         h.previous = h.position;
         h.position = h.lerp.step(h.position);
         let before = h.position;

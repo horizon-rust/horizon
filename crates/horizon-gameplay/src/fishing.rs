@@ -42,7 +42,7 @@ pub use remote::{
     clear_remote_hooks, client_hook_step, fishing_bobbing_reference, fishing_fallback_reference,
     fishing_tick_reference, hook_block_hit, hook_border_stop, lan_hook_states, remote_hook_data,
     remote_hook_event, remote_hook_motion, remove_remote_hook, spawn_remote_hook, step_npc_hook,
-    tick_remote_hooks, unload_fishing_hooks,
+    tick_remote_hooks, tick_remote_hooks_with, unload_fishing_hooks,
 };
 pub use render::{
     bobber_quad_vertices, first_person_rod_hand, fishing_line_segments, remote_hook_hand,

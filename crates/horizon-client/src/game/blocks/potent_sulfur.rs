@@ -557,6 +557,11 @@ impl Game<'_> {
         let Some((_, geyser)) = self.potent_sulfur_state(pos) else {
             return;
         };
+        // Dry sulfur has no client ticker, but setLevel still initializes its clock.
+        let _span = (geyser != Geyser::Dry
+            && self.remote.is_some()
+            && horizon_client::spans::recording_here())
+        .then(|| horizon_client::spans::guard("minecraft:potent_sulfur"));
         let time = self.world.game_time;
         // The player's push already ran among the moving pistons this tick
         // (`launch_geyser`, stamped): the plume and sound still tick here,

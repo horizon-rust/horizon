@@ -728,12 +728,17 @@ impl Game<'_> {
         // The client ticks (particles, sounds, the turning mob) are for a
         // window; a dedicated or integrated server has none.
         if this.options.dedicated.is_none() {
+            // Keep these client-side block entity tickers in the same
+            // Level.tickBlockEntities profiler subtree as the server pass.
+            let _span = horizon_client::spans::guard("blockEntities");
             let spawners = std::mem::take(&mut this.spawner_tick_positions);
             this.client_tick_spawners(&spawners);
             this.spawner_tick_positions = spawners;
             let trial_spawners = std::mem::take(&mut this.trial_spawner_tick_positions);
             for key in trial_spawners.iter().copied() {
-                this.client_tick_trial_spawner(key);
+                horizon_client::spans::time("minecraft:trial_spawner", || {
+                    this.client_tick_trial_spawner(key);
+                });
             }
             this.trial_spawner_tick_positions = trial_spawners;
         }

@@ -905,10 +905,8 @@ pub struct BlockEntityAnims {
     pub random: LegacyRandom,
     /// [`Ticker`] by block state id (see [`BlockEntityAnims::classify`]).
     pub kinds: Vec<Option<Ticker>>,
-    /// The drawn block entities with a ticker, sorted by position, and the
-    /// renderer's block entity revision they were read at.
+    /// The loaded block entities with a client ticker, sorted by position.
     pub present: Vec<([i32; 3], Ticker)>,
-    pub present_revision: Option<u64>,
 }
 impl Default for BlockEntityAnims {
     fn default() -> Self {
@@ -927,7 +925,6 @@ impl Default for BlockEntityAnims {
             random: LegacyRandom::new(0x6c6576656c),
             kinds: Vec::new(),
             present: Vec::new(),
-            present_revision: None,
         }
     }
 }
@@ -941,7 +938,6 @@ impl BlockEntityAnims {
                     .and_then(|s| ticker(&s.name, |k| s.properties.get(k).cloned()))
             })
             .collect();
-        self.present_revision = None;
     }
     /// The ticker of a block state.
     pub fn ticker(&self, state: u32) -> Option<Ticker> {
@@ -957,6 +953,8 @@ impl BlockEntityAnims {
     pub fn retain_present_preserving_bells(&mut self, present: &[([i32; 3], Ticker)]) {
         self.retain_animations(present, true);
     }
+    // Event-driven pots can be absent from the ticker list. The client
+    // checks their loaded block state separately.
     fn retain_animations(&mut self, present: &[([i32; 3], Ticker)], keep_bells: bool) {
         let is = |p: &[i32; 3], f: fn(&Ticker) -> bool| {
             present
@@ -974,7 +972,6 @@ impl BlockEntityAnims {
             .retain(|p, _| is(p, |t| *t == Ticker::Conduit));
         self.skulls
             .retain(|p, _| is(p, |t| matches!(t, Ticker::Skull { .. })));
-        self.pots.retain(|p, _| is(p, |t| *t == Ticker::Pot));
         self.gateways
             .retain(|p, _| is(p, |t| *t == Ticker::Gateway));
     }

@@ -1200,6 +1200,16 @@ impl Behaviours {
         level: &mut L,
         ticks: &mut Ticks,
     ) {
+        self.client_tick_block_entities_with(level, ticks, || ());
+    }
+
+    /// Open a caller-owned timing scope only for a live moving piston.
+    pub fn client_tick_block_entities_with<L: LevelAccess + ?Sized, G>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        mut piston_scope: impl FnMut() -> G,
+    ) {
         let tickers: Vec<(BlockPos, u64)> = ticks
             .moving_pistons
             .iter()
@@ -1213,6 +1223,7 @@ impl Behaviours {
                 let mut sim = self.sim(level, ticks);
                 let state = sim.state(pos);
                 if sim.b.is_block(state, sim.b.named.moving_piston) {
+                    let _scope = piston_scope();
                     sim.moving_piston_tick(pos);
                 } else {
                     sim.remove_moving_piston(pos);
