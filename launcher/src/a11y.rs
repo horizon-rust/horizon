@@ -26,6 +26,7 @@
 //! `docs/launcher-accessibility.md`.
 
 use gpui::{prelude::*, Div, Role, SharedString, Stateful};
+use std::path::Path;
 
 /// One control built in this thread, for the audit test.
 #[cfg(test)]
@@ -164,6 +165,22 @@ impl A11yName for Stateful<Div> {
         });
         self.aria_label(name)
     }
+}
+
+/// The accessible name for a mod switch. Missing or whitespace-only titles fall back to the
+/// project id, then to the installed file name.
+pub(crate) fn mod_switch_name(title: &str, project: &str, file: &str) -> String {
+    if !title.trim().is_empty() {
+        return title.to_owned();
+    }
+    if !project.trim().is_empty() {
+        return project.to_owned();
+    }
+    Path::new(file)
+        .file_name()
+        .unwrap_or(file.as_ref())
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -316,5 +333,30 @@ mod tests {
                 control.id
             );
         }
+    }
+
+    #[test]
+    fn blank_mod_titles_fall_back_to_project_or_file_in_accessibility_names() {
+        let t = theme();
+        let _ = recorded();
+        let _screen =
+            gpui::div()
+                .child(
+                    crate::switch("sample-project-mod-switch", true, &t)
+                        .a11y_name(mod_switch_name(" \t", "project-id", "mods/unnamed.jar")),
+                )
+                .child(
+                    crate::switch("sample-file-mod-switch", true, &t).a11y_name(mod_switch_name(
+                        "\t",
+                        "",
+                        "mods/unnamed.jar",
+                    )),
+                );
+
+        let controls = recorded();
+        assert_eq!(controls.len(), 2, "{controls:?}");
+        assert_eq!(controls[0].name, "project-id");
+        assert_eq!(controls[1].name, "unnamed.jar");
+        assert!(controls.iter().all(|c| !c.name.trim().is_empty()));
     }
 }

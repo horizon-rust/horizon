@@ -1,5 +1,5 @@
 use super::*;
-use crate::a11y::A11yName;
+use crate::a11y::{mod_switch_name, A11yName};
 
 /// The save folder distinguishes worlds with the same in-game name.
 pub(super) fn world_picker_folder(path: &Path) -> String {
@@ -595,7 +595,7 @@ impl Launcher {
                         // right (#21308).
                         .child(
                             switch(format!("mods-switch-knob-{}", e.project), on, &t)
-                                .a11y_name(e.title.clone()),
+                                .a11y_name(mod_switch_name(&e.title, &e.project, &e.file)),
                         )
                         .child(text(theme::LABEL).text_color(t.ink_soft).child(if on {
                             tr("On")

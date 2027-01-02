@@ -8,7 +8,7 @@
 //! asked for in one request and kept beside the image cache, the images through the Mods page's
 //! cache at the row's size), else the package's icon or the one its jar names, else a generic glyph.
 use super::*;
-use crate::a11y::A11yName;
+use crate::a11y::{mod_switch_name, A11yName};
 use crate::plate::alpha;
 use crate::shell::{c, Action};
 use build_mode::ModKind;
@@ -1220,7 +1220,11 @@ impl Launcher {
             let switch_row = row.clone();
             div().child(
                 switch(format!("mod-switch-{}", row.file), row.on, &t)
-                    .a11y_name(row.name.clone())
+                    .a11y_name(mod_switch_name(
+                        &row.name,
+                        row.entry.as_ref().map(|e| e.project.as_str()).unwrap_or(""),
+                        &row.file,
+                    ))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.switch_mod(&switch_row);
                         cx.notify();
