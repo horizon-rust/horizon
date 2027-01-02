@@ -1930,6 +1930,16 @@ impl PlacementContext for World<'_> {
             .is_some_and(|w| w >> (feature.0 % 64) & 1 != 0))
     }
     fn block_state(&mut self, position: [i32; 3]) -> Result<BlockStateId, PlacementQueryError> {
+        // WorldGenRegion reaches past the nine chunks held here, to chunks with no
+        // terrain yet: a wide piece's processors read every block of its template.
+        if self
+            .region
+            .chunk(position[0] >> 4, position[2] >> 4)
+            .is_err()
+        {
+            let registry = self.decoration.bindings.registry();
+            return Ok(registry.default_state("minecraft:air").unwrap());
+        }
         self.region.block_state(position)
     }
     /// TerrainRegion::block_matches_tag (the region holds the same tag
