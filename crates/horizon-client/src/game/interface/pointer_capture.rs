@@ -186,7 +186,9 @@ impl Game<'_> {
                 match mapped {
                     Ok(slot_key @ (KeyCode::ShiftLeft | KeyCode::ControlLeft)) => {
                         let slot = usize::from(slot_key == KeyCode::ControlLeft);
-                        if !toggles[slot] {
+                        // A held Shift must not flip a pad latch a second time
+                        // when screen_closed restores the suspended toggle.
+                        if self.toggles.0[slot].should_set_on_ingame_focus(toggles[slot]) {
                             self.toggles.0[slot].set_down(true, false);
                             self.sync_toggle(slot);
                         }

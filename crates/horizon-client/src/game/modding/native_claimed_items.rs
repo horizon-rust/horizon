@@ -29,6 +29,9 @@ pub(super) struct ModInput {
     events: BTreeMap<String, Vec<ModEvent>>,
     using: Option<ModUse>,
     pub(super) mappings: horizon_client::keymapping::ModKeys,
+    pub(super) virtual_keys: horizon_client::held::HeldKeys,
+    /// Source that latched controller/touch toggle Sneak, cleared when Sneak turns off.
+    pub(super) sneak_toggle_source: Option<horizon_client::held::Source>,
 }
 
 impl ModInput {

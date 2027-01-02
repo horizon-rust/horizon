@@ -1,0 +1,6 @@
+horizon-client game::android_touch::tests::a_custom_key_and_a_touch_action_share_a_mod_hold_until_both_lift lib daily resources
+horizon-client game::native_key_mappings::tests::blocking_overlay_releases_the_pad_sneak_mapping lib daily resources
+horizon-client game::native_key_mappings::tests::closing_a_screen_restores_pad_sneak_without_clicking_over_held_shift lib daily resources
+horizon-client game::native_key_mappings::tests::mod_sneak_releases_the_pad_sneak_mapping lib daily resources
+horizon-client game::native_key_mappings::tests::reload_shift_releases_the_pad_sneak_mapping lib daily resources
+horizon-client game::native_key_mappings::tests::toggle_crouch_mirrors_taps_until_the_next_press lib daily resources

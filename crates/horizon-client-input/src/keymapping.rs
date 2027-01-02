@@ -112,7 +112,7 @@ impl KeyState {
     }
     /// `shouldSetOnIngameFocus` for a keyboard-bound, bound key.
     pub fn should_set_on_ingame_focus(&self, needs_toggle: bool) -> bool {
-        self.keyboard && (self.toggle.is_none() || !needs_toggle)
+        self.keyboard && (self.toggle.is_none() || !self.needs_toggle(needs_toggle))
     }
     /// `release` (a screen opened): drops pending clicks and the held state.
     pub fn release(&mut self, needs_toggle: bool) {
@@ -136,6 +136,10 @@ impl KeyState {
     /// Clicks not yet consumed.
     pub fn pending_clicks(&self) -> i32 {
         self.click_count
+    }
+    /// A screen temporarily released this toggle and may restore it on close.
+    pub fn suspended_by_screen(&self) -> bool {
+        self.released_by_screen_when_down
     }
     /// `shouldRestoreStateOnScreenClosed` (clears the remembered release).
     pub fn should_restore_state_on_screen_closed(&mut self, needs_toggle: bool) -> bool {
@@ -363,6 +367,20 @@ impl ModKeys {
             screen_open,
             held,
         );
+    }
+    /// Restores the held state of active mappings bound to `input` without queuing a click
+    /// (for toggle states restored when a screen closes).
+    pub fn hold_without_click(&mut self, input: &str, screen_open: bool, held: u32) {
+        let Some(indices) = self.by_input.get(input) else {
+            return;
+        };
+        for &index in indices {
+            let key = &mut self.keys[index];
+            if key.active(held, screen_open) {
+                key.state.set_down(true, false);
+                self.idle = false;
+            }
+        }
     }
     /// Dispatch a mouse event by the identity resolved at binding time.
     pub fn button(

@@ -49,6 +49,9 @@ pub(super) struct PlayTouch {
     /// every touch press records the same `Source::Touch`, so without
     /// this one finger's release would remove another's hold.
     keys: HashMap<KeyCode, usize>,
+    // Raw custom keys and action buttons can share a mod binding even when
+    // the player's vanilla key bindings translate them differently.
+    mod_keys: HashMap<KeyCode, usize>,
     mouse: [usize; 2],
 }
 
@@ -64,6 +67,23 @@ const TOUCH_BUTTONS: [(Button, Option<&str>); 7] = [
     (Button::LeftTrigger, Some("key.use")),
     (Button::RightTrigger, Some("key.attack")),
 ];
+
+/// Only the first press and last release change the shared key state.
+fn touch_key_edge(keys: &mut HashMap<KeyCode, usize>, key: KeyCode, down: bool) -> bool {
+    if down {
+        let owners = keys.entry(key).or_default();
+        *owners += 1;
+        return *owners == 1;
+    }
+    if let Some(owners) = keys.get_mut(&key)
+        && *owners > 1
+    {
+        *owners -= 1;
+        return false;
+    }
+    keys.remove(&key);
+    true
+}
 
 fn touch_button_down(state: &PadState, button: Button) -> bool {
     match button {
@@ -285,25 +305,28 @@ impl Game<'_> {
         key: KeyCode,
         down: bool,
     ) -> horizon_client::Result<()> {
-        let fire = if down {
-            let owners = self.touch_play.keys.entry(key).or_default();
-            *owners += 1;
-            *owners == 1
-        } else {
-            match self.touch_play.keys.get_mut(&key) {
-                Some(owners) if *owners > 1 => {
-                    *owners -= 1;
-                    false
-                }
-                Some(_) => {
-                    self.touch_play.keys.remove(&key);
-                    true
-                }
-                None => true,
-            }
-        };
-        if fire {
-            self.mapped_key(key, down, false, key, Source::Touch)?;
+        self.touch_mapped_key_with_mod_sync(key, down, true)
+    }
+
+    pub(super) fn touch_mod_key(&mut self, key: KeyCode, down: bool) {
+        if touch_key_edge(&mut self.touch_play.mod_keys, key, down)
+            && !(self.screen == Screen::Playing && self.replay.playing())
+        {
+            self.sync_virtual_mod_key(key, down, false, Source::Touch);
+        }
+    }
+
+    fn touch_mapped_key_with_mod_sync(
+        &mut self,
+        key: KeyCode,
+        down: bool,
+        sync_mod: bool,
+    ) -> horizon_client::Result<()> {
+        if sync_mod {
+            self.touch_mod_key(key, down);
+        }
+        if touch_key_edge(&mut self.touch_play.keys, key, down) {
+            self.mapped_key_with_mod_sync(key, down, false, key, Source::Touch, false)?;
             if down && Action::Jump.key() == Some(key) && self.keys.held_by(&key, Source::Touch) {
                 self.touch_play.jump_pending = true;
             }
@@ -444,9 +467,10 @@ impl Game<'_> {
             if let Some(action) = token.strip_prefix("action:") {
                 self.touch_action(action, down);
             } else if let Some(key) = horizon_client::keybinds::key_code(&token) {
+                self.touch_mod_key(key, down);
                 for mapped in self.settings.keys.translate_all(key) {
                     let result = match mapped {
-                        Ok(k) => self.touch_mapped_key(k, down),
+                        Ok(k) => self.touch_mapped_key_with_mod_sync(k, down, false),
                         Err(button) => self.touch_mouse_mapping(button, down, false),
                     };
                     if let Err(e) = result {
@@ -510,6 +534,32 @@ impl Game<'_> {
 mod tests {
     use super::{Button, PadState, TOUCH_BUTTONS, touch_button_down};
     use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_custom_key_and_a_touch_action_share_a_mod_hold_until_both_lift() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.title = None;
+            game.screen = super::Screen::Playing;
+            game.native_input
+                .mappings
+                .bind([horizon_client::keymapping::ModBinding {
+                    owner: "test",
+                    id: "jump",
+                    input: "key.keyboard.space".into(),
+                    modifiers: 0,
+                    context: horizon_client::keymapping::MappingContext::InGame,
+                }]);
+            game.touch_action("key.jump", true);
+            game.touch_mod_key(super::KeyCode::Space, true);
+            game.touch_mod_key(super::KeyCode::Space, false);
+            assert!(game.is_down("test", "jump"));
+            assert!(game.consume_click("test", "jump"));
+            assert!(!game.consume_click("test", "jump"));
+            game.touch_action("key.jump", false);
+            assert!(!game.is_down("test", "jump"));
+        });
+    }
 
     #[test]
     fn camera_degrees_convert_to_turn_units() {

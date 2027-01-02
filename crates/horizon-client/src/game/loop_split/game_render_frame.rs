@@ -129,7 +129,7 @@ impl Game<'_> {
         input.keys.extend(self.physical_keys.drain());
         input.buttons.extend(self.physical_buttons.drain());
         self.keys.clear();
-        self.native_input.mappings.release_all();
+        self.release_all_mod_mappings();
         self.debug_keys.reset();
         self.left = false;
         self.right = false;
@@ -163,6 +163,7 @@ impl Game<'_> {
     }
 
     pub(super) fn clear_held_inputs_for_overlay(&mut self) {
+        self.release_all_mod_mappings();
         self.keys.clear();
         self.physical_keys.clear();
         self.left = false;

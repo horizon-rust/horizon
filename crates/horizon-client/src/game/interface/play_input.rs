@@ -199,6 +199,26 @@ impl Game<'_> {
             self.keys.insert(key);
         } else {
             self.keys.remove(&key);
+            if slot == SNEAK {
+                self.release_inactive_sneak();
+            }
+        }
+    }
+    /// A second device can switch off a pad latch without a pad release event.
+    /// Keep its owner across a screen's temporary release for the no-click restore.
+    fn release_inactive_sneak(&mut self) {
+        if !self.toggles.is_down(SNEAK)
+            && !self.toggles.0[SNEAK].suspended_by_screen()
+            && let Some(source) = self.native_input.sneak_toggle_source.take()
+        {
+            self.sync_sneak_mod_hold(source, false);
+        }
+    }
+    pub(super) fn sync_sneak_mod_hold(&mut self, source: Source, down: bool) {
+        if source == Source::Touch {
+            self.touch_mod_key(KeyCode::ShiftLeft, down);
+        } else {
+            self.sync_virtual_mod_key(KeyCode::ShiftLeft, down, false, source);
         }
     }
     pub(super) fn update_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
@@ -398,13 +418,25 @@ impl Game<'_> {
         raw: KeyCode,
         source: Source,
     ) -> Result<()> {
+        self.mapped_key_with_mod_sync(key, pressed, repeat, raw, source, true)
+    }
+
+    pub(super) fn mapped_key_with_mod_sync(
+        &mut self,
+        key: KeyCode,
+        pressed: bool,
+        repeat: bool,
+        raw: KeyCode,
+        source: Source,
+        sync_mod: bool,
+    ) -> Result<()> {
         // A physical press that reaches a mapping this way (the window mouse path for a
         // button bound to a key) says what plays, as `mapped_key_event` records for keys.
         // Pad and repeated/agent presses are not the keyboard's.
         if pressed && !repeat && matches!(source, Source::Keyboard) {
             self.pressed_in_play(Played::KeyboardMouse);
         }
-        self.dispatch_mapped_key(key, pressed, repeat, raw, source)
+        self.dispatch_mapped_key_with_mod_sync(key, pressed, repeat, raw, source, sync_mod)
             .map(|_| ())
     }
 
@@ -415,6 +447,18 @@ impl Game<'_> {
         repeat: bool,
         raw: KeyCode,
         source: Source,
+    ) -> Result<bool> {
+        self.dispatch_mapped_key_with_mod_sync(key, pressed, repeat, raw, source, true)
+    }
+
+    fn dispatch_mapped_key_with_mod_sync(
+        &mut self,
+        key: KeyCode,
+        pressed: bool,
+        repeat: bool,
+        raw: KeyCode,
+        source: Source,
+        sync_mod: bool,
     ) -> Result<bool> {
         if self.screen == Screen::Playing && self.replay.playing() {
             if !pressed {
@@ -427,6 +471,9 @@ impl Game<'_> {
             }
             return Ok(false);
         }
+        if sync_mod {
+            self.sync_virtual_mod_key(key, pressed, repeat, source);
+        }
         let toggle_options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
         let held_elsewhere = !pressed
             && toggle_slot(key).is_some_and(|slot| self.toggle_held_elsewhere(slot, key, source));
@@ -435,7 +482,7 @@ impl Game<'_> {
             self.title.is_some(),
             self.screen_over_playing(),
         );
-        if !apply_mapped_key_state(
+        let keep_going = apply_mapped_key_state(
             key,
             pressed,
             repeat,
@@ -445,7 +492,9 @@ impl Game<'_> {
             held_elsewhere,
             &mut self.keys,
             &mut self.toggles,
-        ) {
+        );
+        self.release_inactive_sneak();
+        if !keep_going {
             return Ok(false);
         }
         if repeat && !repeat_clicks(key) {
@@ -495,6 +544,7 @@ impl Game<'_> {
                 handled = true;
             }
         }
+        self.release_inactive_sneak();
         handled
     }
     /// `KeyMapping.releaseAll` when a screen opens and
@@ -528,6 +578,9 @@ impl Game<'_> {
         }
         self.sync_toggle(0);
         self.sync_toggle(1);
+        if playing && let Some(source) = self.native_input.sneak_toggle_source {
+            self.restore_virtual_mod_key(KeyCode::ShiftLeft, source);
+        }
         self.left = self.toggles.is_down(2);
         self.right = self.toggles.is_down(3);
         if !self.right {
