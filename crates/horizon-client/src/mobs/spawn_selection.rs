@@ -1257,10 +1257,6 @@ impl SpawnState {
             });
         }
         let near = self.players_near(cx, cz);
-        self.below_local_cap(category, near)
-    }
-    fn below_local_cap(&self, category: Category, near: std::ops::Range<usize>) -> bool {
-        let max = category.max(&self.limits);
         self.near_list[near]
             .iter()
             .any(|&p| i64::from(self.player_counts[p][category.index()]) < max)
@@ -1399,15 +1395,8 @@ pub fn spawn_for_chunk<L: NaturalLevel, R: RandomSource>(
     spawn: &mut dyn FnMut(&L, &SpawnRequest, &mut R) -> Option<Spawned>,
     trace: &mut dyn FnMut(Event<'_>),
 ) {
-    // Membership is fixed for the pass. Spawns can append other chunks to
-    // near_list, but the original range stays valid. Read the counts live.
-    let near = (state.players.len() > FEW_PLAYERS && !categories.is_empty())
-        .then(|| state.players_near(chunk.0, chunk.1));
     for &category in categories {
-        let local = match &near {
-            Some(range) => state.below_local_cap(category, range.clone()),
-            None => state.can_spawn_local(category, chunk.0, chunk.1),
-        };
+        let local = state.can_spawn_local(category, chunk.0, chunk.1);
         trace(Event::Local(category, local));
         if local {
             spawn_category_for_chunk(l, random, state, category, chunk, spawn, trace);
