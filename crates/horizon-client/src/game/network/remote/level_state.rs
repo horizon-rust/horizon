@@ -305,6 +305,7 @@ impl Game<'_> {
         r.local_position_base = None;
         r.predictions.clear();
         r.cake_prediction = None;
+        self.drop_callback_predictions();
         self.set_mode_id(spawn.game_type);
         // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
         // previousGameType.orElse(null))` takes the server's previous mode as it is,
@@ -461,6 +462,9 @@ impl Game<'_> {
     }
     pub(super) fn set_remote_chunk_cache_radius_body(&mut self, distance: i32) {
         self.streaming.radius = self.streaming_render_distance(Some(distance));
+        if let Some(center) = self.remote.as_ref().map(|r| r.chunk_center) {
+            self.end_callback_blocks_outside(center, distance);
+        }
         let Some(r) = self.remote.as_mut() else {
             return;
         };
@@ -576,6 +580,9 @@ impl Game<'_> {
         if gone.is_empty() {
             return Vec::new();
         }
+        // What callbacks predicted there ends while the columns are still in: an old click's
+        // answer must not write over a column sent later.
+        self.end_callback_blocks_early(|[x, _, z]| gone.contains(&(x >> 4, z >> 4)));
         // The client chunk seam: one unload per column still resident, with
         // its data still there, before `take_remote_columns` frees it.
         let freed_at: Vec<(i32, i32)> = gone

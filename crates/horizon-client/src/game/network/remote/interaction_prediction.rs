@@ -325,7 +325,13 @@ impl Game<'_> {
             // both.
             let (mut canceled, mut use_block, mut use_item) =
                 (None, TriState::Default, TriState::Default);
-            match self.right_click_block(&hit, hand, held.as_ref()) {
+            // `startPrediction` takes the click's sequence before `performUseItemOn`, so a mod's
+            // callback predicts under it.
+            let seq = self.next_sequence();
+            let answer = self.predicting(Some(seq), |g| {
+                g.right_click_block(&hit, hand, held.as_ref())
+            });
+            match answer {
                 crate::game::native_hooks::BlockClickAnswer::Go {
                     use_block: block,
                     use_item: item,
@@ -344,7 +350,10 @@ impl Game<'_> {
                 && let Some(stack) = held.as_ref()
             {
                 canceled = self
-                    .use_item_on_block(&hit, hand, Some(stack), mod_api::UsePhase::ItemBeforeBlock)
+                    .predicting(Some(seq), |g| {
+                        let phase = mod_api::UsePhase::ItemBeforeBlock;
+                        g.use_item_on_block(&hit, hand, Some(stack), phase)
+                    })
                     .filter(|answer| *answer != Answer::Pass);
             }
             // Player.isSecondaryUseActive with something in either hand
@@ -373,12 +382,13 @@ impl Game<'_> {
                         })
                     }));
             let block_answer = if !spectator && block_used {
-                self.use_item_on_block(&hit, hand, held.as_ref(), mod_api::UsePhase::Block)
+                self.predicting(Some(seq), |g| {
+                    g.use_item_on_block(&hit, hand, held.as_ref(), mod_api::UsePhase::Block)
+                })
             } else {
                 None
             };
             let vanilla_block = block_used && block_answer.is_none();
-            let seq = self.next_sequence();
             // ShelfBlock.useItemOn consumes a nonempty main-hand click client-side
             // without predicting the inventory swap or swinging.
             let shelf_reacts = hand == Hand::Main
@@ -470,11 +480,14 @@ impl Game<'_> {
                 result
             };
             let item_answer = if !spectator && !result.consumes_action() && item_used {
-                self.use_item_on_block(&hit, hand, held.as_ref(), mod_api::UsePhase::ItemAfterBlock)
-                    .or_else(|| {
-                        held.as_ref()
-                            .and_then(|stack| self.item_on_interaction(&hit, hand, stack))
-                    })
+                self.predicting(Some(seq), |g| {
+                    let phase = mod_api::UsePhase::ItemAfterBlock;
+                    g.use_item_on_block(&hit, hand, held.as_ref(), phase)
+                        .or_else(|| {
+                            held.as_ref()
+                                .and_then(|stack| g.item_on_interaction(&hit, hand, stack))
+                        })
+                })
             } else {
                 None
             };

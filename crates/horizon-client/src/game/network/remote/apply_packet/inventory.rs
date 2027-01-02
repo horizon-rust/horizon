@@ -46,6 +46,11 @@ impl Game<'_> {
     pub(super) fn apply_set_player_inventory_packet(&mut self, p: play::SetPlayerInventory) {
         let stack = self.to_stack(&p.item);
         self.tutorial_get_item(stack.as_ref());
+        if let Ok(slot @ 0..=40) = u32::try_from(p.slot)
+            && self.hold_slot(slot, &stack)
+        {
+            return;
+        }
         let before = self.creative_stacks();
         let held = match p.slot {
             0..=35 => self.inventory[p.slot as usize].as_ref(),

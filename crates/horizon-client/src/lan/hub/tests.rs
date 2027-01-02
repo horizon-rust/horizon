@@ -2832,6 +2832,35 @@ fn a_guests_riding_jump_reaches_the_game() {
     }
 }
 
+/// Vanilla's connections tick after its levels, so a menu's slots come before the acknowledgement.
+#[test]
+fn a_changed_slot_goes_out_before_the_acknowledgement() {
+    let (mut hub, rx) = hub_with_a_guest();
+    let mut world = crate::world::World::new(horizon_world::registry::BlockStateId(0), 0);
+    let mut next_entity = 100;
+    let border = crate::worldborder::WorldBorder::default();
+    let mut ctx = make_ctx(&mut world, &mut next_entity, &border);
+    hub.tick(&mut ctx);
+    while rx.try_recv().is_ok() {}
+    hub.guests.update(0, |g| {
+        g.inventory[0] = Some(ItemStack::new("minecraft:stick", 3))
+    });
+    hub.ack(1, 7);
+    hub.tick(&mut ctx);
+    let mut order = Vec::new();
+    while let Ok(out) = rx.try_recv() {
+        let Some((id, payload)) = packet_parts(&out) else {
+            continue;
+        };
+        match C::decode(id, payload) {
+            Ok(C::ContainerSetSlot(p)) => order.push(("slot", i32::from(p.slot))),
+            Ok(C::BlockChangedAck(p)) => order.push(("answer", p.sequence)),
+            _ => {}
+        }
+    }
+    assert_eq!(order, [("slot", 36), ("answer", 7)]);
+}
+
 /// The durations of the effect packets the guest was sent.
 fn sent_durations(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<i32> {
     let mut durations = Vec::new();

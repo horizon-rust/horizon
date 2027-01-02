@@ -1,0 +1,8 @@
+ids = [
+    "type:PredictionError",
+    "trait:prelude::ClientPredictionClientHost",
+    "method:prelude::ClientPredictionClientHost::predict_block",
+    "method:prelude::ClientPredictionClientHost::predict_block_entity_data",
+    "method:prelude::ClientPredictionClientHost::predict_inventory_slot",
+]
+why = "Additive client host methods predict_block(pos, state), predict_block_entity_data(pos, data) and predict_inventory_slot(slot, stack) -> Result<(), PredictionError>, taken only inside a client block or item use callback: the change shows at once and the server's block acknowledgement, updates or denial settle it. A use over time predicts inventory slots alone (#30478)."

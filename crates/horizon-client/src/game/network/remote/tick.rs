@@ -132,6 +132,7 @@ impl Game<'_> {
             return Ok(());
         }
         self.tick_remote_level()?;
+        self.tick_callback_predictions();
         let mut laps = horizon_client::spans::laps();
         // Its rockets tick after the player (even waiting for chunks), then ParticleEngine.tick.
         self.tick_own_rockets();

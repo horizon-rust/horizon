@@ -595,6 +595,9 @@ impl Game<'_> {
             }
             C::SetChunkCacheRadius(p) => self.set_remote_chunk_cache_radius_body(p.distance),
             C::SetChunkCacheCenter(p) => {
+                if let Some(distance) = self.remote.as_ref().map(|r| r.view_distance) {
+                    self.end_callback_blocks_outside((p.x, p.z), distance);
+                }
                 if let Some(r) = self.remote.as_mut() {
                     // ClientChunkCache.updateViewCenter: moving the view centre only
                     // shifts Storage's range window without dropping cached columns.

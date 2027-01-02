@@ -131,13 +131,12 @@ impl Game<'_> {
     ) {
         // ClientPacketListener.handleBlockEntityData looks up the block entity
         // through ClientChunkCache.getChunk, which is empty outside the window.
-        if self.remote_chunk_in_range(p.pos[0] >> 4, p.pos[2] >> 4) {
-            self.remote_block_entity_data(
-                p.pos,
-                p.kind,
-                BlockEntityDataSource::UpdatePacket,
-                &p.tag,
-            );
+        if !self.remote_chunk_in_range(p.pos[0] >> 4, p.pos[2] >> 4) {
+            return;
         }
+        let Some(p) = self.hold_block_entity_data(p) else {
+            return;
+        };
+        self.remote_block_entity_data(p.pos, p.kind, BlockEntityDataSource::UpdatePacket, &p.tag);
     }
 }

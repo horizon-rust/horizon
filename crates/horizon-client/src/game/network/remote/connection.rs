@@ -658,6 +658,7 @@ impl Game<'_> {
             level_load: horizon_client::level_loading::LevelLoadTracker::new(0),
             sent_info: info,
             predictions: HashMap::new(),
+            callback_predictions: Default::default(),
             cake_prediction: None,
             menu: ClientMenu::default(),
             ticked_before_player: std::collections::HashSet::new(),

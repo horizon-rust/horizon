@@ -487,7 +487,12 @@ impl Game<'_> {
         hand: Hand,
         time_left: i32,
     ) {
-        self.native_on_stop_using(stack, entity, hand, time_left);
+        if entity.is_some() {
+            return self.native_on_stop_using(stack, entity, hand, time_left);
+        }
+        self.predicting(None, |g| {
+            g.native_on_stop_using(stack, entity, hand, time_left);
+        });
     }
     /// `ItemStack.causeUseVibration` for `stack` used by the player: the
     /// `event` game event (`ITEM_INTERACT_START` when the use begins,

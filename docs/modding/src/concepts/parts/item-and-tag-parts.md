@@ -86,6 +86,8 @@ answer. `item_interact_mob` also carries the interaction `hand`.
 
 Client execution predicts hands only. Client hosts allow reads and local effects,
 not authoritative world, inventory or entity writes; perform those on the server.
+To show a block, block entity or inventory change before the server answers, see
+[Predicting an interaction](../../how-to/client/interaction-predictions.md).
 Answer on the client as well when prediction must stop the hand loop: an answer
 made only on the server cannot suppress an offhand attempt already predicted by
 the client.

@@ -42,7 +42,9 @@ impl Game<'_> {
         if self.cooldowns.is_on_cooldown(&group) {
             return false;
         }
-        if let Some(handled) = self.client_item_interaction(hand, &held) {
+        if let Some(handled) =
+            self.predicting(Some(seq), |g| g.client_item_interaction(hand, &held))
+        {
             return handled;
         }
         // PlaceOnFluidBlockItem.use calls BlockItem.useOn directly on its

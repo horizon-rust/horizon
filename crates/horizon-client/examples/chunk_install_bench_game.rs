@@ -75,6 +75,11 @@ impl Game<'_> {
     }
     fn forget_chunk_passages(&mut self, _x: i32, _z: i32) {}
     fn client_jukeboxes_removed(&mut self, _column: (i32, i32)) {}
+    /// A bench has no predicted changes.
+    fn settle_callback_blocks(&mut self, _leaves: impl Fn([i32; 3]) -> bool) -> Vec<[i32; 3]> {
+        Vec::new()
+    }
+    fn predictions_follow_column(&mut self, _blocks: &[[i32; 3]]) {}
     fn remote_chunk_in_range(&self, _x: i32, _z: i32) -> bool {
         true
     }

@@ -81,6 +81,7 @@ pub(crate) mod player_body_pose;
 #[doc(hidden)]
 pub mod player_chat;
 pub(crate) mod posed_parts;
+pub(crate) mod prediction;
 pub(crate) mod recipe_view;
 pub(crate) mod recording;
 pub(crate) mod recordings;
