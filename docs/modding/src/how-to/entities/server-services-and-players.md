@@ -769,7 +769,7 @@ The server refuses a player's move that covers too much ground in one packet (`M
 
 ## The level's weather timers
 
-`level.weather_times(host)` returns how long the weather has left (`ServerLevel.getWeatherData`): `clear_ticks`, `rain_ticks`, `thunder_ticks`, `raining` and `thundering`. While `raining` is false, `rain_ticks` counts down to the next rain; while true, to its end. `level.set_weather(host, clear_ticks, weather_ticks, raining, thundering)` writes them back, with one time for both rain and thunder. Server only; `None` for a stale handle, a parked level or a client.
+`level.weather_times(host)` reads the level's stored weather timers and flags (`ServerLevel.getWeatherData`), including `clear_ticks`, `rain_ticks`, `thunder_ticks`, `raining` and `thundering`. The timers do not count down while the `advance_weather` game rule is off. Treat forecasts based on these values as estimates because commands, sleep and mods can change the timers. `level.set_weather(host, clear_ticks, weather_ticks, raining, thundering)` sets the timers, using one value for both rain and thunder. The read is server-only and returns `None` for a stale handle, a parked level or a client.
 
 ## Compass target
 

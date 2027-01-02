@@ -158,11 +158,17 @@ mod tests {
                 level.weather_times(game),
                 Some(mod_api::WeatherTimes::new(0, 6000, 6000, true, true))
             );
-            // Each timer is read on its own, as the weather cycle counts them.
-            game.world.weather.rain_time = 5000;
+            // The setter gives rain and thunder the same timer. Use distinct stored
+            // values and different flags to catch swapped fields in the read.
+            let w = &mut game.world.weather;
+            w.clear_time = 30;
+            w.rain_time = 5000;
+            w.thunder_time = 7000;
+            w.raining = true;
+            w.thundering = false;
             assert_eq!(
                 level.weather_times(game),
-                Some(mod_api::WeatherTimes::new(0, 5000, 6000, true, true))
+                Some(mod_api::WeatherTimes::new(30, 5000, 7000, true, false))
             );
             assert_eq!(nether.weather_times(game), None, "a level not in place");
             assert_eq!(stale.weather_times(game), None);

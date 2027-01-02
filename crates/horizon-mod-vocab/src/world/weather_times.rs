@@ -1,6 +1,7 @@
 //! The weather's timers, as `set_weather` writes them and a mod reads them back.
 
-/// How long the weather has left (vanilla's `WeatherData`), in ticks.
+/// The level's stored weather timers (vanilla's `WeatherData`), in ticks.
+/// The timers do not count down while the `advance_weather` game rule is off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -8,9 +9,9 @@ pub struct WeatherTimes {
     /// Ticks the weather is held clear for, as `/weather clear` sets; 0 when it runs its own
     /// course.
     pub clear_ticks: i32,
-    /// Ticks until the rain starts or stops.
+    /// Remaining ticks on the rain timer.
     pub rain_ticks: i32,
-    /// Ticks until the thunder starts or stops.
+    /// Remaining ticks on the thunder timer.
     pub thunder_ticks: i32,
     /// Whether the weather is set to rain. The rain fades in and out, so `is_raining` can lag.
     pub raining: bool,
