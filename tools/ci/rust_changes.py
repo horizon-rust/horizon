@@ -35,7 +35,7 @@ LAUNCHER_CHECK_IGNORED = ("launcher/docs/",)
 # it (Rust does read tools/ci/*.sh, so those still count). These are exceptions: this script and the
 # module it imports decide whether Rust runs at all, and the required Rust jobs execute the CI helpers below directly.
 CI_RUST_HELPERS = {
-    "tools/ci/cargo_jobs.py", "tools/ci/check_warnings.py", "tools/ci/network_guard.py",
+    "tools/ci/cargo_jobs.py", "tools/ci/check_warnings.py", "tools/ci/format_scan.py", "tools/ci/network_guard.py",
     "tools/ci/platform_cache.py", "tools/ci/prune_test_build.py", "tools/ci/run_test_binaries.py",
     "tools/ci/source_mtimes.py",
 }
@@ -202,7 +202,8 @@ MOD_API_FILES = {"crates/horizon-client/src/game.rs", "crates/horizon-client/src
                  ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/surface_report.py",
                  "tools/ci/mod_api_baseline.py", "tools/ci/api_lifecycle.py", "tools/ci/api-lifecycle.json",
                  "tools/ci/pr_mod_compat.py", "tools/ci/mod_catalog.py", "crates/horizon-stage/examples/catalog_fit.rs",
-                 "tools/ci/surface.toml", "crates/horizon-core/src/nbt.rs", *BUILD_FOLDER_INPUTS,
+                 "tools/ci/surface.toml", "tools/layering/mod_vocab_state.json", "crates/horizon-core/src/nbt.rs",
+                 *BUILD_FOLDER_INPUTS,
                  # The toolchain the generator parses with and the layouts are compiled by.
                  "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml"}
 # The lower-crate internals a native mod may declare, one path per line (internals.json lists them): a file that
@@ -242,6 +243,7 @@ PLATFORM_CODE = (r"target_(os|vendor|family|env|arch|endian)|macos|cfg.*[^a-z_](
 # tests/test_ci_rust_changes.py, which finds every such declaration in crates/.
 MACOS_MODULES = {
     "crates/horizon-client/src/game/interface/pad/hardware/steam_sdl/macos.rs",
+    "crates/horizon-gpu-compute/src/unsupported.rs",
     "crates/horizon-mod-package/src/local_control/windows.rs",
     "crates/horizon-mod-package/src/local_control/windows_tests.rs",
     "crates/horizon-narrator/src/speech/mac.rs",
@@ -319,7 +321,7 @@ def needs_sdk(paths):
     inputs = {"Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml",
               "tools/ci/rust-version", "tools/prebuilt_game.py", "tools/sdk_api_source.py",
               "tools/ci/install_rust.sh", *BUILD_FOLDER_INPUTS, "tools/ci/rust_changes.py",
-              ".github/workflows/ci.yml"}
+              "tools/layering/mod_vocab_state.json", ".github/workflows/ci.yml"}
     # Crates and patched dependencies also compile shaders, data and other non-Rust files.
     return any(path in inputs for path in paths) or needs_rust_alone(
         path for path in with_embedders(paths)
