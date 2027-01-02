@@ -99,7 +99,7 @@ fn a_pause_begun_during_the_walk_outlasts_it() {
                 events: &mut events,
             };
             while m.ai.nav.is_done() {
-                if !goal.can_continue(&mut m, &mut cx) {
+                if !goal.can_continue(&mut m, &mut cx) && goal.can_use(&mut m, &mut cx) {
                     goal.start(&mut m, &mut cx);
                 }
                 m.age += 1;
@@ -107,7 +107,8 @@ fn a_pause_begun_during_the_walk_outlasts_it() {
             goal.tick(&mut m, &mut cx);
             m.nav_stop();
             let mut waited = 0;
-            while goal.can_continue(&mut m, &mut cx) {
+            assert!(!goal.can_continue(&mut m, &mut cx));
+            while goal.paused(&m) {
                 m.age += 1;
                 waited += 1;
             }
@@ -117,6 +118,39 @@ fn a_pause_begun_during_the_walk_outlasts_it() {
             } else {
                 assert!((29..=61).contains(&waited), "{waited}");
             }
+        }
+    });
+    assert!(ran, "vanilla data is missing");
+}
+
+/// A brain's pause takes nothing from the mob's `GoalSelector`: a goal that a mod
+/// adds behind the idle movement gets its turn while the mob stands still.
+#[test]
+#[ignore = "daily"]
+fn a_later_goal_runs_during_the_pauses() {
+    let ran = with_built_test_world(&[], floor, |w, types| {
+        for name in ["goat", "armadillo", "piglin_brute", "zoglin", "allay"] {
+            let kind = Arc::new(types.types[&format!("minecraft:{name}")].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+            m.on_ground = true;
+            crate::mobs::ai::register(&mut m);
+            let mut goals = std::mem::take(&mut m.ai.goals);
+            let spot = |m: &mut Mob, _: &mut Cx| Some([m.position.x + 3.0, 64.0, 0.5]);
+            goals.add(9, Stroll::new(1.0).position(spot).named("mod"));
+            let mut test_level = crate::health::TestLevel::new(1);
+            let mut events = Vec::new();
+            let mut cx = Cx {
+                w,
+                level: &mut test_level.level(),
+                events: &mut events,
+            };
+            let ran = (0..6000).any(|_| {
+                goals.tick(&mut m, &mut cx);
+                m.nav_stop();
+                m.age += 2;
+                goals.is_running("mod")
+            });
+            assert!(ran, "{name}");
         }
     });
     assert!(ran, "vanilla data is missing");

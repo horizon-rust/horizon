@@ -12,7 +12,7 @@ fn brute(at: Vec3, home: Option<[i32; 3]>) -> Mob {
     m.on_ground = true;
     m
 }
-/// A stone floor under the brute, and the chunks the pathfinder reads.
+/// A stone floor under the brute, thick enough for `LandRandomPos` to climb out of, and the chunks the pathfinder reads.
 fn build(world: &mut crate::world::World, registry: &BlockRegistry) {
     let stone = registry.default_state("minecraft:stone").unwrap();
     for cx in -4..4 {
@@ -24,7 +24,9 @@ fn build(world: &mut crate::world::World, registry: &BlockRegistry) {
     }
     for x in -64..64 {
         for z in -64..64 {
-            world.set(x, -1, z, stone).unwrap();
+            for y in -8..0 {
+                world.set(x, y, z, stone).unwrap();
+            }
         }
     }
 }
@@ -74,31 +76,46 @@ fn a_brute_that_wanders_off_walks_back_home() {
         "vanilla data is missing"
     );
 }
-/// `StrollToPoi.nextOkStartTime`: after a try the brute waits 80 ticks before the
-/// next one, so a home out of reach is not searched for on every tick.
+/// `nextOkStartTime` of `StrollToPoi` and `StrollAroundPoi(HOME, 0.6F, 5)`: after a
+/// try the brute waits 80 ticks before the next walk home, 180 before one around it.
 #[test]
 #[ignore = "daily"]
-fn a_brute_tries_the_way_home_once_every_80_ticks() {
+fn a_brute_waits_between_its_walks_about_home() {
     assert!(
         with_built_test_world(&[], build, |w, _| {
             let mut w = w.clone();
+            for (behaviour, home, wait) in [
+                (IdleBehaviour::StrollToHome(0.6), [24, 0, 0], 80),
+                (IdleBehaviour::StrollAroundHome(0.6), [3, 0, 0], 180),
+            ] {
+                let label = format!("{behaviour:?}");
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some(home));
+                let mut goal = IdleMovement::new(3, [(behaviour, 1)]);
+                for (time, goes) in [(0, true), (wait, false), (wait + 1, true)] {
+                    w.game_time = 1000 + time;
+                    let mut cx = Cx {
+                        w: &w,
+                        level: &mut test_level.level(),
+                        events: &mut events,
+                    };
+                    assert!(goal.can_use(&mut m, &mut cx));
+                    goal.start(&mut m, &mut cx);
+                    assert_eq!(!m.ai.nav.is_done(), goes, "{label} after {time}");
+                    goal.stop(&mut m, &mut cx);
+                }
+            }
             let mut test_level = crate::health::TestLevel::new(3);
             let mut events = Vec::new();
-            let home = [24, 0, 0];
-            let mut m = brute(Vec3::new(0.5, 0.0, 0.5), Some(home));
-            let mut goal = IdleMovement::new(3, [(IdleBehaviour::StrollToHome(0.6), 1)]);
-            for (time, goes) in [(1000, true), (1080, false), (1081, true)] {
-                w.game_time = time;
-                let mut cx = Cx {
-                    w: &w,
-                    level: &mut test_level.level(),
-                    events: &mut events,
-                };
-                goal.start(&mut m, &mut cx);
-                let to = m.ai.nav.path.as_ref().map(|p| p.target);
-                assert_eq!(to, goes.then_some(home), "at {time}");
-                goal.stop(&mut m, &mut cx);
-            }
+            let mut cx = Cx {
+                w: &w,
+                level: &mut test_level.level(),
+                events: &mut events,
+            };
+            let mut away = brute(Vec3::new(0.5, 0.0, 0.5), Some([6, 0, 0]));
+            let mut goal = IdleMovement::new(3, [(IdleBehaviour::StrollAroundHome(0.6), 1)]);
+            assert!(!goal.can_use(&mut away, &mut cx));
         }),
         "vanilla data is missing"
     );

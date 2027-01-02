@@ -7,8 +7,7 @@ use super::{
     brain::{Ttl, living_near, melee_attack_by_age},
     goals::{
         Cx, Goal, HurtByTarget, IdleBehaviour, IdleMovement, LOOK, LookAtPlayer, MOVE,
-        NearestTarget, Prey, RandomLookAround, TARGET, TargetState, goal_clone, reduced,
-        target_continue,
+        NearestTarget, Prey, TARGET, TargetState, goal_clone, reduced, target_continue,
     },
 };
 use horizon_core::geometry::{Vec3, trig::Mth};

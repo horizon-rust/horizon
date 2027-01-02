@@ -71,6 +71,8 @@ pub struct IdleMovement {
     /// The `RunOne` itself wants `WALK_TARGET` absent (`ArmadilloAi`).
     waits_for_walk: bool,
     running: Running,
+    /// The entry that `start` sets off with.
+    next: Option<usize>,
     pause_until: i64,
     walk: Option<WalkTarget>,
     sink: Sink,
@@ -96,6 +98,7 @@ impl IdleMovement {
             active: |_| true,
             waits_for_walk: false,
             running: Running::Pause,
+            next: None,
             pause_until: -1,
             walk: None,
             sink: Sink::new(150, 250),
@@ -117,49 +120,52 @@ impl IdleMovement {
         self
     }
 
-    /// `GateBehavior.tryStart` with `SHUFFLED` and `RUN_ONE`.
-    fn run_one(&mut self, m: &mut Mob, cx: &mut Cx) {
+    /// `GateBehavior.tryStart` with `SHUFFLED` and `RUN_ONE`: the entry that starts,
+    /// unless it is the pause, which only holds the next one back.
+    fn run_one(&mut self, m: &mut Mob, cx: &mut Cx) -> Option<usize> {
         for e in &mut self.entries {
             let draw = f64::from(self.random.next_float());
             e.rank = -jmath::pow(draw, f64::from(1.0_f32 / e.weight as f32));
         }
         self.entries.sort_by(|a, b| a.rank.total_cmp(&b.rank));
-        for i in 0..self.entries.len() {
-            if self.try_start(i, m, cx) {
-                return;
-            }
-        }
-    }
-    fn try_start(&mut self, i: usize, m: &mut Mob, cx: &mut Cx) -> bool {
         let walking = self.running != Running::Pause;
+        let i = self
+            .entries
+            .iter_mut()
+            .position(|e| match &mut e.behaviour {
+                IdleBehaviour::Stroll(..) => {
+                    !walking && !crate::mobs::riders::mob_controlled(m, cx.w)
+                }
+                IdleBehaviour::StrollToHome(_) => home_within(m, 100.0).is_some(),
+                IdleBehaviour::StrollAroundHome(_) => home_within(m, 5.0).is_some(),
+                IdleBehaviour::Walk(goal) => !walking && goal.can_use(m, cx),
+                IdleBehaviour::DoNothing => true,
+            })?;
+        if matches!(self.entries[i].behaviour, IdleBehaviour::DoNothing) {
+            let ticks = 30 + cx.level.random().next_int_bound(31).unwrap_or(0);
+            self.pause_until = i64::from(m.age) + i64::from(ticks);
+            return None;
+        }
+        Some(i)
+    }
+    fn set_off(&mut self, i: usize, m: &mut Mob, cx: &mut Cx) {
         let now = cx.w.game_time;
         let entry = &mut self.entries[i];
         match &mut entry.behaviour {
             IdleBehaviour::Stroll(speed, pick) => {
-                if walking || crate::mobs::riders::mob_controlled(m, cx.w) {
-                    return false;
-                }
                 let to =
                     pick(m, cx.w).map(|at| WalkTarget::new(at.map(jmath::floor_i32), *speed, 0));
                 self.walk_to(to, m, cx);
-                true
             }
             IdleBehaviour::StrollToHome(speed) => {
-                let Some(home) = home_within(m, 100.0) else {
-                    return false;
-                };
                 if now > entry.next_ok {
                     entry.next_ok = now + 80;
-                    let to = WalkTarget::new(home, *speed, 2);
+                    let to = m.extra.home.map(|at| WalkTarget::new(at, *speed, 2));
                     self.stop_walk(m, cx);
-                    self.walk_to(Some(to), m, cx);
+                    self.walk_to(to, m, cx);
                 }
-                true
             }
             IdleBehaviour::StrollAroundHome(speed) => {
-                if home_within(m, 5.0).is_none() {
-                    return false;
-                }
                 if now > entry.next_ok {
                     entry.next_ok = now + 180;
                     let to = m
@@ -168,22 +174,13 @@ impl IdleMovement {
                     self.stop_walk(m, cx);
                     self.walk_to(to, m, cx);
                 }
-                true
             }
             IdleBehaviour::Walk(goal) => {
-                if walking || !goal.can_use(m, cx) {
-                    return false;
-                }
                 goal.start(m, cx);
                 entry.walking = true;
                 self.running = Running::Walk;
-                true
             }
-            IdleBehaviour::DoNothing => {
-                let ticks = 30 + cx.level.random().next_int_bound(31).unwrap_or(0);
-                self.pause_until = i64::from(m.age) + i64::from(ticks);
-                true
-            }
+            IdleBehaviour::DoNothing => {}
         }
     }
     fn walk_to(&mut self, to: Option<WalkTarget>, m: &mut Mob, cx: &mut Cx) {
@@ -238,8 +235,13 @@ impl Goal for IdleMovement {
     fn flags(&self) -> u8 {
         MOVE
     }
-    fn can_use(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
-        (self.active)(m)
+    /// A pause does not hold `MOVE`: a brain leaves the goals that a mod adds alone.
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if !(self.active)(m) || self.paused(m) {
+            return false;
+        }
+        self.next = self.run_one(m, cx);
+        self.next.is_some()
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         if !(self.active)(m) {
@@ -261,11 +263,11 @@ impl Goal for IdleMovement {
         if !walks {
             self.stop_walk(m, cx);
         }
-        walks || self.paused(m)
+        walks
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if !self.paused(m) {
-            self.run_one(m, cx);
+        if let Some(i) = self.next.take() {
+            self.set_off(i, m, cx);
         }
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -273,7 +275,9 @@ impl Goal for IdleMovement {
             goal.tick(m, cx);
         }
         if self.running != Running::Pause && !self.waits_for_walk && !self.paused(m) {
-            self.run_one(m, cx);
+            if let Some(i) = self.run_one(m, cx) {
+                self.set_off(i, m, cx);
+            }
         }
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {

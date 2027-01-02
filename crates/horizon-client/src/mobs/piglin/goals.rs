@@ -42,7 +42,6 @@ pub fn register_piglin(m: &mut Mob) {
     );
     g.add(5, LookAtLoved);
     g.add(6, LookAtPlayer::new(8.0));
-    g.add(7, RandomLookAround::default());
     // No `alert()`: `piglin_hurt` calls the others (`PiglinAi.broadcastAngerTarget`),
     // and only the adults. A baby never fights a player.
     let mut hurt = HurtByTarget::new();
@@ -213,9 +212,8 @@ pub fn register_brute(m: &mut Mob) {
             .when(brute_nemesis_gate),
     );
 }
-/// `PiglinBruteAi.HOME_CLOSE_ENOUGH_DISTANCE`: how near home the walk target
-/// counts as arrived.
-pub(super) const HOME_CLOSE_ENOUGH: i32 = 2;
+/// The closeness of `InteractWith.of(type, 8, INTERACTION_TARGET, speed, 2)`.
+pub(super) const VISIT_CLOSE_ENOUGH: i32 = 2;
 /// Whether the activity is one that holds `createIdleMovementBehaviors`.
 fn idle_or_avoid(m: &Mob) -> bool {
     matches!(m.extra.piglin.activity, Activity::Idle | Activity::Avoid)
@@ -441,11 +439,11 @@ impl Goal for BruteVisit {
         ];
         let manhattan =
             (block[0] - from[0]).abs() + (block[1] - from[1]).abs() + (block[2] - from[2]).abs();
-        if m.distance_sqr(at) <= 2.0 * 2.0 || manhattan <= HOME_CLOSE_ENOUGH {
+        if m.distance_sqr(at) <= 2.0 * 2.0 || manhattan <= VISIT_CLOSE_ENOUGH {
             self.target = None;
             return false;
         }
-        m.ai.pending_path = m.create_path_to(cx.w, block, HOME_CLOSE_ENOUGH);
+        m.ai.pending_path = m.create_path_to(cx.w, block, VISIT_CLOSE_ENOUGH);
         if m.ai.pending_path.is_none() {
             return false;
         }
