@@ -15,6 +15,17 @@ pub(super) fn tag_conditions_hold(
     Ok(allowed)
 }
 
+/// Whether a whole tag file decodes with the generator's tag codec
+/// (`TagFile::from_json`: `values` required, every entry an id or an
+/// `{id, required}` object, `replace`/`remove` well formed). A file it
+/// rejects changes nothing in vanilla's `TagLoader`, so callers warn and
+/// skip the whole layer rather than merging its readable fields.
+pub(super) fn tag_file_error(json: &str) -> Option<String> {
+    horizon_world::worldgen::tags::TagFile::from_json(json)
+        .err()
+        .map(|e| e.to_string())
+}
+
 /// A tag file's `key` list (`values`, `remove`); empty where it has none.
 pub(super) fn tag_list<'a>(tag: &'a J, key: &str) -> &'a [J] {
     match tag.get(key) {
@@ -328,6 +339,16 @@ pub fn build_with_conditions(
                         warnings.push(format!("mod {}: {file}: left out: no values", m.id));
                         continue;
                     };
+                    // The whole file must decode with the generator's tag codec
+                    // before it joins the merge: a malformed entry
+                    // ({"values":[17]}), or a bad `replace`/`remove`, merged in
+                    // would only be caught on the final merged string, whose
+                    // fallback drops every lower mod's valid layers with it.
+                    // Skip this layer instead; the layers below it stand.
+                    if let Some(e) = tag_file_error(&serde_json::to_string(&doc)?) {
+                        warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                        continue;
+                    }
                     let replace = doc.get("replace") == Some(&J::Bool(true));
                     let ns = file.split('/').nth(1).unwrap_or_default();
                     let shared = !m.content.namespaces.iter().any(|n| n == ns);
@@ -491,6 +512,53 @@ pub fn build_with_conditions(
     }
     for (name, doc) in &bundles {
         overlay.write(name, &serde_json::to_vec(doc)?)?;
+    }
+    // Configured feature tags get a bundle of their own: placed feature lookup reads
+    // `FEATURE_TAGS`, and a mod's tag must not reach it. Each entry is the whole
+    // merged tag, replacing the prepared one.
+    let configured_feature_tags: Vec<(String, &TagMerge)> = tags
+        .iter()
+        .filter_map(|(file, merge)| {
+            let (ns, path) = file
+                .strip_prefix("data/")?
+                .split_once("/tags/worldgen/feature/")?;
+            Some((format!("{ns}:{}", path.strip_suffix(".json")?), merge))
+        })
+        .collect();
+    if !configured_feature_tags.is_empty() {
+        let prepared = if base.join(FEATURE_TAGS).exists() {
+            read_json(&base.join(FEATURE_TAGS))?
+        } else {
+            J::Obj(Vec::new())
+        };
+        let mut doc = J::Obj(Vec::new());
+        for (id, merge) in configured_feature_tags {
+            let text = match prepared.get(&id) {
+                Some(J::Str(t)) if !merge.replaced => Some(t.clone()),
+                _ => None,
+            };
+            let merged = merge_tag(
+                text.as_deref(),
+                &merge.layers(),
+                merge.replaced,
+                CONFIGURED_FEATURE_TAGS,
+                conditions,
+            )?;
+            let mut merged: J = serde_json::from_str(&merged)?;
+            merged.set("replace", J::Bool(true));
+            let merged = serde_json::to_string(&merged)?;
+            // Mod files are validated with `tag_file_error` before they merge,
+            // so this is only a safety net for a merged tag that still does not
+            // decode (e.g. a malformed base entry): warn and leave the base
+            // entry unchanged.
+            match horizon_world::worldgen::tags::TagFile::from_json(&merged) {
+                Ok(_) => doc.set(&id, J::Str(merged)),
+                Err(e) => {
+                    warnings.push(format!("{CONFIGURED_FEATURE_TAGS}: tag {id} left out: {e}"))
+                }
+            }
+        }
+        overlay.write(CONFIGURED_FEATURE_TAGS, &serde_json::to_vec(&doc)?)?;
     }
     // Biome tags, merged into the worldgen loader's bundle as block tags are.
     let biome_tags: Vec<(String, &TagMerge)> = tags
