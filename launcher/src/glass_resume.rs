@@ -92,7 +92,8 @@ fn is_local(ip: &str) -> bool {
     ip == "localhost"
         || ip.starts_with("localhost:")
         || ip.starts_with("127.")
-        || ip.contains("::1")
+        || ip == "::1"
+        || ip.starts_with("[::1]")
 }
 
 /// One update in What's new.
@@ -660,6 +661,12 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_loopback_addresses_are_local() {
+        assert!(is_local("[::1]:25565") && is_local("::1"));
+        assert!(!is_local("[2001:db8::1]:25565") && !is_local("[fe80::1]:25565"));
+    }
 
     fn release(date: &str, body: &str) -> Release {
         Release {

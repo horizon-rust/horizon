@@ -296,7 +296,7 @@ turn the switch off.
   `mods remove`, `servers forget`, `account sign-out`, `data delete`, `worlds delete`,
   `multiplayer remove`, `screenshots delete`, `packs remove`, `worlds datapack-remove` and
   `unshare-log` (`cli_tools::DESTRUCTIVE`), and what decides what the next Play runs or joins:
-  `instance launch`, `instance java` and `game-args`, and the `play` tool's `arg` (game arguments
+  `instance launch` and `game-args`, and the `play` tool's `arg` (game arguments
   passed as they are: `--server`, `--session-file`, `--smoke-report`; no hint, so a plain `play`
   asks nothing).
   Without `confirm: true` the call is refused and the message says to ask the player. In the game

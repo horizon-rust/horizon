@@ -251,6 +251,7 @@ pub(super) fn login_once(
     let fresh_socket = local.is_none();
     let mut query_suffix = String::new();
     let mut early_join = None;
+    let mut connector = None;
     let (host, port, mut c) = if let Some(pipe) = local {
         (address.to_owned(), 0, Connection::local(pipe))
     } else {
@@ -283,7 +284,7 @@ pub(super) fn login_once(
                         },
                     ),
                 );
-                log_connecting(&host, port);
+                connector = Some(log_connecting(&host, port));
                 (host, port, Vec::new())
             }
         };
@@ -302,8 +303,12 @@ pub(super) fn login_once(
             )
         });
         let (mut c, host, port) =
-            connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT)
-                .map_err(|e| connect_failed(&e, lang))?;
+            connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT).map_err(|e| {
+                if let Some(n) = connector {
+                    log_connect_failed(n, &e);
+                }
+                connect_failed(&e, lang)
+            })?;
         if cancelled.load(Ordering::Acquire) {
             return Err(aborted(lang));
         }

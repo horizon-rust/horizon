@@ -17,6 +17,9 @@ pub(super) struct Multiplayer {
     pub(super) list: Vec<(Server, Option<Arc<Image>>)>,
     /// The servers joined from the instance, the last first (`server_history`).
     pub(super) joined: Vec<horizon_launcher::server_history::Joined>,
+    /// `latest.log`'s time when the logs were last read: they are read again only once the
+    /// game has written since.
+    logged: Option<Option<std::time::SystemTime>>,
     fresh: bool,
     /// Whether a read of `home` has arrived: until then the list is empty, not read.
     arrived: bool,
@@ -116,9 +119,14 @@ impl Launcher {
         );
         let read = self.multiplayer.reads.ask();
         let of = home.clone();
-        let logs = home.clone();
-        let joined = (cx.background_executor())
-            .spawn(async move { horizon_launcher::server_history::joined(&logs) });
+        let logged = std::fs::metadata(home.join("logs/latest.log"))
+            .and_then(|m| m.modified())
+            .ok();
+        let joined = (self.multiplayer.logged.replace(logged) != Some(logged)).then(|| {
+            let logs = home.clone();
+            (cx.background_executor())
+                .spawn(async move { horizon_launcher::server_history::joined(&logs) })
+        });
         let task = cx.background_executor().spawn(async move {
             server_list::List::load(&home)
                 .servers()
@@ -142,6 +150,9 @@ impl Launcher {
                     cx.notify();
                 }
             });
+            let Some(joined) = joined else {
+                return;
+            };
             let joined = joined.await;
             let _ = this.update(cx, |this, cx| {
                 if this.multiplayer.home.as_ref() == Some(&of) {

@@ -575,8 +575,6 @@ struct Launcher {
     /// Another such crash of it shows the crash notice with "Prepare again" instead, so a
     /// preparation that can't help never loops.
     auto_prepared: Option<String>,
-    friend_focused: bool,
-    friend_focus: FocusHandle,
     /// The window's width at the last frame: Home's head lays out by it, as the mockup's `xl`.
     window_width: f32,
     /// The window's longer side in points, and the screen's pixels per point: the size pictures

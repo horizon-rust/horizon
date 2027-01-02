@@ -83,11 +83,23 @@ fn read(log: impl Read, day: NaiveDate, found: &mut Vec<Joined>) {
             hour = now;
         }
         if let Some((time, ip)) = join(&text) {
-            joins.push((midnights, time, ip));
+            joins.push((
+                midnights,
+                time,
+                connector(&text).map(|(n, _)| n.to_owned()),
+                ip,
+            ));
+        } else if let Some((n, said)) = connector(&text) {
+            // A connection that couldn't be made is no join.
+            if said.starts_with("Couldn't connect to server") {
+                if let Some(at) = joins.iter().rposition(|j| j.2.as_deref() == Some(n)) {
+                    joins.remove(at);
+                }
+            }
         }
         line.clear();
     }
-    for (before, time, ip) in joins {
+    for (before, time, _, ip) in joins {
         let day = day - chrono::Days::new(midnights - before);
         let at = Local.from_local_datetime(&NaiveDateTime::new(day, time));
         if let Some(at) = at.earliest() {
@@ -102,13 +114,18 @@ fn time_of(line: &str) -> Option<(&str, &str)> {
     Some((time.rsplit(' ').next()?.get(..8)?, rest))
 }
 
+/// The number of the `Server Connector` thread that wrote a line, and what it said.
+fn connector(line: &str) -> Option<(&str, &str)> {
+    let rest = time_of(line)?.1.strip_prefix("[Server Connector #")?;
+    let (n, rest) = rest.split_once('/')?;
+    Some((n, rest.split_once("]: ")?.1))
+}
+
 /// A join's time and address: `[17:02:43] [Server Connector #1/INFO]: Connecting to host, port`.
 /// NeoForge writes the class after the thread. What a player says in chat comes from another thread.
 fn join(line: &str) -> Option<(NaiveTime, String)> {
-    let (time, rest) = time_of(line)?;
-    let time = NaiveTime::parse_from_str(time, "%H:%M:%S").ok()?;
-    let rest = rest.strip_prefix("[Server Connector #")?;
-    let (_, to) = rest.split_once("]: Connecting to ")?;
+    let time = NaiveTime::parse_from_str(time_of(line)?.0, "%H:%M:%S").ok()?;
+    let to = connector(line)?.1.strip_prefix("Connecting to ")?;
     let (host, port) = to.trim_end().rsplit_once(", ")?;
     let ip = match (port, host.contains(':')) {
         ("25565", _) => host.to_string(),
@@ -181,6 +198,21 @@ mod tests {
         );
         assert_eq!(found[0].at, at("2026-10-03", "22:30:00"));
         assert_eq!(found[1].at, at("2026-10-04", "00:10:00"));
+    }
+
+    #[test]
+    fn a_connection_that_failed_is_no_join() {
+        let mut found = Vec::new();
+        read(
+            "[10:00:00] [Server Connector #1/INFO]: Connecting to up.example.net, 25565\n\
+             [10:05:00] [Server Connector #2/INFO]: Connecting to down.example.net, 25565\n\
+             [10:05:30] [Server Connector #2/ERROR]: Couldn't connect to server: timed out\n"
+                .as_bytes(),
+            NaiveDate::from_ymd_opt(2026, 10, 4).unwrap(),
+            &mut found,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].ip, "up.example.net");
     }
 
     #[test]

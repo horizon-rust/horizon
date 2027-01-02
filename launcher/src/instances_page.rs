@@ -310,14 +310,11 @@ impl Launcher {
         let selected = self.selected_instance().map(|i| i.id.clone());
         let name = self.servers.value(Field::InstanceName).trim().to_string();
         let group = Some(self.servers.value(Field::InstanceGroup).to_string());
-        // Game arguments are kept only once edited, so an untouched instance keeps following
-        // the shared line.
-        let game_args = self.servers.value(Field::GameArgs).trim().to_string();
+        let typed = self.servers.value(Field::GameArgs).trim().to_string();
         let game_args = edited_id
             .as_deref()
             .and_then(|id| self.instances.list.iter().find(|i| i.id == id))
-            .filter(|i| i.launch.game_args(&self.settings.game_args).trim() != game_args)
-            .map(|_| game_args);
+            .and_then(|i| edited_game_args(typed, &i.launch, &self.settings.game_args));
         let download = self.draft_download();
         let Some(d) = self.instances.dialog.as_mut().filter(|d| !d.busy) else {
             return;
@@ -369,7 +366,7 @@ impl Launcher {
                 if let Some(launch) = launch {
                     m.launch = launch;
                 }
-                if game_args.is_some() {
+                if let Some(game_args) = game_args {
                     m.launch.game_args = game_args;
                 }
                 m.version = pin;
@@ -618,9 +615,19 @@ fn free_name(base: String, taken: &[&str]) -> String {
         .unwrap_or(base)
 }
 
+/// What saving the dialog writes as the instance's own argument line, `None` when the field
+/// wasn't edited. Typing the shared line has the instance follow it again.
+fn edited_game_args(
+    typed: String,
+    launch: &horizon_launcher::launch::Launch,
+    shared: &str,
+) -> Option<Option<String>> {
+    (launch.game_args(shared).trim() != typed).then(|| (typed != shared.trim()).then_some(typed))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::free_name;
+    use super::{edited_game_args, free_name};
 
     #[test]
     fn a_default_name_skips_the_ones_taken() {
@@ -638,5 +645,18 @@ mod tests {
             free_name("Мой Horizon".into(), &["мой Horizon", "МОЙ HORIZON 2"]),
             "Мой Horizon 3"
         );
+    }
+
+    #[test]
+    fn typing_the_shared_arguments_follows_them_again() {
+        let own = horizon_launcher::launch::Launch {
+            game_args: Some("--own".into()),
+            ..Default::default()
+        };
+        let save = |typed: &str| edited_game_args(typed.into(), &own, "--shared");
+        assert_eq!(save("--own"), None);
+        assert_eq!(save("--new"), Some(Some("--new".into())));
+        assert_eq!(save("--shared"), Some(None));
+        assert_eq!(save(""), Some(Some(String::new())));
     }
 }

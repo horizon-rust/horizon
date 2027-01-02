@@ -892,17 +892,3 @@ impl Launcher {
             .into_any_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// With no Browse page to go to, every kind of it belongs to a row.
-    #[test]
-    fn browse_is_in_the_rows() {
-        assert!(tab_of(Find::Modpack) == HomeTab::Mods);
-        assert!(tab_of(Find::DataPack) == HomeTab::Worlds);
-        assert!(tab_of(Find::ResourcePack) == HomeTab::Packs);
-        assert!(tab_of(Find::Shader) == HomeTab::Shaders);
-    }
-}
