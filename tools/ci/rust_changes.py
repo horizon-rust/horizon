@@ -321,7 +321,7 @@ def needs_sdk(paths):
     inputs = {"Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml",
               "tools/ci/rust-version", "tools/prebuilt_game.py", "tools/sdk_api_source.py",
               "tools/ci/install_rust.sh", *BUILD_FOLDER_INPUTS, "tools/ci/rust_changes.py",
-              ".github/workflows/ci.yml"}
+              "tools/layering/mod_vocab_state.json", ".github/workflows/ci.yml"}
     # Crates and patched dependencies also compile shaders, data and other non-Rust files.
     return any(path in inputs for path in paths) or needs_rust_alone(
         path for path in with_embedders(paths)
