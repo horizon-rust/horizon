@@ -35,6 +35,14 @@ impl Game<'_> {
         }
         true
     }
+    /// `LivingEntity.die` inside the hurt, for the villager `id` that a zombie just killed:
+    /// what the hit does next, such as a blast's push, must not reach the zombie villager.
+    pub(in crate::game) fn settle_zombie_kill(&mut self, id: u32) {
+        let killer = (self.mobs.iter().find(|m| m.id == id)).and_then(killing_mob);
+        if killer.is_some_and(|killer| self.zombie_kills_villager(killer, id).is_some()) {
+            self.mob_dies_now(id);
+        }
+    }
     /// LivingEntity.die / dropAllDeathLoot.
     pub(in crate::game) fn mob_died(&mut self, m: &Mob) {
         // The killing blow for the drop hooks.
@@ -100,7 +108,7 @@ impl Game<'_> {
         }
         // `LivingEntity.die`: `sourceEntity.killedEntity` is false for a villager that a
         // zombie turned. Nobody hears that death, and it drops nothing.
-        if let Some(Who::Mob(killer)) = m.last_damage.and_then(|(d, _)| d.attacker)
+        if let Some(killer) = killing_mob(m)
             && self.zombie_killed(killer, m.id)
         {
             self.finish_mob_death(m, &mut dying, source);
@@ -609,4 +617,16 @@ impl Game<'_> {
 pub(super) fn killed_by_mob(m: &Mob) -> bool {
     m.last_damage
         .is_some_and(|(d, _)| matches!(d.attacker, Some(Who::Mob(_))))
+}
+
+/// The mob whose hit killed `m` just now. Health that a mod or a command sets to 0 later
+/// leaves the last hit in place, but vanilla runs no `die` for it.
+fn killing_mob(m: &Mob) -> Option<u32> {
+    match m.last_damage? {
+        (d, at) if i64::from(m.age) - at <= 1 => match d.attacker? {
+            Who::Mob(id) => Some(id),
+            Who::Player => None,
+        },
+        _ => None,
+    }
 }

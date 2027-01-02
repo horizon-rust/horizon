@@ -322,7 +322,6 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
     to.fall_distance = from.fall_distance;
     to.hurt_time = from.hurt_time;
     to.on_ground = from.on_ground;
-    to.fire_ticks = from.fire_ticks;
     to.persistent = from.persistent;
     to.custom_name = from.custom_name.clone();
     to.custom_name_text = from.custom_name_text.clone();

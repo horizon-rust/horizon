@@ -493,6 +493,7 @@ impl Game<'_> {
                             hurt
                         });
                         self.settle_creaking_hurt(id);
+                        self.settle_zombie_kill(id);
                         if hurt {
                             self.player_hurt_mob(p, id);
                             self.shot_post_attack(
