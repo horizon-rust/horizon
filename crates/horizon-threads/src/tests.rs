@@ -473,6 +473,17 @@ fn kept_pages_go_back() {
         let left = resident().saturating_sub(before) / MIB as u64;
         assert!(left < 16, "{left} MiB left behind in round {round}");
     }
+    // A server's pages: kept for a moment, also once its start is over, then given back.
+    super::keep_pages_briefly();
+    drop(super::keep_free_pages());
+    for _ in 0..4 {
+        use_and_free();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // SAFETY: as `free` does, for mimalloc to look at what is due.
+    unsafe { libmimalloc_sys::mi_collect(false) };
+    let left = resident().saturating_sub(before) / MIB as u64;
+    assert!(left < 16, "{left} MiB kept for longer");
 }
 
 #[cfg(target_os = "linux")]
