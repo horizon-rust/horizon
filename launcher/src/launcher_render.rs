@@ -62,7 +62,8 @@ impl Render for Launcher {
         self.window_width = f32::from(size.width);
         self.window_long_side = f32::from(size.width).max(f32::from(size.height));
         self.scale_factor = window.scale_factor();
-        let shown = if t.glass && self.page == Page::Settings {
+        // On a phone Settings is a page like the others, not a dialog over them.
+        let shown = if t.glass && self.page == Page::Settings && !self.narrow() {
             self.behind
         } else {
             self.page
@@ -166,6 +167,10 @@ impl Render for Launcher {
         } else {
             (self.topbar(cx), self.sidebar(window, cx).into_any_element())
         };
+        let narrow = t.glass && self.narrow();
+        let room = frame::rail_room(self.window_width);
+        let bottom = (t.glass).then(|| self.bottom_bar(cx)).flatten();
+        let shade = self.drawer_shade(cx);
         let row_menu = if t.glass {
             self.row_menu(window, cx)
         } else {
@@ -189,7 +194,7 @@ impl Render for Launcher {
                             .flex()
                             .w_full()
                             .min_w_0()
-                            .px(px(theme::PAGE_GUTTER))
+                            .px(px(if narrow { 16. } else { theme::PAGE_GUTTER }))
                             // The glass look's page heads hold their
                             // own 40 px above the title.
                             .pt(px(if self.page == Page::Play || t.glass {
@@ -273,7 +278,10 @@ impl Render for Launcher {
                     "escape" if this.native_log_escape() => {}
                     "escape" if this.servers_escape() => {}
                     "escape" if this.instance_escape() => {}
+                    "escape" if this.touch_escape() => {}
+                    "escape" if std::mem::take(&mut this.rail.drawer) => {}
                     "escape" if this.settings_escape() => {}
+                    "escape" if this.mods_escape() => {}
                     "escape" if this.screenshot_escape() => {}
                     "left" if this.screenshot_step(false) => {}
                     "right" if this.screenshot_step(true) => {}
@@ -337,16 +345,17 @@ impl Render for Launcher {
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .child(div().flex_none().w(px(frame::RAIL)))
+                            .child(div().flex_none().w(px(room)))
                             .child(div().flex().flex_col().flex_1().min_w_0().child(page))
                             // The page's corner rounds into the frame; the opening rail covers it.
                             .child(
                                 div()
                                     .absolute()
                                     .top_0()
-                                    .left(px(frame::RAIL))
-                                    .child(crate::glass::fillet()),
+                                    .left(px(room))
+                                    .when(!narrow, |d| d.child(crate::glass::fillet())),
                             )
+                            .children(shade)
                             .child(
                                 div()
                                     .absolute()
@@ -357,6 +366,7 @@ impl Render for Launcher {
                                     .child(sidebar),
                             ),
                     )
+                    .children(bottom)
             } else {
                 div().relative().flex().size_full().child(sidebar).child(
                     div()
@@ -381,7 +391,7 @@ impl Render for Launcher {
         }
         if t.glass {
             // Settings eases in over the page it opened from, and back out as it closes.
-            let open = self.page == Page::Settings;
+            let open = self.page == Page::Settings && !narrow;
             let p = motion::toward("settings-dialog", open, motion::PAGE);
             if open || p > 0. {
                 root = root.child(self.settings_dialog(p, !open, cx));
@@ -409,6 +419,7 @@ impl Render for Launcher {
         if self.asking_owner() {
             root = root.child(self.owner_screen(cx));
         }
+        root = root.children(self.touch_editor(window, cx));
         root = root.children(self.held_dialog(window, cx));
         root = root.children(self.build_import_consent(window, cx));
         root = root.children(self.toast_float());

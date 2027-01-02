@@ -377,6 +377,7 @@ impl Launcher {
                     this.pick_memory(ev.position, cx);
                 }),
             )
+            .child(crate::widgets::finger_drags())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 // Only a press that began on the track drags it: a button held down elsewhere, for a
                 // scrollbar say, can pass over it without changing what's saved.
@@ -498,6 +499,7 @@ impl Launcher {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| this.pick_memory(ev.position, cx)),
             )
+            .child(crate::widgets::finger_drags())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button == Some(MouseButton::Left)
                     && this.memory_slider.dragging.is_some()

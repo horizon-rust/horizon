@@ -303,7 +303,10 @@ impl Launcher {
             .text_color(white(ink::FULL))
             .child(ui::icon("search-01", 20., white(0.55)))
             .child(div().flex_1().min_w_0().overflow_hidden().child(input))
-            .child(ui::text(12., FontWeight::NORMAL, 0.4).child(tr("Esc")))
+            .children(
+                (!crate::touch_page::wanted())
+                    .then(|| ui::text(12., FontWeight::NORMAL, 0.4).child(tr("Esc"))),
+            )
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 let Some(p) = this.palette.as_mut() else {
                     return;

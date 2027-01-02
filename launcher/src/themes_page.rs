@@ -558,6 +558,7 @@ impl Launcher {
                     cx.notify();
                 }
             }))
+            .child(crate::widgets::finger_drags())
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button == Some(MouseButton::Left)
                     && this.look_sliders.dragging == Some(knob)
@@ -805,6 +806,7 @@ impl Launcher {
                     this.pick_hue(ev.position, window, cx);
                 }),
             )
+            .child(crate::widgets::finger_drags())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if ev.pressed_button == Some(MouseButton::Left) {
                     this.pick_hue(ev.position, window, cx);

@@ -775,7 +775,10 @@ impl Launcher {
                 &t,
             )
             .child(icon.relative())
-            .child(div().relative().child(tr("Filters")))
+            // A phone has the icon alone.
+            .when(!self.narrow(), |d| {
+                d.child(div().relative().child(tr("Filters")))
+            })
         } else {
             button(
                 "mods-filters",
@@ -823,13 +826,19 @@ impl Launcher {
                 &t,
             )
         };
+        let narrow = self.narrow();
+        let title_width = if narrow {
+            gpui::relative(1.)
+        } else {
+            px(120.).into()
+        };
         let row = |title: &'static str| {
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.))
-                .child(caps(title).text_color(t.muted).w(px(120.)))
+                .child(caps(title).text_color(t.muted).w(title_width))
         };
         let mut loaders = row(tr("Loader"));
         for l in &tags.loaders {
@@ -912,10 +921,11 @@ impl Launcher {
             category_rows.push(
                 div()
                     .flex()
-                    .items_center()
+                    .when(narrow, |d| d.flex_col())
+                    .when(!narrow, |d| d.items_center())
                     .gap(px(4.))
-                    .child(caps(title).text_color(t.muted).w(px(120.)).flex_none())
-                    .child(categories.flex_1().min_w_0()),
+                    .child(caps(title).text_color(t.muted).w(title_width).flex_none())
+                    .child(categories.min_w_0().when(!narrow, |d| d.flex_1())),
             );
         }
         let _ = CATEGORY_NAMES;
@@ -1151,16 +1161,20 @@ impl Launcher {
             }
             action = action.child(install);
         }
+        // Upright on a phone: the icon, then the text and the button under it, each as wide as the
+        // card.
+        let narrow = self.narrow();
         let head = div()
             .flex()
-            .items_center()
-            .gap(px(20.))
+            .when(narrow, |d| d.flex_col().gap(px(14.)))
+            .when(!narrow, |d| d.items_center().gap(px(20.)))
             .child(icon)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1()
+                    .when(narrow, |d| d.w_full())
+                    .when(!narrow, |d| d.flex_1())
                     .min_w_0()
                     .gap(px(4.))
                     .child(text(theme::TITLE).text_color(t.ink).child(p.title.clone()))
@@ -1189,7 +1203,8 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(div().flex().child(back))
+            // On a phone the glass look's top bar has it.
+            .children((!(narrow && t.glass)).then(|| div().flex().child(back)))
             .child(head);
         // Registry projects are rated on the site, signed in with GitHub (one rating per account),
         // and starred on their source repository, which the player does there themselves.
@@ -1202,6 +1217,7 @@ impl Launcher {
             page = page.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(16.))
                     .children(super::mods_page::stars(&p.id, &t).map(|s| text(theme::UI).child(s)))

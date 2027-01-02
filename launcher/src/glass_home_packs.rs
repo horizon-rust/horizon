@@ -52,15 +52,16 @@ impl Launcher {
                 body.child(
                     ui::empty()
                         .flex()
+                        .flex_wrap()
                         .gap(px(4.))
-                        .child(match kind {
+                        .child(div().max_w_full().child(match kind {
                             PackKind::Resource => {
                                 tr("No resource packs. Find them on the Mods page under Modrinth.")
                             }
                             PackKind::Shader => {
                                 tr("No shaders. Find them on the Mods page under Modrinth.")
                             }
-                        })
+                        }))
                         .child(ui::link("packs-add", tr("Add pack…"), &t).on_click(add())),
                 ),
             );

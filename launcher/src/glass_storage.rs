@@ -216,15 +216,20 @@ impl Launcher {
                     .into_any_element(),
             ),
         ));
+        // A phone's card has no room for all of them.
+        let mut limits = vec![
+            (10u64, "10 GB"),
+            (25, "25 GB"),
+            (50, "50 GB"),
+            (100, "100 GB"),
+            (0, "No limit"),
+        ];
+        limits.retain(|&(value, _)| {
+            value != 100 || !self.narrow() || self.settings.cache_limit_gib == Some(100)
+        });
         let limit = segments(
             "storage-limit",
-            &[
-                (10u64, "10 GB"),
-                (25, "25 GB"),
-                (50, "50 GB"),
-                (100, "100 GB"),
-                (0, "No limit"),
-            ],
+            &limits,
             self.settings
                 .cache_limit_gib
                 .unwrap_or(storage::policy::DEFAULT_LIMIT_GIB),
