@@ -206,7 +206,7 @@ fn control_keys_and_buttons_ask_the_mods_first() {
             host: &mut dyn mod_api::ClientHost,
             event: &mut mod_api::KeyMappingPreEvent,
         ) -> Flow {
-            let down = host.mapping(event.mapping).unwrap().unwrap().down;
+            let down = host.mapping(event.mapping).unwrap().is_some_and(|m| m.down);
             let heard = match (event.pressed, down) {
                 (true, _) => "pressed",
                 (false, true) => "released",
@@ -240,8 +240,8 @@ fn control_keys_and_buttons_ask_the_mods_first() {
             for line in ["key w up", "key shift up", "mouse right click"] {
                 command(game, line);
             }
-            game.settings.keys.set("key.use", "key.keyboard.r");
-            command(game, "key r tap");
+            game.settings.keys.set("key.use", "key.keyboard.k");
+            command(game, "key k tap");
             game.settings.keys.set("key.use", "key.mouse.right");
             assert_eq!(
                 *heard.lock().unwrap(),
