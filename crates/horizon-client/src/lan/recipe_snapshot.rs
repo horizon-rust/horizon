@@ -624,6 +624,27 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn changing_only_the_pack_filter_invalidates_the_disk_snapshot() {
+        let root = std::env::temp_dir().join(format!("horizon-filter-key-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("items.json"), "{}").unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let sources = ResolvedSources::default();
+        let digest = |path: &str| {
+            let meta = serde_json::json!({"filter": {"block": [{"path": path}]}});
+            let filters =
+                [horizon_world::pack_filter::PackFilter::from_meta("demo", &meta).unwrap()];
+            let overlay = PackOverlay {
+                hidden: &filters,
+                ..PackOverlay::NONE
+            };
+            key(&root, &overlay, &defaults, &sources, &Default::default()).unwrap()
+        };
+        assert_ne!(digest("recipe/stick"), digest("recipe/torch"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// The sets a mod adds to are not in the snapshot: a load that reads it still sends what
     /// the mod answers this time.
     #[test]
