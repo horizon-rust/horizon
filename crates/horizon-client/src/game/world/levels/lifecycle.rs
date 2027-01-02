@@ -367,8 +367,14 @@ impl Game<'_> {
         swap(&mut self.level_events, &mut p.level_events);
         swap(&mut self.portals.level, &mut p.portals);
         swap(&mut self.end.travel, &mut p.gateways);
-        swap(&mut self.tick_scratch.sensing_sections, &mut p.sensing_sections);
-        swap(&mut self.tick_scratch.dripleaf_sections, &mut p.dripleaf_sections);
+        swap(
+            &mut self.tick_scratch.sensing_sections,
+            &mut p.sensing_sections,
+        );
+        swap(
+            &mut self.tick_scratch.dripleaf_sections,
+            &mut p.dripleaf_sections,
+        );
         swap(&mut self.end.gateway_sections, &mut p.gateway_sections);
         swap(&mut self.falling, &mut p.falling);
         swap(&mut self.paintings, &mut p.paintings);
