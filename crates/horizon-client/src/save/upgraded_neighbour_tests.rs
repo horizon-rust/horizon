@@ -171,6 +171,21 @@ fn an_upgraded_chunk_takes_no_filling_from_its_neighbours() {
 }
 
 #[test]
+fn loading_a_finished_nether_chunk_leaves_column_padding_unbaked() {
+    let world = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(world.path().to_owned(), LevelShape::NETHER);
+    let chunk = upgraded((0, 0), &[], &[], false);
+    let record = encode_with(&chunk, registry(), biomes(), None, LevelShape::NETHER);
+    save.write_records("region", vec![((0, 0), Some(record))], true)
+        .unwrap();
+
+    let loaded = save.load(0, 0, registry(), biomes()).unwrap();
+    assert_eq!(biome_of(&loaded), biome_of(&chunk));
+    assert!(!loaded.block_biomes_at_y(-1));
+    assert!(!loaded.block_biomes_at_y(256));
+}
+
+#[test]
 fn leftover_quart_sections_bake_on_load_without_retrogen_or_save_markers() {
     let world = tempfile::tempdir().unwrap();
     write_world_seed(world.path(), SEED).unwrap();

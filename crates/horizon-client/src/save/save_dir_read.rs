@@ -478,11 +478,12 @@ impl SaveDir {
     /// biome sections into per-block palettes so edits and reloads share vanilla's layout.
     fn bake_biomes(&self, tag: &Tag, chunk: &mut Chunk, biomes: &Biomes, bake_quart: bool) {
         let rewrite_all = only_biomes_to_bake(tag);
+        // Unsaved padding above and below the level still has default quart palettes.
+        // It must not trigger eight neighbour reads for a finished Nether or End chunk.
         let has_quart = bake_quart
-            && chunk
-                .sections
-                .iter()
-                .any(|s| s.biomes.strategy().kind != horizon_core::paletted::Kind::BlockBiomes);
+            && (self.shape.min_y..self.shape.max_y())
+                .step_by(16)
+                .any(|y| !chunk.block_biomes_at_y(y));
         if !rewrite_all && !has_quart {
             return;
         }
