@@ -1937,8 +1937,14 @@ impl PlacementContext for World<'_> {
             .chunk(position[0] >> 4, position[2] >> 4)
             .is_err()
         {
+            let built = (self.region.min_y()?..=self.region.max_y()?).contains(&position[1]);
+            let air = if built {
+                "minecraft:air"
+            } else {
+                "minecraft:void_air"
+            };
             let registry = self.decoration.bindings.registry();
-            return Ok(registry.default_state("minecraft:air").unwrap());
+            return Ok(registry.default_state(air).unwrap());
         }
         self.region.block_state(position)
     }
@@ -1975,6 +1981,11 @@ impl PlacementContext for World<'_> {
         self.region.min_y()
     }
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Result<i32, PlacementQueryError> {
+        // An empty chunk's heightmaps sit at the bottom: gravity processors
+        // ask for columns as far out as the reads above.
+        if self.region.chunk(x >> 4, z >> 4).is_err() {
+            return self.region.min_y();
+        }
         self.region.height(kind, x, z)
     }
     /// OreFeature's search for a column under its blob, without a trait call
