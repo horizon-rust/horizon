@@ -50,13 +50,27 @@ pub fn canonical_component(c: &Value) -> Value {
     finish(node, extra)
 }
 
+/// Data inside a text that is no text: the payload of a custom click, and the components of a
+/// shown item that hold any NBT.
+const OPAQUE: [&str; 5] = [
+    "payload",
+    "custom_data",
+    "entity_data",
+    "block_entity_data",
+    "bucket_entity_data",
+];
+
 /// `HoverEvent.ShowEntity` writes its UUID with `UUIDUtil.CODEC`: an int array.
 pub fn entity_uuids(tag: &mut Tag) {
     match tag {
         Tag::Compound(c) => {
             let show_entity = matches!(c.get(&"action".into()), Some(Tag::String(a)) if a.to_string_lossy() == "show_entity");
             for (k, v) in c.iter_mut() {
-                if show_entity && k.to_string_lossy() == "uuid" {
+                let key = k.to_string_lossy();
+                if OPAQUE.contains(&key.trim_start_matches("minecraft:")) {
+                    continue;
+                }
+                if show_entity && key == "uuid" {
                     let ints = match v {
                         Tag::List(l) => l
                             .iter()
@@ -726,6 +740,29 @@ fn canonical_jukebox_playable(value: Value) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_shown_entitys_uuid_becomes_ints_and_custom_data_stays() {
+        let id = "00000000-0000-0001-0000-000000000002";
+        let shown = |uuid| {
+            Tag::compound([
+                ("action", Tag::String("show_entity".into())),
+                ("uuid", uuid),
+            ])
+        };
+        let text = |uuid| {
+            Tag::compound([
+                ("hover_event", shown(uuid)),
+                (
+                    "components",
+                    Tag::compound([("minecraft:custom_data", shown(Tag::String(id.into())))]),
+                ),
+            ])
+        };
+        let mut tag = text(Tag::String(id.into()));
+        entity_uuids(&mut tag);
+        assert_eq!(tag, text(Tag::IntArray(vec![0, 1, 0, 2])));
+    }
 
     #[test]
     fn custom_name_normalizes_colors_plain_and_list_shorthand() {
