@@ -88,9 +88,9 @@ impl<E> From<PlacementQueryError> for PlacementError<E> {
         Self::World(value)
     }
 }
-/// Vanilla has no limit: a `count_on_every_layer` of 256 alone scans millions
-/// of blocks. This only stops a pack from hanging generation.
-const MODIFY_WORK_LIMIT: usize = 1 << 26;
+/// Vanilla has no limit: a `count_on_every_layer` of 256 alone scans hundreds of
+/// thousands of blocks. This only stops a pack from hanging generation.
+const MODIFY_WORK_LIMIT: usize = 1 << 22;
 impl PlacementModifier {
     pub fn from_json(json: &str) -> Result<Self, DecodeError> {
         Self::decode(json, 0, &mut 65536)
