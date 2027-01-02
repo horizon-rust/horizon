@@ -214,6 +214,7 @@ mod merchant_packet_tests {
                 states_next_entity: None,
                 states_prev_next_entity: None,
                 joined_early: Default::default(),
+                falling_early: Vec::new(),
                 idle_states: Default::default(),
                 ender_pearls: Vec::new(),
             });

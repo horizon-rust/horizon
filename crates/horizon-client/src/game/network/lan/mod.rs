@@ -20,6 +20,7 @@ mod viewed_areas;
 
 use super::{
     Game,
+    lan_entities::{SeenFalling, add_falling_state},
     native_living_effects::{active_effect, mob_effect},
     shield::OFFHAND_SLOT,
 };
@@ -144,6 +145,8 @@ pub(super) struct LanHost {
     /// The projectiles that joined before this tick's entity pass, as they joined
     /// (`lan_mark_synced`): one that ends in its first tick is paired from this.
     pub(super) joined_early: lan::entity::States,
+    /// The falling blocks among them.
+    pub(super) falling_early: Vec<SeenFalling>,
     /// Last tick's states of the idle mobs and items (game/network/lan_idle.rs).
     pub(super) idle_states: super::lan_idle::IdleStates,
     /// Pearls from the players' files waiting for their chunks
@@ -184,6 +187,7 @@ impl LanHost {
             states_next_entity: None,
             states_prev_next_entity: None,
             joined_early: Default::default(),
+            falling_early: Vec::new(),
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         }

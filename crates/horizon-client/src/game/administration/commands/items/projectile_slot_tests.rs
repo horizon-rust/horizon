@@ -109,7 +109,7 @@ fn a_projectile_given_its_own_item_back_lists_the_default_to_send() {
             let mut listed = |stack| {
                 assert!(game.slot_set(&Slot::Projectile(id), stack));
                 let mut states = States::default();
-                game.lan_projectile_states(&mut states, 0);
+                game.lan_projectile_states(&mut states, 0, true);
                 let mut states = states.as_slice().iter();
                 let e = states.find(|e| e.id == id as i32).unwrap();
                 [&e.meta, &e.defaults].map(|list| list.iter().any(|(index, ..)| *index == data))
