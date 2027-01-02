@@ -35,8 +35,9 @@ LAUNCHER_CHECK_IGNORED = ("launcher/docs/",)
 # it (Rust does read tools/ci/*.sh, so those still count). These are exceptions: this script and the
 # module it imports decide whether Rust runs at all, and the required Rust jobs execute the CI helpers below directly.
 CI_RUST_HELPERS = {
-    "tools/ci/check_warnings.py", "tools/ci/platform_cache.py", "tools/ci/prune_test_build.py",
-    "tools/ci/run_test_binaries.py", "tools/ci/source_mtimes.py",
+    "tools/ci/cargo_jobs.py", "tools/ci/check_warnings.py", "tools/ci/network_guard.py",
+    "tools/ci/platform_cache.py", "tools/ci/prune_test_build.py", "tools/ci/run_test_binaries.py",
+    "tools/ci/source_mtimes.py",
 }
 RUST_DECIDES = {"tools/ci/rust_changes.py", "tools/ci/scope_history.py", "tools/release_train.py", *CI_RUST_HELPERS}
 
