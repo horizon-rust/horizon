@@ -670,18 +670,8 @@ impl Game<'_> {
                     // pickup-item default) off `id`, so rewrite it from
                     // the resident class before decoding.
                     let was_spectral = self.creatures.projectiles[index].is_spectral_arrow();
-                    set_key(
-                        &mut tag,
-                        "id",
-                        Tag::String(
-                            if was_spectral {
-                                "minecraft:spectral_arrow"
-                            } else {
-                                "minecraft:arrow"
-                            }
-                            .into(),
-                        ),
-                    );
+                    let kind = self.creatures.projectiles[index].entity_type();
+                    set_key(&mut tag, "id", Tag::String(kind.into()));
                     let (mut fresh, in_block) = entity_nbt::arrow_from_nbt(
                         &tag,
                         self.saved_player_uuid(),
@@ -743,6 +733,7 @@ impl Game<'_> {
                             // The resident class, never the compound's `id`
                             // (see `was_spectral` above); only a spectral
                             // arrow adopts the decoded glow `Duration`.
+                            a.content_type = fa.content_type;
                             a.spectral = was_spectral;
                             if was_spectral {
                                 a.spectral_duration = fa.spectral_duration;

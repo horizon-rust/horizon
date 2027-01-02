@@ -175,13 +175,7 @@ impl Game<'_> {
             this: victim,
             origin,
             attacker: attacker_kind.as_deref(),
-            direct_attacker: Some(if trident {
-                "minecraft:trident"
-            } else if shot.is_spectral_arrow() {
-                "minecraft:spectral_arrow"
-            } else {
-                "minecraft:arrow"
-            }),
+            direct_attacker: Some(shot.entity_type()),
             damage_type: Some(if trident {
                 "minecraft:trident"
             } else {

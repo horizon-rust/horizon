@@ -62,7 +62,7 @@ pub(super) fn projectile(item: &str) -> bool {
             | "minecraft:blue_egg"
             | "minecraft:brown_egg"
             | "minecraft:trident"
-    )
+    ) || horizon_client::projectiles::arrow_by_item(item).is_some()
 }
 
 fn block(p: [f64; 3]) -> [i32; 3] {

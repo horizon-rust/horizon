@@ -3118,6 +3118,14 @@ fn content_root_registers_a_mod_entity_type() {
                 "data/example/horizon/entity_type/bolt.json",
                 r#"{"template": "minecraft:snowball", "item": "example:gem", "damage": 2}"#,
             ),
+            (
+                "data/example/horizon/item/shaft.json",
+                r#"{"template": "minecraft:arrow"}"#,
+            ),
+            (
+                "data/example/horizon/entity_type/dart.json",
+                r#"{"template": "minecraft:arrow", "item": "example:shaft"}"#,
+            ),
         ],
     );
     let root = resource_root_fixture(
@@ -3135,6 +3143,8 @@ fn content_root_registers_a_mod_entity_type() {
     let ids = ids.get("minecraft:entity_type").unwrap();
     let count = (0..).take_while(|&i| vanilla.name(i).is_some()).count() as i32;
     assert_eq!(ids.id("example:bolt"), Some(count));
+    assert_eq!(ids.id("example:dart"), Some(count + 1));
+    assert_eq!(ids.id("minecraft:arrow"), vanilla.id("minecraft:arrow"));
     assert_eq!(
         ids.id("minecraft:snowball"),
         vanilla.id("minecraft:snowball")
@@ -3146,6 +3156,7 @@ fn content_root_registers_a_mod_entity_type() {
         &commands["by_registry"]["minecraft:entity_type"]["ids"],
     ] {
         assert!(ids.as_array().unwrap().contains(&"example:bolt".into()));
+        assert!(ids.as_array().unwrap().contains(&"example:dart".into()));
     }
     // its size and eyes are the snowball's, for `execute anchored eyes` and spawners.
     let types: serde_json::Value =
@@ -3155,6 +3166,10 @@ fn content_root_registers_a_mod_entity_type() {
     assert_eq!(bolt["template"], "minecraft:snowball");
     bolt.as_object_mut().unwrap().remove("template");
     assert_eq!(bolt, types["minecraft:snowball"]);
+    let mut dart = types["example:dart"].clone();
+    assert_eq!(dart["template"], "minecraft:arrow");
+    dart.as_object_mut().unwrap().remove("template");
+    assert_eq!(dart, types["minecraft:arrow"]);
     // the rewritten table keeps vanilla's floats to the bit (a zombie's speed).
     let speed = |root: &Path| {
         let attributes =

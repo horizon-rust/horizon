@@ -1257,11 +1257,10 @@ impl Game<'_> {
                         critical: false,
                         effect: Some(("minecraft:glowing", 200)),
                     },
-                    "minecraft:tipped_arrow" => ProjectileKind::Arrow {
-                        base_damage: 2.0,
-                        critical: false,
-                        effect: tipped_effect(stack),
-                    },
+                    "minecraft:tipped_arrow" => super::crossbow::arrow_kind(stack, false),
+                    id if horizon_client::projectiles::arrow_by_item(id).is_some() => {
+                        super::crossbow::arrow_kind(stack, false)
+                    }
                     "minecraft:fire_charge" | "minecraft:wind_charge" => {
                         // asProjectile aims with the level's random first; the
                         // shot along the facing then replaces that motion.

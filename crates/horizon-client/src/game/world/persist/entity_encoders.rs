@@ -100,7 +100,7 @@ impl Game<'_> {
             } => self.save_who_uuid(*who),
             _ => None,
         };
-        let raw = anon_raw(&self.persist, p.kind.id(), p.position);
+        let raw = anon_raw(&self.persist, p.entity_type(), p.position);
         let uuid = saved_uuid(&self.persist, p.id);
         let in_block = p
             .arrow

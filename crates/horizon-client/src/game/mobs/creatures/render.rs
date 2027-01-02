@@ -742,6 +742,7 @@ impl Game<'_> {
         });
         let draw = self.projectile_geometry(camera, alpha);
         for (arrow, at) in taken {
+            self.mark_entity(out.len(), arrow.entity_type());
             draw(arrow, at, out);
         }
     }
@@ -786,6 +787,19 @@ impl Game<'_> {
             }
             let (light, packed) = self.projectile_light(a, at, alpha);
             if a.is_arrow() {
+                let flames = |out: &mut Vec<Vertex>| {
+                    if a.arrow.as_ref().is_some_and(|s| s.on_fire())
+                        && !self.entity_flames_hidden(a.id, a.entity_type())
+                    {
+                        flame_geometry(atlas, c, 0.5, 0.5, self.yaw, light, out);
+                    }
+                };
+                if a.arrow.as_ref().is_some_and(|s| s.content_type.is_some())
+                    && self.mod_projectile_geometry(a, alpha, at, c, packed, out)
+                {
+                    flames(out);
+                    return;
+                }
                 let Some(model) = self.arrow_model.as_ref() else {
                     return;
                 };
@@ -837,11 +851,7 @@ impl Game<'_> {
                     out,
                 );
                 self.lit_entity(start..out.len());
-                if a.arrow.as_ref().is_some_and(|s| s.on_fire())
-                    && !self.entity_flames_hidden(a.id, a.entity_type())
-                {
-                    flame_geometry(atlas, c, 0.5, 0.5, self.yaw, light, out);
-                }
+                flames(out);
                 return;
             }
             // ThrownTridentRenderer.
@@ -963,7 +973,10 @@ impl Game<'_> {
                 self.lit_entity(start..out.len());
                 return;
             }
-            if self.thrown_item_geometry(a, alpha, at, c, packed, out) {
+            if matches!(a.kind, ProjectileKind::Thrown(_))
+                && self.mod_projectile_geometry(a, alpha, at, c, packed, out)
+                || self.thrown_item_geometry(a, at, c, packed, out)
+            {
                 return;
             }
             // `Entity.displayFireAnimation`: a thrown item that flew through a
@@ -1047,7 +1060,7 @@ impl Game<'_> {
         move |a, at, out| {
             let start = out.len();
             let outline = (a.id != 0)
-                .then(|| self.thing_outline(a.id, a.kind.id()))
+                .then(|| self.thing_outline(a.id, a.entity_type()))
                 .flatten();
             draw(a, at, out);
             if let Some(rgb) = outline {

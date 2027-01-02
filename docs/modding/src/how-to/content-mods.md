@@ -1006,8 +1006,9 @@ gunpowder and dragon's breath need their own to make the splash and lingering po
 ```
 
 A mod entity type is declared in `data/<id>/horizon/entity_type/<name>.json`. It copies a vanilla type:
-`minecraft:snowball`, a thrown item projectile, or a living mob (below). A thrown type's `item` is one of the mod's own
-items (one type per item), and `damage` (0 by default) is what a hit deals to anything it hits, as `thrown` damage from
+`minecraft:snowball`, `minecraft:arrow`, or a living mob (below). Both projectile templates require `item`,
+an item declared by this mod. One item can belong to only one projectile type, including across templates.
+For a snowball, `damage` (0 by default) is what a hit deals to anything it hits, as `thrown` damage from
 the thrower (the snowball's 3 to blazes is not copied):
 
 ```json
@@ -1023,12 +1024,35 @@ chunk, `/summon <id>:<name>` makes one, and it has its template's row in `entity
 it. A world opened without the
 mod keeps the saved ones as they are, frozen in place. A dispenser does not throw it.
 
-A code mod can launch a thrown type with
+To make ammunition, declare an item, bind it to an arrow entity and add the item to the **item** tag
+`#minecraft:arrows`. For example, in a mod named `ruby`:
+
+| File | Contents |
+| --- | --- |
+| `data/ruby/horizon/item/shaft.json` | `{"template":"minecraft:arrow"}` |
+| `data/ruby/horizon/entity_type/dart.json` | `{"template":"minecraft:arrow","item":"ruby:shaft","damage":3.5}` |
+| `data/minecraft/tags/item/arrows.json` | `{"values":["ruby:shaft"]}` |
+
+The tag lets bows and crossbows select `ruby:shaft`. The binding makes the shot a `ruby:dart`, including
+when a crossbow fires its stored ammunition. The item alone does not throw anything. A dispenser shoots
+one arrow, whatever item template the ammunition copies (it dispenses as the vanilla arrow does); mobs
+can also shoot this ammunition. Without a binding, adding an item to the tag still makes it fire an
+ordinary arrow.
+
+For arrows `damage` is the nonnegative **base** damage (default 2), not a fixed hit. Speed, critical
+hits, weapon enchantments, piercing, potion contents, fire and pickup rules work as for vanilla arrows.
+A skeleton's bow still computes its base damage from draw power and difficulty. A recoverable arrow gives
+back its ammunition, not an item named after its entity type. The entity keeps its own id through tracking,
+pickup-item changes and world saves. `/summon ruby:dart` defaults to the bound item. Clients draw the
+arrow model unless a mod [registers a renderer](client/entity-renderers.md) for `ruby:dart`.
+
+A code mod can launch a projectile with
 `host.spawn_projectile_from_rotation(owner, &entity_type, &stack, offset, power, inaccuracy)`.
 This is the owner-based `Projectile.spawnProjectileFromRotation` operation, not a summon:
 ownership is set before shooting and the existing launch hook runs after insertion.
-It supports registered mod thrown types and vanilla snowballs, eggs, pearls, potions,
-experience bottles and wind charges. Spread uses the projectile's own random in x/y/z
+It supports registered mod thrown types, registered arrows **with their bound ammunition**, and
+vanilla snowballs, eggs, pearls, potions, experience bottles and wind charges. A nonmatching stack
+for a registered arrow returns `None`. Spread uses the projectile's own random in x/y/z
 order, and known owner movement is inherited (vertical movement only when airborne).
 It does not consume an item, award use statistics or apply cooldowns; invalid parameters
 or unsupported types return `None` without spawning or drawing random values.

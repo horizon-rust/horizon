@@ -423,7 +423,13 @@ impl Parcel {
             );
         }
         for p in &self.projectiles {
-            push(p.kind.id(), p.id, p.position.x, p.position.y, p.position.z);
+            push(
+                p.entity_type(),
+                p.id,
+                p.position.x,
+                p.position.y,
+                p.position.z,
+            );
         }
         for f in &self.falling {
             push(
@@ -1418,7 +1424,7 @@ impl Game<'_> {
                 take("minecraft:experience_orb", orb.position);
             }
             for p in &parcel.projectiles {
-                take(p.kind.id(), p.position);
+                take(p.entity_type(), p.position);
             }
             for f in &parcel.falling {
                 if f.saved.is_none() {

@@ -47,6 +47,11 @@ impl Game<'_> {
             "minecraft:wind_charge" => ProjectileKind::WindCharge,
             "minecraft:splash_potion" => ProjectileKind::Potion(Box::new(carried.clone()), false),
             "minecraft:lingering_potion" => ProjectileKind::Potion(Box::new(carried.clone()), true),
+            id if horizon_client::projectiles::arrow_type(id)
+                .is_some_and(|t| t.item == *stack.item) =>
+            {
+                super::crossbow::arrow_kind(stack, false)
+            }
             id => ProjectileKind::Thrown(horizon_client::projectiles::thrown_type(id)?),
         };
         let entity = owner.entity();
@@ -65,7 +70,14 @@ impl Game<'_> {
         let mut shot = Projectile::new(kind, Vec3::new(x, start_y, z), who);
         (shot.owner_uuid, shot.guest, shot.owner_vehicle) = (uuid, guest, vehicle);
         shot.shoot_from_rotation(pitch, yaw, offset, power, inaccuracy, motion, on_ground);
-        shot.item = Some(carried);
+        if shot.is_arrow() {
+            shot.set_arrow_item(&carried);
+            if let Some(state) = shot.arrow.as_mut() {
+                state.set_owner(who);
+            }
+        } else {
+            shot.item = Some(carried);
+        }
         self.next_entity += 1;
         shot.id = self.next_entity;
         let id = shot.id;

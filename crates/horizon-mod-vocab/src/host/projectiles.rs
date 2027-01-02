@@ -5,7 +5,8 @@ use crate::*;
 pub trait ProjectilesServerHost {
     /// Side: server. `Projectile.spawnProjectileFromRotation` for a thrown item
     /// projectile: snowball, egg, pearl, potion, experience bottle, wind charge,
-    /// or a registered mod thrown type. Constructs at the owner's eyes minus
+    /// a registered mod thrown type, or a registered mod arrow with its
+    /// declared ammunition (a different stack item is refused). Constructs at the owner's eyes minus
     /// 0.1F blocks (wind charges use eye height directly), sets ownership before
     /// shooting, inherits known movement
     /// (vertical only while airborne), adds to the level and fires projectile_launch.

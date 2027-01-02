@@ -161,7 +161,60 @@ fn entity_types_copy_a_throwable_and_name_its_item() {
         ("data/ruby/horizon/entity_type/b.json", shared.as_bytes()),
     ];
     let e = hmod("type-shared", MANIFEST_TEXT, files).unwrap_err();
-    assert!(e.contains("already throws another entity type"), "{e}");
+    assert!(e.contains("already bound to projectile"), "{e}");
+}
+
+#[test]
+fn arrow_types_require_unique_owned_ammunition_and_default_to_vanilla_base_damage() {
+    let ammo = (
+        "data/ruby/horizon/item/shaft.json",
+        br#"{"template":"minecraft:arrow"}"#.as_slice(),
+    );
+    let path = "data/ruby/horizon/entity_type/dart.json";
+    let dart = br#"{"template":"minecraft:arrow","item":"ruby:shaft"}"#;
+    let zero = br#"{"template":"minecraft:arrow","item":"ruby:shaft","damage":0}"#;
+    for (file, damage) in [(dart.as_slice(), 2.0), (zero.as_slice(), 0.0)] {
+        let content = hmod("arrow", MANIFEST_TEXT, &[ammo, (path, file)]).unwrap();
+        let t = &content.entity_types[0];
+        assert_eq!(t.id, "ruby:dart");
+        assert_eq!(t.item.as_deref(), Some("ruby:shaft"));
+        assert_eq!(t.damage, damage);
+    }
+    for (fields, why) in [
+        ("", "names its ammunition item"),
+        (
+            r#","item":"minecraft:arrow""#,
+            "not one of this mod's items",
+        ),
+        (r#","item":"other:shaft""#, "not one of this mod's items"),
+        (r#","item":"ruby:missing""#, "not one of this mod's items"),
+        (r#","item":"ruby:shaft","damage":-1"#, "damage is 0 or more"),
+        (
+            r#","item":"ruby:shaft","damage":1e39"#,
+            "number out of range",
+        ),
+        (
+            r#","item":"ruby:shaft","width":1,"height":1"#,
+            "only a living type",
+        ),
+    ] {
+        let file = format!(r#"{{"template":"minecraft:arrow"{fields}}}"#);
+        let e = hmod("bad-arrow", MANIFEST_TEXT, &[ammo, (path, file.as_bytes())]).unwrap_err();
+        assert!(e.contains(path) && e.contains(why), "{e}");
+    }
+    for template in ["minecraft:arrow", "minecraft:snowball"] {
+        let other = format!(r#"{{"template":"{template}","item":"ruby:shaft"}}"#);
+        let files: &[(&str, &[u8])] = &[
+            ammo,
+            (path, dart),
+            ("data/ruby/horizon/entity_type/bolt.json", other.as_bytes()),
+        ];
+        let e = hmod("shared-arrow", MANIFEST_TEXT, files).unwrap_err();
+        assert!(
+            e.contains("ruby:shaft") && e.contains("already bound to projectile"),
+            "{e}"
+        );
+    }
 }
 
 #[test]

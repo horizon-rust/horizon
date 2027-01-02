@@ -50,6 +50,11 @@ impl Game<'_> {
         }) {
             return methods;
         }
+        // A content arrow's bound ammunition dispenses as the vanilla arrow does,
+        // whatever item template it copies.
+        if horizon_client::projectiles::arrow_by_item(&stack.item).is_some() {
+            return self.stack_dispense_behaviors(&ItemStack::new("minecraft:arrow", 1));
+        }
         let shears = self.stack_shears(stack, ability::SHEARS_HARVEST);
         let holder = if shears != (&*stack.item == "minecraft:shears") {
             if shears {

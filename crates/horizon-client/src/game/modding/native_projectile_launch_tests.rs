@@ -116,6 +116,58 @@ fn owner_launch_sets_owner_before_insertion_and_uses_projectile_random() {
 
 #[test]
 #[ignore = "daily"]
+fn owner_launch_of_a_registered_arrow_requires_its_bound_item() {
+    if crate::game::native_entity_refs::tests::run_fresh_cases(
+        "game::native_projectile_launch_tests::owner_launch_of_a_registered_arrow_requires_its_bound_item",
+        "HORIZON_OWNER_ARROW_CHILD",
+        &["arrow"],
+    ) {
+        return;
+    }
+    assert!(horizon_client::projectiles::register_arrow_types([
+        ("ruby:dart".into(), "ruby:shaft".into(), 3.5),
+        ("ruby:spike".into(), "ruby:thorn".into(), 2.0),
+    ]));
+    with_game(|game| {
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:skeleton")
+            .unwrap()
+            .clone();
+        game.mobs
+            .push(Mob::new(21, kind, Vec3::new(0.0, 64.0, 0.0), 0.0));
+        let source = game.entity(21).unwrap();
+        let owner = game.living(source).unwrap();
+        let dart = Identifier::parse("ruby:dart").unwrap();
+        let shoot = |game: &mut super::Game<'_>, ammo: &ItemStack| {
+            game.spawn_projectile_from_rotation(owner, &dart, ammo, 0.0, 1.5, 0.0)
+        };
+        let before = game.creatures.projectiles.len();
+        for other in ["minecraft:arrow", "ruby:thorn"] {
+            assert!(shoot(game, &ItemStack::new(other, 1)).is_none());
+        }
+        assert_eq!(game.creatures.projectiles.len(), before);
+        let ammo = ItemStack::new("ruby:shaft", 4);
+        let shot = shoot(game, &ammo).unwrap();
+        assert_eq!(game.projectile_owner(shot), Some(source));
+        let p = game
+            .creatures
+            .projectiles
+            .iter()
+            .find(|p| p.id == shot.entity().id())
+            .unwrap();
+        assert_eq!(p.entity_type(), "ruby:dart");
+        assert_eq!(p.slot_item(), Some(&ItemStack::new("ruby:shaft", 1)));
+        assert_eq!(
+            p.arrow.as_ref().unwrap().pickup,
+            horizon_client::arrows::Pickup::Disallowed
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn owner_launch_reports_explicit_guest_to_launch_listeners() {
     // Opt in only in a fresh child; never mutate the parallel parent process's environment.
     if crate::game::native_entity_refs::tests::run_fresh_cases(

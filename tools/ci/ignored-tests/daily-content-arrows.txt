@@ -1,0 +1,3 @@
+horizon-client game::crossbow::tests::content_arrow_ammunition_keeps_its_type_through_both_weapons_and_dispensing lib daily child-process
+horizon-client game::native_entity_renderers_tests::a_tracked_content_arrow_draws_its_renderer_or_the_arrow_model lib daily child-process
+horizon-client game::native_projectile_launch_tests::owner_launch_of_a_registered_arrow_requires_its_bound_item lib daily child-process

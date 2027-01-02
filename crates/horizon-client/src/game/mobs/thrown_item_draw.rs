@@ -1,6 +1,6 @@
 //! `ThrownItemRenderer`: a thrown potion, experience bottle or content mod's thrown type drawn as
-//! its item, facing the camera; or, for a thrown type a mod registered a renderer for
-//! (`register_entity_renderers`), drawn by that renderer instead.
+//! its item, facing the camera. Content arrows and thrown types can replace their model
+//! with a renderer registered by entity type (`register_entity_renderers`).
 use super::Game;
 use horizon_assets::item_model::DisplayContext;
 use horizon_client::{
@@ -20,10 +20,9 @@ fn rot_lerp(partial: f32, from: f32, to: f32) -> f32 {
 }
 
 impl Game<'_> {
-    /// Draws the thrown item projectile `a` at `at` (the frame's position; `c` the same relative
-    /// to the camera), lit by `packed` as the entity pass packs it: true when it was one and is
-    /// drawn.
-    pub(super) fn thrown_item_geometry(
+    /// Draws the registered projectile renderer, if any. False means to draw
+    /// the template (an arrow model or a camera-facing item) as usual.
+    pub(super) fn mod_projectile_geometry(
         &self,
         a: &Projectile,
         alpha: f64,
@@ -32,9 +31,16 @@ impl Game<'_> {
         packed: u32,
         out: &mut Vec<Vertex>,
     ) -> bool {
-        if let ProjectileKind::Thrown(t) = &a.kind
-            && let Some(resolved) = super::native_entity_renderers::thrown_renderer(t)
-        {
+        let resolved = match &a.kind {
+            ProjectileKind::Thrown(t) => super::native_entity_renderers::thrown_renderer(t),
+            ProjectileKind::Arrow { .. } => a
+                .arrow
+                .as_ref()
+                .and_then(|state| state.content_type)
+                .and_then(super::native_entity_renderers::arrow_renderer),
+            _ => None,
+        };
+        if let Some(resolved) = resolved {
             let partial = alpha as f32;
             let mut entity: mod_api::EntityRenderState =
                 mod_api::__private::built::EntityRenderState {
@@ -53,7 +59,7 @@ impl Game<'_> {
                 super::native_entity_render_state_modifiers::apply(
                     self,
                     entity_ref,
-                    t.id,
+                    a.entity_type(),
                     &mut entity,
                 );
             }
@@ -64,7 +70,7 @@ impl Game<'_> {
                 [a.yaw, a.pitch],
                 Some([a.previous_yaw, a.previous_pitch]),
             );
-            if self.mod_entity_renderer_geometry(
+            return self.mod_entity_renderer_geometry(
                 &resolved,
                 &entity,
                 transform,
@@ -72,10 +78,19 @@ impl Game<'_> {
                 block,
                 packed,
                 out,
-            ) {
-                return true;
-            }
+            );
         }
+        false
+    }
+
+    pub(super) fn thrown_item_geometry(
+        &self,
+        a: &Projectile,
+        at: [f64; 3],
+        c: glam::Vec3,
+        packed: u32,
+        out: &mut Vec<Vertex>,
+    ) -> bool {
         let Some(stack) = a.drawn_item() else {
             return false;
         };

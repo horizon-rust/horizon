@@ -398,8 +398,12 @@ impl Content {
             self.fluids.push(look);
         }
         for (kind, name) in types {
-            let file: EntityType =
+            let mut file: EntityType =
                 serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+            let arrow = file.template == "minecraft:arrow";
+            if file.damage.is_nan() {
+                file.damage = if arrow { 2.0 } else { 0.0 };
+            }
             file.sounds.validate(&kind)?;
             if !ENTITY_TEMPLATES.contains(&file.template.as_str()) {
                 return Err(format!(
@@ -446,11 +450,13 @@ impl Content {
                     file.template
                 ));
             }
-            file.validate_thrown_attachments_and_sounds(&name)?;
+            file.validate_projectile_fields(&name)?;
             let Some(item) = &file.item else {
-                return Err(format!(
-                    "{name}: a thrown type names the item that throws it"
-                ));
+                return Err(if arrow {
+                    format!("{name}: an arrow type names its ammunition item")
+                } else {
+                    format!("{name}: a thrown type names the item that throws it")
+                });
             };
             // its own item, so no vanilla item loses its use to it.
             if !ids.contains(item) {
@@ -458,13 +464,14 @@ impl Content {
                     "{name}: item {item:?} is not one of this mod's items"
                 ));
             }
-            if self
+            if let Some(other) = self
                 .entity_types
                 .iter()
-                .any(|t| t.item.as_ref() == Some(item))
+                .find(|t| t.item.as_ref() == Some(item))
             {
                 return Err(format!(
-                    "{name}: item {item:?} already throws another entity type"
+                    "{name}: item {item:?} is already bound to projectile {}",
+                    other.id
                 ));
             }
             if !(file.damage.is_finite() && file.damage >= 0.0) {

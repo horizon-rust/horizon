@@ -42,6 +42,71 @@ fn summoned(id: &str, extra: &[(&str, Tag)]) -> Tag {
     Tag::compound(c)
 }
 
+#[test]
+fn a_content_arrow_saves_its_type_independently_of_its_pickup_stack() {
+    use crate::{arrows::Touch, items::ItemStack};
+    crate::projectiles::register_test_types();
+    let (mut arrow, _) = arrow_from_nbt(&summoned("ruby:dart", &[]), None, |_| None).unwrap();
+    assert!(throwable_kind("ruby:dart").is_none());
+    assert_eq!(arrow.entity_type(), "ruby:dart");
+    assert_eq!(&*arrow.slot_item().unwrap().item, "ruby:shaft");
+    assert!(matches!(
+        arrow.kind,
+        ProjectileKind::Arrow {
+            base_damage: 3.5,
+            ..
+        }
+    ));
+    let changed = ItemStack::new("minecraft:spectral_arrow", 1);
+    assert!(arrow.set_slot_item(Some(changed.clone()), |_| None));
+    arrow.stuck = true;
+    arrow.set_critical(true);
+    let a = arrow.arrow.as_mut().unwrap();
+    a.in_ground = true;
+    a.pickup = Pickup::Allowed;
+    a.pierce = 2;
+    a.crossbow_hit_sound = true;
+    a.fired_from_weapon = Some(ItemStack::new("minecraft:crossbow", 1));
+    if let ProjectileKind::Arrow { base_damage, .. } = &mut arrow.kind {
+        *base_damage = 6.25;
+    }
+    assert!(saved_with_chunk(&arrow));
+    let tag = arrow_to_nbt(&arrow, [1; 4], Some([2; 4]), None, None).unwrap();
+    assert_eq!(kind(&tag).as_deref(), Some("ruby:dart"));
+    assert!(tag.get("Duration").is_none());
+    let (mut back, _) = arrow_from_nbt(&tag, Some([2; 4]), |_| None).unwrap();
+    assert_eq!(back.entity_type(), "ruby:dart");
+    assert!(!back.is_spectral_arrow());
+    assert_eq!(back.owner, Some(Who::Player));
+    assert!(matches!(
+        back.kind,
+        ProjectileKind::Arrow {
+            base_damage: 6.25,
+            critical: true,
+            ..
+        }
+    ));
+    let state = back.arrow.as_ref().unwrap();
+    assert_eq!(state.player_touch(false), Touch::Give(changed));
+    assert_eq!(state.pierce, 2);
+    assert!(state.crossbow_hit_sound);
+    assert_eq!(
+        &*state.fired_from_weapon.as_ref().unwrap().item,
+        "minecraft:crossbow"
+    );
+    assert!(back.set_slot_item(None, |_| None));
+    assert_eq!(&*back.slot_item().unwrap().item, "ruby:shaft");
+    assert_eq!(back.entity_type(), "ruby:dart");
+
+    // A pre-mod vanilla arrow must not turn into a dart on reload.
+    let tag = summoned(
+        "minecraft:arrow",
+        &[("item", item_to_nbt(back.slot_item().unwrap()))],
+    );
+    let (plain, _) = arrow_from_nbt(&tag, None, |_| None).unwrap();
+    assert_eq!(plain.entity_type(), "minecraft:arrow");
+}
+
 /// Four summoned kinds had no loader and stayed inert (a spectral arrow,
 /// a shulker bullet, a llama's spit and an experience bottle never fell).
 #[test]

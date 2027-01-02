@@ -1003,14 +1003,7 @@ impl Game<'_> {
         // AbstractArrow(type, owner, level, ...): getEyeY() - 0.1F, widened.
         let p = Vec3::new(eye[0], eye[1] - f64::from(0.1_f32), eye[2]);
         let ammo = ammo.stack;
-        let effect = dispenser::tipped_effect(&ammo).or_else(|| {
-            (&*ammo.item == "minecraft:spectral_arrow").then_some(("minecraft:glowing", 200))
-        });
-        let kind = horizon_client::projectiles::ProjectileKind::Arrow {
-            base_damage: 2.0,
-            critical: power >= 1.0,
-            effect,
-        };
+        let kind = crossbow::arrow_kind(&ammo, power >= 1.0);
         // ProjectileWeaponItem.draw, then shoot: the weapon's enchantments
         // decide how many arrows leave (`processProjectileCount`, Multishot:
         // two more arrows), `useAmmo` settles how much of the stack the
@@ -1123,16 +1116,12 @@ impl Game<'_> {
             // with one of the drawn arrows as the ammo (`ArrowItem.createArrow`).
             let place = piercing_place.get_or_insert_with(|| self.hit_place(None));
             let pierce = self.bow_pierce(stack, &Self::one_of(&drawn), place);
+            arrow.set_arrow_item(&drawn);
             if let Some(a) = arrow.arrow.as_mut() {
-                a.set_item(&drawn);
                 a.set_owner(Some(horizon_client::mobs::Who::Player));
                 a.fired_from_weapon = weapon.clone();
                 a.pierce = pierce;
             }
-            // AbstractArrow's pickup constructor: the ammo's CAN_BREAK
-            // component becomes the arrow's break predicate.
-            arrow.apply_can_break_from_stack(&drawn);
-            // Flame: the arrow is spawned burning (EnchantmentHelper.onProjectileSpawned).
 
             // BowItem.shootProjectile: shootFromRotation(power * 3, inaccuracy 1).
             arrow.shoot_from_rotation(

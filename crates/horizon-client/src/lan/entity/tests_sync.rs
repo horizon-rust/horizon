@@ -687,6 +687,18 @@ fn arrows_send_position_and_rotation_every_update() {
     ));
 }
 
+#[test]
+fn a_content_arrow_sends_position_and_rotation_even_when_stationary() {
+    crate::projectiles::register_test_types();
+    let mut e = state(0.0);
+    e.kind = "ruby:dart".into();
+    let mut s = added(&e);
+    assert!(matches!(
+        changes(&mut s, &e)[..],
+        [play::Clientbound::MoveEntityPosRot(_)]
+    ));
+}
+
 /// `ServerEntity.isFullPrecisionEncodingRequired`: an item that came to
 /// rest against a block gets its exact position, because a delta decodes
 /// to the 1/4096 grid. Vanilla's axis pairs cross over, and another kind
