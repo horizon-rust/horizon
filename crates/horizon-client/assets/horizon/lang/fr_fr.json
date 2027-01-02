@@ -1181,7 +1181,7 @@
   "Coarse distant terrain in local worlds.": "Rendu brut du terrain éloigné dans les mondes locaux.",
   "horizon.graphics_api.ask_message": "Si l'image est correcte, gardez-le. Sans réponse, Horizon revient à %s au prochain démarrage.",
   "horizon.graphics_api.ask_title": "Garder %s ?",
-  "horizon.graphics_api.closes_in": "Fermeture dans %s secondes.",
+  "horizon.graphics_api.closes_in": "Fermeture dans %s seconde(s)",
   "horizon.graphics_api.go_back": "Revenir à %s",
   "horizon.graphics_api.keep": "Garder %s",
   "horizon.graphics_api.reverted_message": "Le dernier démarrage avec %s n'a pas été confirmé, Horizon utilise donc maintenant %s. Vous pouvez choisir à nouveau %s dans les options graphiques.",

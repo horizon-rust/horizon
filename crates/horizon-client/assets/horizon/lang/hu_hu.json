@@ -1184,5 +1184,6 @@
   "horizon.screenshot.success_hdr": "Képernyőkép elmentve: %s és %s",
   "horizon.graphics.os_energy_saver": "Az operációs rendszer energiatakarékos módja be van kapcsolva: ez a rendszer saját kapcsolója, ezek a beállítások nem módosítják.",
   "horizon.graphics.os_thermal_limit": "Az operációs rendszer a hűtés miatt a teljes sebesség alatt tartja a CPU-t, ami ezt a játékot is lassítja.",
-  "Coarse distant terrain in local worlds.": "Durva távoli terep a helyi világokban."
+  "Coarse distant terrain in local worlds.": "Durva távoli terep a helyi világokban.",
+  "horizon.graphics_api.keep": "%s megtartása"
 }

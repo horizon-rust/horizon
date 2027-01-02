@@ -1,4 +1,9 @@
 [
   "horizon.controller.guide.throw",
-  "horizon.no_resources.title"
+  "horizon.no_resources.title",
+  "horizon.graphics_api.ask_message",
+  "horizon.graphics_api.ask_title",
+  "horizon.graphics_api.closes_in",
+  "horizon.graphics_api.go_back",
+  "horizon.graphics_api.keep"
 ]

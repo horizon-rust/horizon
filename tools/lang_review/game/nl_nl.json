@@ -1,4 +1,9 @@
 {
   "horizon.controller.guide.throw": "Gooi",
-  "horizon.no_resources.title": "47913fae-40ea-48c6-97b4-d02d132d9a9c.json"
+  "horizon.no_resources.title": "47913fae-40ea-48c6-97b4-d02d132d9a9c.json",
+  "horizon.graphics_api.ask_message": "Als de foto er goed uitziet, hou het. Zonder antwoord gaat Horizon terug naar %s de volgende keer het start.",
+  "horizon.graphics_api.ask_title": "Bewaar %s?",
+  "horizon.graphics_api.closes_in": "Sluit in %s seconden.",
+  "horizon.graphics_api.go_back": "Ga terug naar %s",
+  "horizon.graphics_api.keep": "Bewaar %s"
 }
