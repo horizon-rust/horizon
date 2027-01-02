@@ -1,0 +1,2 @@
+# A heard move jumps the server copy at once; needs prepared resources.
+horizon-client game::native_player_move_tests::a_heard_jump_reaches_the_server_copy_at_once lib daily resources

@@ -440,6 +440,17 @@ fn terrain_without_emissive_overlays_translates_to_glsl() {
 }
 
 #[test]
+fn a_renderer_refused_its_overlays_asks_again_after_five_minutes() {
+    use super::renderer_shaders::asks_for_overlays;
+    let start = std::time::Instant::now();
+    let after = |seconds| start + std::time::Duration::from_secs(seconds);
+    assert!(asks_for_overlays(None, start));
+    assert!(!asks_for_overlays(Some(start), after(0)));
+    assert!(!asks_for_overlays(Some(start), after(299)));
+    assert!(asks_for_overlays(Some(start), after(300)));
+}
+
+#[test]
 fn plain_solid_shaders_translate_for_every_backend() {
     // `SolidPipeline::plain` builds terrain.wgsl's solid entries with `HDR_LIGHTING`
     // off on every backend: they must still translate (the other test translates them
@@ -453,7 +464,7 @@ fn plain_solid_shaders_translate_for_every_backend() {
     .unwrap();
     let stage = naga::ShaderStage::Fragment;
     let constants = [("HDR_LIGHTING".to_owned(), 0.0)].into_iter().collect();
-    for entry in ["fs_solid", "fs_opaque"] {
+    for entry in ["fs_solid", "fs_opaque", "fs_opaque_lean", "fs_cutout_whole"] {
         let (module, info) = naga::back::pipeline_constants::process_overrides(
             &module,
             &info,

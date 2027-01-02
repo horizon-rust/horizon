@@ -32,6 +32,7 @@ mod mob_species;
 mod record;
 mod refs;
 mod saved_attributes;
+mod saved_gear_drops;
 pub use horizon_client_core::entity_data::{CUSTOM_DATA_NAME, EntityData};
 pub use record::{
     TemplateOrder, command_entity_tag, write_entity_chunk_into, write_entity_chunk_with_data,
@@ -41,6 +42,9 @@ pub(crate) use saved_attributes::mark_legacy_absorption;
 pub use saved_attributes::{
     EFFECTS_WITHOUT_MODIFIERS, mark_effects_without_modifiers, name_attribute_ids,
     with_attribute_ids,
+};
+pub use saved_gear_drops::{
+    GEAR_DROPS_SAVED, GEAR_WITHOUT_DROP_CHANCES, mark_gear_without_drop_chances,
 };
 
 use {

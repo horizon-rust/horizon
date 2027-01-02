@@ -1041,7 +1041,6 @@ impl Game<'_> {
                             let (uuid, name) = (guest.uuid, guest.name.clone());
                             let reason = guest.left_reason.clone();
                             let host = self.lan.as_mut()?;
-                            let at = host.hub.guests.len();
                             host.hub.guests.push(*guest);
                             // Still placed, with their state in: a mod can act on them first.
                             self.announce_player_leaving(conn, uuid, &name, &reason);
@@ -1049,7 +1048,9 @@ impl Game<'_> {
                             let Some(host) = self.lan.as_mut() else {
                                 unreachable!("LanHost dropped inside a tick; closes are deferred")
                             };
-                            assert_eq!(host.hub.guests[at].conn, conn);
+                            // A listener of the leave or the wake may have removed a fake player.
+                            let at = host.hub.guests.connection_index(conn);
+                            let at = at.expect("the leaver is still in the hub");
                             *guest = host.hub.guests.remove(at);
                         }
                         if let Err(e) = self.enter_level(back) {
@@ -1113,7 +1114,7 @@ impl Game<'_> {
                         self.native_player_kicked(player, &name, &reason);
                     }
                 }
-                HostEvent::PlayerMove(conn) => self.lan_player_move(conn),
+                HostEvent::PlayerMove(conn) => self.lan_heard_move(conn),
                 HostEvent::PlayerMovePacket {
                     conn,
                     to,

@@ -1805,6 +1805,8 @@ impl Game<'_> {
             self.attack_ticks = 0;
             return;
         }
+        // `Player.attack` takes `getWeaponItem()` before the hurt, whose hooks may change the hand.
+        let weapon = self.held().cloned();
         let sweep = self.sweep_before_hit(&kind, false);
         let chest = self.boats[i].chest;
         let victim = self.boats[i].position;
@@ -1846,24 +1848,23 @@ impl Game<'_> {
             self.anger_piglins(true);
         }
         self.vehicle_attack_sounds(area, sweep, magic.then_some(id));
-        if damage > 0.0
-            && let Some(destroyed) = hurt
-        {
+        if damage > 0.0 && hurt.is_some() {
             self.set_player_hurt_target(None);
             let (knockback, _) =
                 self.extra_knockback(&kind, Some([victim.x, victim.y, victim.z]), scale);
             if knockback > 0.0 {
                 // Player.causeExtraKnockback uses Entity.push for a boat,
                 // not LivingEntity.knockback (no resistance or velocity halving).
-                if !destroyed {
-                    let (x, z) = self.extra_knockback_direction();
+                if let Some(i) = self.boats.iter().position(|b| b.id as i32 == id) {
+                    let push = self.extra_push(knockback);
                     self.boats
-                        .update(i, |b| b.velocity.x += f64::from(-(x as f32) * knockback));
-                    self.boats.update(i, |b| b.velocity.y += 0.1);
-                    self.boats
-                        .update(i, |b| b.velocity.z += f64::from(-(z as f32) * knockback));
+                        .update(i, |b| b.velocity = b.velocity.add_vector(push));
                 }
                 self.special_attack_slowdown(knockback);
+            }
+            if let Some(weapon) = &weapon {
+                let boat = super::commands::Target::Boat(id as u32);
+                self.weapon_ignites(weapon, boat, &kind, victim);
             }
             self.special_attack_exhaustion();
         }

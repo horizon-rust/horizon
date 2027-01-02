@@ -165,6 +165,7 @@ impl PlayerMotion {
             rules,
             invulnerable: self.invulnerable || self.spectator,
             client_loaded: self.client_loaded,
+            changing_dimension: self.changing_dimension,
             attributes: &mut self.attributes,
             data: &mut h.data,
             ids: h.ids,
@@ -207,6 +208,7 @@ struct TickWorld<'a> {
     rules: HealthRules,
     invulnerable: bool,
     client_loaded: bool,
+    changing_dimension: bool,
     attributes: &'a mut Attributes,
     data: &'a mut SyncedFloats,
     ids: PlayerFloatIds,
@@ -365,6 +367,7 @@ impl FoodWorld for TickWorld<'_> {
             invulnerable_time: false,
             creative_source: false,
             client_loaded: self.client_loaded,
+            changing_dimension: self.changing_dimension,
             rules: self.rules,
             source: self
                 .resources

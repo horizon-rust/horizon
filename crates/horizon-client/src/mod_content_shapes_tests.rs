@@ -1244,3 +1244,66 @@ fn declared_shapes_decide_which_faces_are_sturdy() {
     }
     fs::remove_dir_all(scratch).unwrap();
 }
+
+/// A mod's block may be far larger than its cell: a body that rises and then flies over the cell still meets the
+/// shape, as one on a short way does.
+#[test]
+#[ignore = "daily"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this test exercises the collision resolver directly, without moving an entity"
+)]
+fn a_far_move_meets_a_declared_shape_five_blocks_high() {
+    use crate::{
+        chunk::Chunk,
+        collisions::{SceneCollisions, load},
+        world::World,
+    };
+    use horizon_core::geometry::{Aabb, Vec3};
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("horizon-content-tall-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let m = folder_mod(
+        &scratch.join("mod"),
+        &[
+            ("horizon-mod.toml", &manifest("talltest", "")),
+            (
+                "data/talltest/horizon/block/mast.json",
+                r#"{"template":"minecraft:stone","shapes":{"default":[[0,0,0,1,5,1]]}}"#,
+            ),
+        ],
+    );
+    let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
+    let registry = &Assets::load(&root).unwrap().registry;
+    let binding = load(&root, registry).unwrap();
+    let mut world = World::new(registry.default_state("minecraft:air").unwrap(), 0);
+    for (x, z) in (-1..=4).flat_map(|x| (-1..=2).map(move |z| (x, z))) {
+        world
+            .chunks
+            .insert((x, z), std::sync::Arc::new(Chunk::empty(x, z)));
+    }
+    let mast = registry.default_state("talltest:mast").unwrap();
+    world.set(20, 64, 0, mast).unwrap();
+    let fly = |movement: Vec3| {
+        let from = Vec3::new(0.01, 64.5, 0.01);
+        SceneCollisions {
+            world: &world,
+            binding: &binding,
+            subject: None,
+        }
+        .resolve(
+            Aabb::new(from, from.add_vector(Vec3::new(0.98, 0.98, 0.98))),
+            movement,
+            0.0,
+            false,
+        )
+        .unwrap()
+    };
+    let short = fly(Vec3::new(22.0, 3.0, 3.0e-3));
+    let far = fly(Vec3::new(60.0, 3.0, 30.0));
+    assert_eq!(short.x, far.x);
+    assert!((far.x - 19.01).abs() < 1.0e-6, "{far:?}");
+    fs::remove_dir_all(&scratch).unwrap();
+}

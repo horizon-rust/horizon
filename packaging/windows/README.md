@@ -26,6 +26,9 @@ self-signed, so Windows does not trust them: they are not for players.
 - Every job of the run, up to the signing request, runs on a GitHub-hosted runner. `launcher.yml` tests on Blacksmith's,
   so the signing has a workflow of its own.
 - The unsigned file is an artifact of that run.
+- SignPath's GitHub App, when its action is v3.3: that refused our request without the app. The app asks for write
+  access to repository and organization administration, so it is not installed. The workflow uses v2.3, whose older
+  connector reads the run with the job's own read-only token.
 - Only Horizon's own programs are signed.
 - A person approves each release (`release-signing`). `test-signing` needs no approval.
 

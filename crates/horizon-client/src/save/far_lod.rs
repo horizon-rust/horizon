@@ -383,6 +383,7 @@ impl SaveDir {
             decoded.order.shrink_to_fit();
         }
         self.far_regions.clear();
+        self.upgrade_biomes.clear();
     }
 
     /// The chunks queued to this level's region files (`queue`).

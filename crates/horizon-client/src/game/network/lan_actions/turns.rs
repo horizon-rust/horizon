@@ -520,6 +520,7 @@ impl Game<'_> {
         motion.invulnerable = abilities.invulnerable || g.handover.is_some();
         // `ServerPlayer.isInvulnerableTo`'s connection term, as of now.
         motion.client_loaded = g.client_loaded() && !g.restart_protected();
+        motion.changing_dimension = g.changing_dimension;
         // The mods' collision exclusions are the guest's (arismoko/horizon#3717).
         motion
             .collision_exclusions
@@ -1620,6 +1621,10 @@ thread_local! {
 #[cfg(test)]
 #[path = "tests/crash_teardown_tests.rs"]
 mod crash_teardown_tests;
+
+#[cfg(test)]
+#[path = "tests/never_loaded_tests.rs"]
+mod never_loaded_tests;
 
 #[cfg(test)]
 #[path = "tests/players_meeting_tests.rs"]

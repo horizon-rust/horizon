@@ -2,7 +2,7 @@
 //!
 //! A far ring sends thousands of chunks a second and drops each once it is encoded, so the tree of
 //! tags `decode_with` reads was a fifth of a chunk's cost. Only an ordinary record is read here: a
-//! full, lit chunk of this version. Any other is left to the tree reader.
+//! full, lit chunk of this version or 26.3. Any other is left to the tree reader.
 use super::{
     chunk_decode::{biome_container, decode_after_sections, light_sections, record_status},
     *,
@@ -11,8 +11,7 @@ use horizon_core::nbt::{Cursor, Error};
 
 /// The root entries read as tags. The sections are read here; the rest (structures, ticks,
 /// heightmaps) is nothing a far reader uses.
-const ROOT: [&str; 8] = [
-    "DataVersion",
+const ROOT: [&str; 7] = [
     "xPos",
     "zPos",
     "status",
@@ -51,12 +50,19 @@ struct Palette<'a> {
 
 impl FarDecoder<'_> {
     /// The chunk as `decode_with` and `load_light` read it, but for the entries not in [`ROOT`].
-    /// `None` for a record the tree reader is to read.
-    pub fn decode(&self, bytes: &[u8]) -> std::result::Result<Option<Chunk>, Error> {
+    /// A 26.3 record keeps the rest of the root too, for the data fixer.
+    /// Its biomes must be baked once the region decode buffer is free.
+    pub fn decode(
+        &self,
+        bytes: &[u8],
+        save: &SaveDir,
+    ) -> std::result::Result<Option<(Chunk, bool)>, Error> {
         let Some(mut file) = Cursor::file(bytes, self.limits)? else {
             return Ok(None);
         };
         let (mut root, mut sections) = (Compound::new(), None);
+        let mut legacy = false;
+        let mut skipped = false;
         while let Some((key, id)) = file.next_key()? {
             if key.is("sections") {
                 if id != 9 || sections.is_some() {
@@ -66,13 +72,36 @@ impl FarDecoder<'_> {
                     return Ok(None);
                 };
                 sections = Some(read);
+            } else if key.is("DataVersion") {
+                let version = file.tag(id, 1)?;
+                legacy = version == Tag::Int(5023);
+                if root.insert("DataVersion".into(), version).is_some() {
+                    return Ok(None);
+                }
+                if legacy && skipped {
+                    // Compound order is arbitrary. Restart once with legacy
+                    // already set, so no root fields are skipped this time.
+                    let Some(start) = Cursor::file(bytes, self.limits)? else {
+                        return Ok(None);
+                    };
+                    file = start;
+                    root.clear();
+                    sections = None;
+                    skipped = false;
+                }
+            } else if legacy {
+                let Some(name) = key.as_ascii() else {
+                    return Ok(None);
+                };
+                root.insert(name.into(), file.tag(id, 1)?);
             } else if let Some(&name) = ROOT.iter().find(|name| key.is(name)) {
                 root.insert(name.into(), file.tag(id, 1)?);
             } else {
+                skipped = true;
                 file.skip(id, 1)?;
             }
         }
-        let root = NamedTag {
+        let mut root = NamedTag {
             name: Default::default(),
             tag: Tag::Compound(root),
         };
@@ -82,7 +111,7 @@ impl FarDecoder<'_> {
         else {
             return Ok(None);
         };
-        if tag.get("DataVersion") != Some(&Tag::Int(WORLD_DATA_VERSION))
+        if (!legacy && tag.get("DataVersion") != Some(&Tag::Int(WORLD_DATA_VERSION)))
             || tag.get("isLightOn") != Some(&Tag::Byte(1))
             || tag.get("retrogen").is_some()
             || record_status(tag).as_deref() != Some("minecraft:full")
@@ -90,6 +119,23 @@ impl FarDecoder<'_> {
             return Ok(None);
         }
         let mut chunk = Chunk::with_layout(x, z, self.shape.column());
+        if legacy {
+            // Of the fixes since 26.3 only 5116 changes sections: it moves
+            // biomes to noise_biomes, still a palette of 64 cells. Apply the
+            // root fixes as usual, including those for block entity items.
+            if tag.get("below_zero_retrogen").is_some()
+                || sections.iter().any(|s| s.noise)
+                || save.upgrade_record(Folder::Region, &mut root).is_err()
+                || !only_biomes_to_bake(&root.tag)
+                || chunk_status(&root.tag).as_deref() != Some("minecraft:full")
+            {
+                return Ok(None);
+            }
+            decode_structure_refs(&root.tag, &mut chunk);
+        }
+        let Some(air) = self.registry.default_state("minecraft:air") else {
+            return Ok(None);
+        };
         let mut layers = vec![(None, None); chunk.sections.len()];
         let mut seen = vec![false; chunk.sections.len()];
         for saved in sections {
@@ -104,13 +150,13 @@ impl FarDecoder<'_> {
             layers[si] = (saved.sky, saved.block);
             let target = Arc::make_mut(&mut chunk.sections[si]);
             if let Some(blocks) = saved.blocks {
-                let Some(blocks) = self.blocks(blocks)? else {
+                let Some(blocks) = self.blocks(blocks, air)? else {
                     return Ok(None);
                 };
                 target.blocks = blocks;
             }
             if let Some(biomes) = saved.biomes {
-                let Some(biomes) = self.biomes(biomes) else {
+                let Some(biomes) = self.biomes(biomes, !legacy) else {
                     return Ok(None);
                 };
                 target.biomes = biomes;
@@ -119,7 +165,7 @@ impl FarDecoder<'_> {
         let items = self.tables.and_then(SaveTables::saved_item_registry);
         decode_after_sections(&root, &mut chunk, self.registry, self.tables, items);
         light_sections(layers, &mut chunk, self.shape.sky_light);
-        Ok(Some(chunk))
+        Ok(Some((chunk, legacy)))
     }
 
     fn sections<'a>(
@@ -135,7 +181,9 @@ impl FarDecoder<'_> {
             file.compound(2)?;
             let mut saved = Saved::default();
             while let Some((key, id)) = file.next_key()? {
-                if key.is("Y") && id == 1 {
+                if key.is_empty() {
+                    return Ok(None);
+                } else if key.is("Y") && id == 1 {
                     saved.y = Some(file.bytes(id, 3)?[0] as i8);
                 } else if (key.is("SkyLight") || key.is("BlockLight")) && id == 7 {
                     // After the array's length; `load_light` takes whole layers alone.
@@ -171,10 +219,11 @@ impl FarDecoder<'_> {
         Ok(Some(sections))
     }
 
-    fn blocks(&self, saved: Palette<'_>) -> std::result::Result<Option<PalettedContainer>, Error> {
-        let Some(air) = self.registry.default_state("minecraft:air") else {
-            return Ok(None);
-        };
+    fn blocks(
+        &self,
+        saved: Palette<'_>,
+        air: BlockStateId,
+    ) -> std::result::Result<Option<PalettedContainer>, Error> {
         let mut palette = Vec::with_capacity(saved.entries.len());
         for entry in saved.entries {
             let state = self
@@ -185,7 +234,7 @@ impl FarDecoder<'_> {
         Ok(PalettedContainer::from_packed_owned(block_strategy(), palette, saved.data).ok())
     }
 
-    fn biomes(&self, saved: Palette<'_>) -> Option<PalettedContainer> {
+    fn biomes(&self, saved: Palette<'_>, per_block: bool) -> Option<PalettedContainer> {
         if saved.id != 8 {
             return None;
         }
@@ -194,10 +243,15 @@ impl FarDecoder<'_> {
             let name = std::str::from_utf8(&entry[2..])
                 .ok()
                 .filter(|n| n.is_ascii())?;
+            // The 26.3 data fixer namespaces short biome names. Leave them
+            // to the tree reader before registering any placeholder for one.
+            if !per_block && (!name.contains(':') || name.starts_with(':')) {
+                return None;
+            }
             Some(u32::from(self.biomes.saved_id(name)))
         };
         let palette = saved.entries.iter().map(name).collect::<Option<_>>()?;
-        biome_container(palette, saved.data, true)
+        biome_container(palette, saved.data, per_block)
     }
 }
 
@@ -268,9 +322,14 @@ mod tests {
             shape: LevelShape::OVERWORLD,
             limits: Limits::default(),
         };
+        let dir = tempfile::tempdir().unwrap();
+        let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
         let read = |root: &NamedTag| {
             let bytes = nbt::write_named(root, Limits::default()).unwrap();
-            decoder.decode(&bytes).unwrap()
+            decoder
+                .decode(&bytes, &save)
+                .unwrap()
+                .map(|(chunk, _)| chunk)
         };
         let mut tree = decode(&root, registry, &biomes).unwrap();
         load_light(&root.tag, &mut tree, true);

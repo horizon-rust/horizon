@@ -58,6 +58,63 @@ fn a_full_hopper_cannot_take_a_book_from_a_chiseled_shelf() {
     );
 }
 
+/// `JukeboxBlockEntity.canPlaceItem` asks the stack for `JUKEBOX_PLAYABLE`, not its
+/// item, and `canTakeItem` the hopper for an empty slot, even where the disc would stack.
+#[test]
+#[ignore = "daily"]
+fn a_jukebox_trades_what_the_stacks_component_makes_playable() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    let (jukebox_pos, hopper_pos) = ((2, 4, 3), (2, 3, 3));
+    let state = |game: &Game<'_>, name| game.pack.assets.registry.default_state(name).unwrap();
+    let jukebox = state(&game, "minecraft:jukebox");
+    let hopper = state(&game, "minecraft:hopper");
+    game.world.set(2, 4, 3, jukebox).unwrap();
+    game.world.set(2, 3, 3, hopper).unwrap();
+    game.world.block_entities.insert(
+        jukebox_pos,
+        BlockEntity::Jukebox(horizon_client::containers::Jukebox::default()),
+    );
+    let mut removed = ItemStack::new("minecraft:music_disc_cat", 1);
+    removed.data_mut().set_other(
+        "!minecraft:jukebox_playable",
+        Some(Tag::Compound(Default::default())),
+    );
+    let mut stone = ItemStack::new("minecraft:stone", 1);
+    stone.data_mut().set_other(
+        "minecraft:jukebox_playable",
+        Some(Tag::String("minecraft:cat".into())),
+    );
+    let view = game.containers().view(jukebox_pos, false).expect("jukebox");
+    let refused = game.add_item(None, &view, removed, Some(Direction::Up));
+    assert!(refused.is_some(), "a removed component is not playable");
+    assert_eq!(game.world.block(2, 4, 3), jukebox, "has_record stays off");
+    let refused = game.add_item(None, &view, stone.clone(), Some(Direction::Up));
+    assert!(refused.is_none(), "the stack's own component is playable");
+    assert!(
+        matches!(
+            game.world.block_entities.get(&jukebox_pos),
+            Some(BlockEntity::Jukebox(j)) if j.playing
+        ),
+        "and its song starts"
+    );
+
+    let mut slots = vec![Some(stone.clone()); 5];
+    for (has_empty_slot, label) in [(false, "room on a stack only"), (true, "an empty slot")] {
+        if has_empty_slot {
+            slots[4] = None;
+        }
+        game.world
+            .block_entities
+            .insert(hopper_pos, BlockEntity::Chest(slots.clone()));
+        let target = game.containers().view(hopper_pos, false).expect("hopper");
+        let takes = game
+            .containers()
+            .can_take_into(&view, 0, &stone, Direction::Down, &target);
+        assert_eq!(takes, has_empty_slot, "{label}");
+    }
+}
+
 /// `AbstractFurnaceBlockEntity.canTakeItemThroughFace`: the bottom face takes from the fuel
 /// slot what `#minecraft:furnace_fuel_bottom_takeable` holds, as a data pack leaves it.
 #[test]

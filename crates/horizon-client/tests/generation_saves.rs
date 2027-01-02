@@ -766,7 +766,7 @@ fn a_saved_world_keeps_the_failed_generation_rule() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A crash stop (`Streaming::abort_generation`) lets the save through: a
+/// A crash stop (`Streaming::abort_generation_for_a_crash`) lets the save through: a
 /// worker that panicked never finishes its decoration, and the crash hook's
 /// 30 s must write the world instead of waiting for it.
 #[test]
@@ -818,7 +818,7 @@ fn an_aborted_streaming_does_not_hold_the_save() {
         thread::sleep(Duration::from_millis(5));
     }
     // The crash stop: no job in flight will ever be finished.
-    streaming.abort_generation();
+    streaming.abort_generation_for_a_crash();
     let started = Instant::now();
     let _step = streaming.prepare_save(&mut world, true, started + Duration::from_secs(10));
     assert!(

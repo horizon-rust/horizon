@@ -302,37 +302,47 @@ fn settled(home: &Path) -> bool {
 /// bundle could be opened. One that opens but can't be read says so by its contents, which
 /// change its size or time when they change; one that can't be opened may open next time.
 fn read_enabled(home: &Path, list: &str) -> (Vec<(Mod, String)>, bool) {
-    let mut out = Vec::new();
-    let mut opened = true;
-    for path in hmods(home) {
-        use horizon_platform::mod_package::{index::native::Bundle, manifest::Rules};
-        match Bundle::read_with(&path, Rules::Built) {
-            Ok(b) => {
-                if java::is_enabled_in(list, &b.manifest.id) {
-                    let digest =
-                        archive_digest(b.files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
-                    let name = if b.manifest.name.trim().is_empty() {
-                        b.manifest.id.clone()
-                    } else {
-                        b.manifest.name.trim().to_owned()
-                    };
-                    out.push(((b.manifest.id, b.manifest.version, Some(digest)), name));
+    let mut all_opened = true;
+    let mut rows = Vec::new();
+    scan_ordered(
+        hmods(home),
+        |path| {
+            let mut opened = true;
+            let mut out = Vec::new();
+            use horizon_platform::mod_package::{index::native::Bundle, manifest::Rules};
+            match Bundle::read_with(path, Rules::Built) {
+                Ok(b) => {
+                    if java::is_enabled_in(list, &b.manifest.id) {
+                        let digest =
+                            archive_digest(b.files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
+                        let name = if b.manifest.name.trim().is_empty() {
+                            b.manifest.id.clone()
+                        } else {
+                            b.manifest.name.trim().to_owned()
+                        };
+                        out.push(((b.manifest.id, b.manifest.version, Some(digest)), name));
+                    }
                 }
-            }
-            Err(_) if fs::File::open(&path).is_err() => {
-                opened = false;
-                let id = stem(&path);
-                out.push(((id.clone(), String::new(), None), id));
-            }
-            Err(_) if legacy_format(&path) => {}
-            Err(_) => {
-                if let Some(id) = broken_on(&path, list) {
+                Err(_) if fs::File::open(path).is_err() => {
+                    opened = false;
+                    let id = stem(path);
                     out.push(((id.clone(), String::new(), None), id));
                 }
+                Err(_) if legacy_format(path) => {}
+                Err(_) => {
+                    if let Some(id) = broken_on(path, list) {
+                        out.push(((id.clone(), String::new(), None), id));
+                    }
+                }
             }
-        }
-    }
-    (out, opened)
+            (out, opened)
+        },
+        |_, (out, opened)| {
+            all_opened &= opened;
+            rows.extend(out);
+        },
+    );
+    (rows, all_opened)
 }
 
 /// What an `.hmod` that can't be read counts as: its manifest's id while that is on, nothing while
@@ -628,7 +638,15 @@ pub fn untracked(home: &Path) -> Vec<Installed> {
 }
 
 /// Reports names as packages are read. Switches are settled after all ids are known.
-pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Installed> {
+pub fn untracked_reporting(home: &Path, found: impl FnMut(&str)) -> Vec<Installed> {
+    untracked_with_manifests(home, found, |_, _| {})
+}
+
+pub fn untracked_with_manifests(
+    home: &Path,
+    mut found: impl FnMut(&str),
+    mut manifest: impl FnMut(&str, horizon_platform::mod_package::manifest::Manifest),
+) -> Vec<Installed> {
     let tracked = match crate::browser::installed::Installed::load(home) {
         Ok(list) => list,
         Err(e) => {
@@ -649,21 +667,23 @@ pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Inst
         .iter()
         .map(|e| (e.file.as_str(), fs::canonicalize(home.join(&e.file)).ok()))
         .collect();
-    let mut rows: Vec<Installed> = native
-        .chain(wasm)
-        .filter_map(|(folder, path)| {
+    let paths: Vec<_> = native.chain(wasm).collect();
+    let mut rows = Vec::new();
+    scan_ordered(
+        paths,
+        |&(folder, ref path)| {
             let file = format!("{folder}/{}", path.file_name()?.to_str()?);
-            let canonical = fs::canonicalize(&path).ok();
+            let canonical = fs::canonicalize(path).ok();
             let is_tracked = tracked_paths
                 .iter()
                 .any(|(f, c)| *f == file || (c.is_some() && *c == canonical));
             if !path.is_file() || is_tracked {
                 return None;
             }
-            let package = horizon_platform::mod_package::manifest::Package::read(&path);
+            let package = horizon_platform::mod_package::manifest::Package::read(path);
             // A package refused for the removed `[[inject]]` still names its id, so its row can
             // switch it off, as the build's refusal says to.
-            let retired = package.is_err().then(|| retired_inject(&path)).flatten();
+            let retired = package.is_err().then(|| retired_inject(path)).flatten();
             let (id, name, version) = package
                 .as_ref()
                 .map(|p| {
@@ -675,7 +695,7 @@ pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Inst
                 })
                 .unwrap_or_else(|_| {
                     (
-                        retired.clone().unwrap_or_else(|| stem(&path)),
+                        retired.clone().unwrap_or_else(|| stem(path)),
                         String::new(),
                         String::new(),
                     )
@@ -691,22 +711,34 @@ pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Inst
                 .as_ref()
                 .map(|p| declared_internals(&p.manifest))
                 .unwrap_or_default();
-            Some(Installed {
-                file,
-                id,
-                name,
-                version,
-                internals,
-                origin,
-                // A retired `.hnmod` never switches the live mod, even when the archive reads.
-                switch: hmod && (package.is_ok() || retired.is_some()),
-                legacy: github && package.is_err() && legacy_format(&path),
-                inject: retired.is_some(),
-                icon: package.map(|p| p.icon.map(Arc::new)),
-            })
-        })
-        .inspect(|row| found(&row.id))
-        .collect();
+            let metadata = package.as_ref().ok().map(|p| p.manifest.clone());
+            Some((
+                Installed {
+                    file,
+                    id,
+                    name,
+                    version,
+                    internals,
+                    origin,
+                    // A retired `.hnmod` never switches the live mod, even when the archive reads.
+                    switch: hmod && (package.is_ok() || retired.is_some()),
+                    legacy: github && package.is_err() && legacy_format(path),
+                    inject: retired.is_some(),
+                    icon: package.map(|p| p.icon.map(Arc::new)),
+                },
+                metadata,
+            ))
+        },
+        |_, result| {
+            if let Some((row, metadata)) = result {
+                if let Some(m) = metadata {
+                    manifest(&row.file, m);
+                }
+                found(&row.id);
+                rows.push(row);
+            }
+        },
+    );
     let tracked_ids: Vec<&str> = tracked
         .entries
         .iter()
@@ -1053,3 +1085,81 @@ fn stem(path: &Path) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+// Read independent files on bounded workers. Keep sort order, UI callbacks and
+// decisions about enabled mods on the original thread. No validation is cached.
+pub fn scan_ordered<T: Send, R: Send>(
+    items: Vec<T>,
+    map: impl Fn(&T) -> R + Sync,
+    mut report: impl FnMut(T, R),
+) {
+    let count = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .min(4)
+        .min(items.len());
+    if count <= 1 {
+        for item in items {
+            let result = map(&item);
+            report(item, result);
+        }
+        return;
+    }
+    // Each worker reads every nth file. A zero-capacity channel makes it wait
+    // for the caller to take the result before reading the next file.
+    let len = items.len();
+    let mut lanes: Vec<Vec<T>> = (0..count).map(|_| Vec::new()).collect();
+    for (i, item) in items.into_iter().enumerate() {
+        lanes[i % count].push(item);
+    }
+    std::thread::scope(|scope| {
+        let map = &map;
+        let mut receivers = Vec::with_capacity(count);
+        for lane in lanes {
+            let (send, receive) = std::sync::mpsc::sync_channel(0);
+            receivers.push(receive);
+            scope.spawn(move || {
+                for item in lane {
+                    let result = map(&item);
+                    if send.send((item, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        for i in 0..len {
+            let (item, result) = receivers[i % count].recv().expect("scan worker stopped");
+            report(item, result);
+        }
+    });
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::scan_ordered;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn reports_in_order_before_the_last_read() {
+        for size in [0usize, 1, 3, 70] {
+            let input: Vec<_> = (0..size).rev().collect();
+            let visits = AtomicUsize::new(0);
+            let mut result = Vec::new();
+            scan_ordered(
+                input.clone(),
+                |&i| {
+                    visits.fetch_add(1, Ordering::Relaxed);
+                    i
+                },
+                |item, value| {
+                    if result.is_empty() && size == 70 {
+                        assert!(visits.load(Ordering::Relaxed) <= 5);
+                    }
+                    assert_eq!(item, value);
+                    result.push(value);
+                },
+            );
+            assert_eq!(result, input);
+            assert_eq!(visits.load(Ordering::Relaxed), size);
+        }
+    }
+}

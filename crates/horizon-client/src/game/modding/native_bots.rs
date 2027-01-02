@@ -421,6 +421,9 @@ impl<'w> BlockCollisionWorld for ScanColumns<'w, '_> {
     fn missing_chunks_stay_missing(&self) -> bool {
         self.scene.missing_chunks_stay_missing()
     }
+    fn far_moves_read_their_path(&self) -> bool {
+        self.scene.far_moves_read_their_path()
+    }
 }
 
 #[cfg(test)]

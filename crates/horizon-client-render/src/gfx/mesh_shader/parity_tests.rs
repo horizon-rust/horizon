@@ -481,7 +481,7 @@ fn direct_mesh_full_framebuffer_and_visbuffer_hardware_parity() {
     let ref_opaque = make_ref_pipe(
         &terrain_ref_mod,
         "vs_section_flat_opaque",
-        "fs_opaque",
+        "fs_opaque_lean",
         color_format,
     );
     let ref_cutout = make_ref_pipe(

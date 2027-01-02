@@ -908,6 +908,7 @@ mod tests {
                 plain: dummy_pipeline_ref(layout, label, "", "", None, None, true),
                 hdr: None,
                 msaa: None,
+                whole: None,
             }
         };
 

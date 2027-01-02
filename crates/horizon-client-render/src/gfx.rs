@@ -99,7 +99,7 @@ pub(in crate::gfx) fn terrain_shader() -> String {
 }
 
 /// Whether the renderer's terrain shaders look for no emissive overlays (terrain.wgsl's
-/// `EMISSIVE_LAYERS`): on OpenGL, until there are some (`native_emissive::wanted`).
+/// `EMISSIVE_LAYERS`): until there are some (`native_emissive::wanted`).
 static WITHOUT_EMISSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn without_emissive(terrain: &str) -> String {
@@ -1251,6 +1251,8 @@ pub struct Renderer {
     without_emissive: bool,
     /// A frame brought the first overlays: it is to be made again to draw them.
     emissive_rebuild: bool,
+    /// When it last asked to be (`asks_for_overlays`).
+    emissive_asked: Option<std::time::Instant>,
     /// GPU frame times (ms) read back since the caller last drained them.
     pub gpu_times: Vec<f32>,
     /// The last lightmap written, RGBA rows of sky level by block level
@@ -1354,6 +1356,8 @@ pub struct Renderer {
     gpu_culling: Option<gpu_culling::GpuCulling>,
     gpu_culling_offer: crate::graphics::GpuCullingOffer,
     gpu_frame: bool,
+    /// Whether a near section or far tile of this frame fades (`SolidPipeline::cutout`).
+    solid_fades: bool,
     gpu_baseline: bool,
     /// Whether the last frame drew its terrain flat (`flat_frame`).
     drew_flat: bool,
@@ -2179,8 +2183,7 @@ impl Renderer {
             &queue,
             downlevel.contains(wgpu::DownlevelFlags::NONBLOCKING_QUERY_RESOLVE),
         );
-        let without_emissive =
-            info.backend == wgpu::Backend::Gl && !crate::native_emissive::wanted();
+        let without_emissive = !crate::native_emissive::wanted();
         WITHOUT_EMISSIVE.store(without_emissive, std::sync::atomic::Ordering::Relaxed);
         let setup = setup::Setup {
             device: &device,
@@ -2304,6 +2307,12 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mesh_mode = surface_setup::mesh_shader::switch_with(settings.terrain_pipeline);
+        // What the frames without mesh shaders draw solid terrain with.
+        let mdi = if splits_solid(&info) {
+            &solid_opaque
+        } else {
+            &solid
+        };
         let (mesh_terrain, auto_backend) = match flat.as_ref() {
             Some(f) => surface_setup::mesh_shader::MeshTerrain::new_autotuned(
                 &device,
@@ -2311,7 +2320,7 @@ impl Renderer {
                 &info,
                 &bindings,
                 &f.draw_layout,
-                Some(solid_opaque.get(false)),
+                Some(mdi.get(false)),
                 multi_draw,
                 cull.as_mut(),
                 (frame_format, linear_light),
@@ -2429,6 +2438,7 @@ impl Renderer {
             gpu_timer,
             without_emissive,
             emissive_rebuild: false,
+            emissive_asked: None,
             gpu_times: Vec::new(),
             lightmap_pixels: [0; 16 * 16 * 4],
             section_view: None,
@@ -2472,6 +2482,7 @@ impl Renderer {
             quad_cull,
             gpu_culling_offer,
             gpu_frame: false,
+            solid_fades: false,
             gpu_baseline: false,
             drew_flat: false,
             #[cfg(debug_assertions)]
@@ -3002,12 +3013,13 @@ impl Renderer {
 
     #[horizon_mod_api_macros::replaceable]
     pub fn render(&mut self, frame: &Frame) -> Result<bool> {
-        if self.without_emissive
-            && !frame.emissive_layers.is_empty()
-            && !crate::native_emissive::wanted()
-        {
-            crate::native_emissive::want();
-            self.emissive_rebuild = true;
+        if self.without_emissive && !frame.emissive_layers.is_empty() {
+            let now = std::time::Instant::now();
+            if renderer_shaders::asks_for_overlays(self.emissive_asked, now) {
+                crate::native_emissive::want();
+                self.emissive_rebuild = true;
+                self.emissive_asked = Some(now);
+            }
         }
         self.world_warp = frame.world_warp.filter(WorldWarp::is_valid);
         // A lost device cannot accept uploads either. Leave recovery to the

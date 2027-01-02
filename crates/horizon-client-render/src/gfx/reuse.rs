@@ -7,30 +7,30 @@
 //! of the main thread before the title showed.
 //!
 //! An object is kept under its descriptor's `Debug` text: wgpu prints the
-//! labels, sources, constants, formats and states, and the handles a descriptor
-//! names (shader modules, layouts) by their ids, so a descriptor that names a
-//! kept handle matches only the same handle. Kept objects stay alive, so their
-//! ids are never reused while they are keys.
+//! labels, sources, constants, formats and states, and a layout by what it
+//! holds. A shader module it prints without its source, so a pipeline's key
+//! holds its modules too and matches only the same ones.
 use std::{
     collections::HashMap,
+    hash::Hash,
     sync::{Mutex, PoisonError},
 };
 
 /// One map of kept objects with the generation each was last asked for in.
-struct Kept<T> {
-    map: Mutex<HashMap<String, (T, u32)>>,
+struct Kept<T, K = String> {
+    map: Mutex<HashMap<K, (T, u32)>>,
 }
-impl<T> Default for Kept<T> {
+impl<T, K> Default for Kept<T, K> {
     fn default() -> Self {
         Self {
             map: Mutex::new(HashMap::new()),
         }
     }
 }
-impl<T: Clone> Kept<T> {
+impl<T: Clone, K: Eq + Hash> Kept<T, K> {
     /// The object kept under `key`, else `make`'s, kept. The lock is not
     /// held while `make` compiles.
-    fn get(&self, key: String, generation: u32, make: impl FnOnce() -> T) -> T {
+    fn get(&self, key: K, generation: u32, make: impl FnOnce() -> T) -> T {
         if let Some((object, used)) = self
             .map
             .lock()
@@ -61,6 +61,9 @@ impl<T: Clone> Kept<T> {
     }
 }
 
+/// A pipeline's descriptor as text, and its vertex and fragment stages' modules.
+type PipelineKey = (String, [Option<wgpu::ShaderModule>; 2]);
+
 /// The shader modules, layouts and pipelines of the device's renderers.
 #[derive(Default)]
 pub struct Reuse {
@@ -68,7 +71,7 @@ pub struct Reuse {
     shaders: Kept<wgpu::ShaderModule>,
     bind_group_layouts: Kept<wgpu::BindGroupLayout>,
     pipeline_layouts: Kept<wgpu::PipelineLayout>,
-    render: Kept<wgpu::RenderPipeline>,
+    render: Kept<wgpu::RenderPipeline, PipelineKey>,
 }
 
 impl Reuse {
@@ -146,7 +149,9 @@ impl On<'_> {
         &self,
         descriptor: &wgpu::RenderPipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
-        let key = format!("{descriptor:?}");
+        let fragment = descriptor.fragment.as_ref().map(|f| f.module.clone());
+        let modules = [Some(descriptor.vertex.module.clone()), fragment];
+        let key = (format!("{descriptor:?}"), modules);
         self.reuse.render.get(key, self.generation, || {
             self.device.create_render_pipeline(descriptor)
         })
@@ -248,5 +253,51 @@ mod tests {
         kept.keep_only(3);
         assert_eq!(kept.get("c".into(), 5, || make(31)), 31);
         assert_eq!(kept.get("b".into(), 5, || make(22)), 21);
+    }
+
+    /// Terrain compiled again with another source (emissive overlays, `native_emissive::wanted`)
+    /// has the same label and entry points: its pipelines are made with the new module.
+    #[test]
+    fn a_pipeline_is_kept_for_its_own_shader_only() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, _)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let reuse = super::Reuse::default();
+        let kept = reuse.on(&device);
+        let pipeline = |red: &str| {
+            let source = format!(
+                "@vertex fn vs() -> @builtin(position) vec4<f32> {{ return vec4(0.0); }}
+                @fragment fn fs() -> @location(0) vec4<f32> {{ return vec4({red}, 0.0, 0.0, 1.0); }}"
+            );
+            let module = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("terrain"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("solid"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: None,
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: None,
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let first = pipeline("0.25");
+        assert_ne!(pipeline("0.75"), first);
+        assert_eq!(pipeline("0.25"), first);
     }
 }

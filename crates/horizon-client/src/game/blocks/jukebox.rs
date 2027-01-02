@@ -30,7 +30,7 @@ pub(super) struct PlayingSong {
 /// item's default one: `None` when it has none (a removed component,
 /// `!minecraft:jukebox_playable`, included), `Some(None)` for an inline song
 /// definition, which has no id in the song registry.
-fn jukebox_playable(
+pub(in crate::game) fn jukebox_playable(
     record: &ItemStack,
     items: &horizon_client::items::Items,
 ) -> Option<Option<String>> {
@@ -173,9 +173,15 @@ impl Game<'_> {
     fn set_has_record(&mut self, pos: [i32; 3], has: bool) -> bool {
         self.set_has_record_notify(pos, has, true)
     }
+    /// `JukeboxBlockEntity.isInPlaylistMode` of the jukebox at `pos`.
+    fn jukebox_in_playlist_mode(&mut self, pos: [i32; 3]) -> bool {
+        let p = BlockPos::new(pos[0], pos[1], pos[2]);
+        self.with_level_alone(|b, level, _| b.jukebox_is_in_playlist_mode(level, p))
+    }
     /// The state change alone (`level.setBlock` with flag 2); `notify` adds
     /// `notifyItemChangedInJukebox`'s `block_change`, which
-    /// `JukeboxBlock.setPlacedBy` does not post.
+    /// `JukeboxBlock.setPlacedBy` does not post, nor a disc that goes in
+    /// under a playlist container.
     fn set_has_record_notify(&mut self, pos: [i32; 3], has: bool, notify: bool) -> bool {
         let state = self.world.block(pos[0], pos[1], pos[2]);
         let registry = &self.pack.assets.registry;
@@ -193,7 +199,7 @@ impl Game<'_> {
         self.with_level(|b, level, ticks| {
             b.set_block(level, ticks, p, new, level_flags::UPDATE_CLIENTS)
         });
-        if notify {
+        if notify && (!has || !self.jukebox_in_playlist_mode(pos)) {
             let state = self.world.block(pos[0], pos[1], pos[2]);
             self.post_block_game_event("minecraft:block_change", pos, None, Some(state));
         }
@@ -210,7 +216,8 @@ impl Game<'_> {
             .is_some_and(|v| v == "true")
     }
     /// `JukeboxBlockEntity.notifyItemChangedInJukebox`: the block's
-    /// `has_record`, then `BLOCK_CHANGE` with the state it now has.
+    /// `has_record`, then `BLOCK_CHANGE` with the state it now has, unless a
+    /// playlist loads the disc.
     fn jukebox_record_changed(&mut self, pos: [i32; 3], has: bool) {
         self.set_has_record(pos, has);
     }
@@ -239,18 +246,20 @@ impl Game<'_> {
     /// `JukeboxBlockEntity.setTheItem` from a container (a hopper or a dropper
     /// feeding the slot): a disc that lands in a jukebox that is not playing
     /// starts its song, as the player's own use does, with the block state,
-    /// the song's level event and the neighbour and comparator updates.
+    /// the song's level event and the neighbour and comparator updates. Any
+    /// item turns `has_record` on, whether it names a song or not.
     pub(super) fn jukebox_inserted(&mut self, pos: [i32; 3]) {
-        let Some(song) = self
+        let Some(record) = self
             .jukebox(pos)
             .filter(|j| !j.playing)
             .and_then(|j| j.record())
-            .and_then(|record| song_of_record(record, self.items()))
         else {
             return;
         };
-        if let Some(BlockEntity::Jukebox(j)) =
-            self.world.block_entities.get_mut(&(pos[0], pos[1], pos[2]))
+        let song = song_of_record(record, self.items());
+        if song.is_some()
+            && let Some(BlockEntity::Jukebox(j)) =
+                self.world.block_entities.get_mut(&(pos[0], pos[1], pos[2]))
         {
             j.playing = true;
             j.song_clock_present = true;
@@ -258,7 +267,9 @@ impl Game<'_> {
             j.ticks = 0;
         }
         self.jukebox_record_changed(pos, true);
-        self.start_song(pos, &song);
+        if let Some(song) = song {
+            self.start_song(pos, &song);
+        }
         self.jukebox_changed(pos);
     }
     /// `JukeboxBlockEntity.setTheItem(EMPTY)` from a container (a hopper
@@ -577,8 +588,7 @@ impl Game<'_> {
         if let Some(record) = record {
             // `new ItemEntity` moves it with its own random.
             let block = BlockPos::new(pos[0], pos[1], pos[2]);
-            let playlist =
-                self.with_level_alone(|b, level, _| b.jukebox_is_in_playlist_mode(level, block));
+            let playlist = self.jukebox_in_playlist_mode(pos);
             let at = horizon_world::level::removal::jukebox_pop_position(
                 &mut self.world.random,
                 block,
@@ -586,11 +596,10 @@ impl Game<'_> {
             );
             self.spawn_item_own(record, at, 10);
         }
-        // Ejection may have invoked callbacks that removed or refilled the jukebox.
-        let empty = self
-            .jukebox(pos)
-            .is_some_and(|j| j.record().is_none() && !j.playing);
-        if !(empty && self.advance_playlist(pos, false)) && self.jukebox(pos).is_some() {
+        // `onSongChanged`: an empty slot does not loop (`shouldLoop`), so the neighbours see
+        // the jukebox off until `tickWithoutRecord` loads the next disc. Ejection may have
+        // invoked callbacks that removed the jukebox.
+        if self.jukebox(pos).is_some() {
             self.jukebox_changed(pos);
         }
     }
@@ -726,17 +735,17 @@ impl Game<'_> {
                 }
                 return;
             }
-            if self.advance_playlist(pos, true) {
-                return;
-            }
             if let Some(BlockEntity::Jukebox(j)) = self.world.block_entities.get_mut(&key) {
                 j.playing = false;
                 j.song_clock_present = false;
                 j.loaded_clock = false;
                 j.ticks = 0;
             }
+            // `JukeboxSongPlayer.stop` first, then `onSongChanged` goes on with the playlist.
             self.stop_song_heard(pos);
-            self.jukebox_changed(pos);
+            if !self.advance_playlist(pos, true) {
+                self.jukebox_changed(pos);
+            }
             return;
         }
         if loaded {
@@ -754,17 +763,31 @@ impl Game<'_> {
             // the sculk listeners and the allays around it.
             let state = self.world.block(pos[0], pos[1], pos[2]);
             self.post_block_game_event("minecraft:jukebox_play", pos, None, Some(state));
-            let color = f64::from(self.world.random.next_int_bound(4).unwrap_or(0)) / 24.0;
+            // `spawnMusicParticles`: a block higher over a playlist container.
+            let higher = self.jukebox_in_playlist_mode(pos);
+            let y = 1.2_f32 + if higher { 1.0 } else { 0.0 };
+            let color = self.world.random.next_int_bound(4).unwrap_or(0) as f32 / 24.0;
+            let velocity = [f64::from(color), 0.0, 0.0];
             let at = [
                 f64::from(pos[0]) + 0.5,
-                f64::from(pos[1]) + f64::from(1.2_f32), // add(0.0, 1.2F, 0.0)
+                f64::from(pos[1]) + f64::from(y),
                 f64::from(pos[2]) + 0.5,
             ];
-            self.particles.add(
-                &ParticleOptions::simple(ParticleType::Note),
+            let note = ParticleOptions::simple(ParticleType::Note);
+            self.particles.add(&note, at, velocity);
+            // `ServerLevel.sendParticles(NOTE, .., 0, randomColor, 0, 0, 1)`: a client's own
+            // jukeboxes do not tick, so the players around it get the note from here.
+            self.lan_send_particles(super::lan_particles::QueuedParticle {
+                dimension: self.dim.id(),
+                options: note.into(),
+                state: None,
                 at,
-                [color, 0.0, 0.0],
-            );
+                spread: velocity,
+                speed: [1.0; 3],
+                count: 0,
+                randomization: 0,
+                force: false,
+            });
         }
         if let Some(BlockEntity::Jukebox(j)) = self.world.block_entities.get_mut(&key) {
             j.ticks += 1;

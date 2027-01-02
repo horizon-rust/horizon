@@ -169,3 +169,163 @@ fn an_upgraded_chunk_takes_no_filling_from_its_neighbours() {
         );
     }
 }
+/// The neighbour's large, unrelated fields need not be materialized on each upgrade.
+/// Replacing that neighbour still changes the cells that win at the border.
+#[test]
+fn repeated_upgrades_skip_neighbour_payloads_and_see_new_borders() {
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let dir = world.path().join("dimensions/minecraft/the_nether");
+    let save = SaveDir::new(dir, LevelShape::NETHER);
+    let at = (31, -1);
+    let east = (32, -1);
+    let mut centre = of_26_3(at);
+    let Tag::Compound(fields) = &mut centre.tag else {
+        unreachable!()
+    };
+    fields.insert("isLightOn".into(), Tag::Byte(1));
+    fields.insert("InhabitedTime".into(), Tag::Long(12345));
+    let Some(Tag::List(sections)) = centre.tag.get_mut("sections") else {
+        unreachable!()
+    };
+    let Tag::Compound(first) = &mut sections[0] else {
+        unreachable!()
+    };
+    first.insert("BlockLight".into(), Tag::ByteArray(vec![0x21; 2048]));
+    first.insert(
+        "block_states".into(),
+        Tag::compound([("palette", Tag::List(vec![string("minecraft:bell")]))]),
+    );
+    let mut neighbour = of_26_3(east);
+    let Tag::Compound(fields) = &mut neighbour.tag else {
+        unreachable!()
+    };
+    const PAYLOAD: usize = 1 << 20;
+    fields.insert("unrelated".into(), Tag::ByteArray(vec![1; PAYLOAD]));
+    save.write_records(
+        "region",
+        vec![(at, Some(centre)), (east, Some(neighbour))],
+        true,
+    )
+    .unwrap();
+    let load = || save.load(at.0, at.1, registry(), biomes()).unwrap();
+    let far = || save.load_far(at.0, at.1, registry(), biomes()).unwrap();
+    let old = biome_of(&upgraded(at, &[], &[east], false));
+    let loaded = load();
+    assert!(biome_of(&loaded) == old);
+    let (again, allocations) = horizon_threads::allocation_probe::measure(far);
+    assert!(biome_of(&again) == old);
+    let encoded =
+        |chunk: &Chunk| encode_with(chunk, registry(), biomes(), None, LevelShape::NETHER);
+    assert_eq!(encoded(&again), encoded(&loaded));
+    assert!(allocations.bytes < PAYLOAD, "{allocations:?}");
+
+    let finished = Chunk::with_layout(east.0, east.1, LevelShape::NETHER.column());
+    let new = biome_of(&upgraded(at, std::slice::from_ref(&finished), &[], false));
+    assert!(new != old);
+    let record = encode_with(&finished, registry(), biomes(), None, LevelShape::NETHER);
+    save.write_records("region", vec![(east, Some(record))], false)
+        .unwrap();
+    assert!(biome_of(&far()) == new);
+    save.flush().unwrap();
+    assert!(biome_of(&load()) == new);
+}
+
+#[test]
+fn an_upgrade_sees_a_neighbour_file_replaced_or_removed_before_saving() {
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let dir = world.path().join("dimensions/minecraft/the_nether");
+    let at = (31, -1);
+    let east = (32, -1);
+    let shape = LevelShape::NETHER;
+    let save = SaveDir::new(dir.clone(), shape);
+    save.write_records("region", vec![(at, Some(of_26_3(at)))], true)
+        .unwrap();
+    // A separate writer changes the file without advancing this reader's stamp.
+    let write_east = |record| {
+        SaveDir::new(dir.clone(), shape)
+            .write_records("region", vec![(east, Some(record))], true)
+            .unwrap();
+    };
+    write_east(of_26_3(east));
+    let load = |save: &SaveDir| save.load(at.0, at.1, registry(), biomes()).unwrap();
+    let old = biome_of(&load(&save));
+    assert!(old == biome_of(&upgraded(at, &[], &[east], false)));
+
+    let finished = Chunk::with_layout(east.0, east.1, shape.column());
+    std::fs::remove_file(save.region_path("region", 1, -1)).unwrap();
+    write_east(encode_with(&finished, registry(), biomes(), None, shape));
+    let replaced = biome_of(&upgraded(at, &[finished], &[], false));
+    assert!(replaced != old);
+    assert!(biome_of(&load(&save)) == replaced);
+
+    std::fs::remove_file(save.region_path("region", 1, -1)).unwrap();
+    let edge = biome_of(&upgraded(at, &[], &[], false));
+    assert!(edge != replaced);
+    save.save(&[Arc::new(load(&save))], registry(), biomes())
+        .unwrap();
+    drop(save);
+    assert!(biome_of(&load(&SaveDir::new(dir, shape))) == edge);
+}
+
+#[test]
+fn a_far_upgrade_resolves_implicit_minecraft_biomes_like_gameplay() {
+    let world = tempfile::tempdir().unwrap();
+    write_world_seed(world.path(), SEED).unwrap();
+    let dir = world.path().join("dimensions/minecraft/the_nether");
+    let save = SaveDir::new(dir, LevelShape::NETHER);
+    let mut record = of_26_3((0, 0));
+    let Tag::Compound(fields) = &mut record.tag else {
+        unreachable!()
+    };
+    fields.insert("isLightOn".into(), Tag::Byte(1));
+    let Some(Tag::List(sections)) = record.tag.get_mut("sections") else {
+        unreachable!()
+    };
+    for (i, section) in sections.iter_mut().enumerate() {
+        let name = if i % 2 == 0 { "plains" } else { ":plains" };
+        *section.get_mut("biomes").unwrap() =
+            Tag::compound([("palette", Tag::List(vec![string(name)]))]);
+    }
+    save.write_records("region", vec![((0, 0), Some(record))], true)
+        .unwrap();
+    let far = save.load_far(0, 0, registry(), biomes()).unwrap();
+    let loaded = save.load(0, 0, registry(), biomes()).unwrap();
+    let plains = biomes().saved_id("minecraft:plains");
+    assert!(biome_of(&loaded).iter().all(|&id| id == plains));
+    assert!(biome_of(&far) == biome_of(&loaded));
+}
+
+#[test]
+fn direct_far_decode_keeps_legacy_fields_before_the_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(
+        dir.path().join("dimensions/minecraft/the_nether"),
+        LevelShape::NETHER,
+    );
+    let decoder = far_decode::FarDecoder {
+        registry: registry(),
+        biomes: biomes(),
+        tables: None,
+        shape: LevelShape::NETHER,
+        limits: Limits::default(),
+    };
+    let mut record = of_26_3((0, 0));
+    let Tag::Compound(fields) = &mut record.tag else {
+        unreachable!()
+    };
+    fields.insert("isLightOn".into(), Tag::Byte(1));
+    fields.insert("LastUpdate".into(), Tag::Long(123));
+    let version = fields
+        .remove(&nbt::JavaString::from("DataVersion"))
+        .unwrap();
+    // Append DataVersion last, after even the sections, instead of in sorted order.
+    let mut bytes = nbt::write_named(&record, decoder.limits).unwrap();
+    let tail =
+        nbt::write_network(&Tag::compound([("DataVersion", version)]), decoder.limits).unwrap();
+    bytes.pop(); // End of root
+    bytes.extend_from_slice(&tail[1..]); // Compound payload, including its end
+    let (chunk, _) = decoder.decode(&bytes, &save).unwrap().unwrap();
+    assert_eq!(chunk.saved.unwrap().last_update, 123);
+}
