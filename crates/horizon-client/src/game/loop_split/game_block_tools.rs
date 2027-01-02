@@ -553,6 +553,10 @@ impl Game<'_> {
                 "minecraft:item.bucket.fill"
             };
             self.audio.play(sound, Some(at(hit.pos)), 1.0, 1.0);
+            // `player.playSound`: the filling player's client plays it itself.
+            if !self.acting_horizon_guest() {
+                self.keep_guest_actor_sound(sound);
+            }
             self.post_block_game_event(
                 "minecraft:fluid_pickup",
                 hit.pos,
@@ -721,7 +725,7 @@ impl Game<'_> {
                     item == "fire_charge",
                     &mut self.world.random,
                 );
-                self.play_block_use_sound(sound, at(hit.pos), pitch);
+                self.play_fire_starter_sound(item == "fire_charge", sound, at(hit.pos), pitch);
                 // FlintAndSteelItem / FireChargeItem.useOn: BLOCK_CHANGE at the lit block,
                 // and ItemStack.useOn's used statistic.
                 self.post_block_game_event(
@@ -760,7 +764,7 @@ impl Game<'_> {
                     item == "fire_charge",
                     &mut self.world.random,
                 );
-                self.play_block_use_sound(sound, at(target), pitch);
+                self.play_fire_starter_sound(item == "fire_charge", sound, at(target), pitch);
                 // BLOCK_PLACE: flint and steel names the clicked block, a fire charge the
                 // fire. Then ItemStack.useOn's used statistic.
                 let placed_at = if item == "fire_charge" {

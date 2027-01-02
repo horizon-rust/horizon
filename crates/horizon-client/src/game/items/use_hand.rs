@@ -18,6 +18,25 @@ impl Game<'_> {
         }
     }
 
+    /// `FireChargeItem.useOn` plays `playSound(null, …)`, the user hears the server's;
+    /// `FlintAndSteelItem.useOn` plays `playSound(player, …)`.
+    pub(in crate::game) fn play_fire_starter_sound(
+        &mut self,
+        charge: bool,
+        sound: &str,
+        at: [f64; 3],
+        pitch: f32,
+    ) {
+        // Horizon's own client predicts the charge's sound.
+        if charge && !self.acting_horizon_guest() {
+            let blocks = mod_api::SoundSource::Blocks;
+            self.audio
+                .play_on(blocks.index(), sound, Some(at), 1.0, pitch);
+        } else {
+            self.play_block_use_sound(sound, at, pitch);
+        }
+    }
+
     /// `PlaceOnFluidBlockItem` and items that inherit its placement binding.
     pub(super) fn places_on_fluid(&self, stack: &ItemStack) -> bool {
         self.res
