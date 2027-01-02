@@ -5,7 +5,7 @@ For each of the most downloaded data packs of the pinned version, with the packs
 it requires:
 
   load      a vanilla and a Horizon dedicated server start with it, and the
-            console asks both whether they know each function, function tag,
+            console asks both whether they know each function,
             loot table, recipe, advancement, predicate, enchantment and biome
             the pack has a file for.
   worldgen  for a pack with worldgen or structure files: the structure starts
@@ -29,6 +29,7 @@ import random
 import re
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
@@ -55,11 +56,12 @@ WORK = lab.LOCAL / 'datapack-check'
 DIMENSIONS = ('overworld', 'the_nether', 'the_end')
 SEED = 12345
 SCAN_RADIUS = 80
+DATA_FORMAT = 129
 # data/<namespace>/<folder>/<path><suffix> -> the console command that only
 # parses if the server knows <namespace>:<path>. None of them needs a player.
+# No function tags: `schedule function #x` accepts a tag that does not exist.
 PROBES = {
     'function': ('.mcfunction', 'schedule function {0} 1000000t'),
-    'tags/function': ('.json', 'schedule function #{0} 1000000t'),
     'loot_table': ('.json', 'loot spawn 0 200 0 loot {0}'),
     'recipe': ('.json', 'recipe give @a {0}'),
     'advancement': ('.json', 'advancement grant @a only {0}'),
@@ -144,13 +146,40 @@ def download(file):
         if hashlib.sha512(data).hexdigest() != file['sha512']:
             raise ValueError(f'{file["url"]}: SHA-512 mismatch')
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        # Packs can share a required file, so another job may be reading it.
+        partial = path.with_name(f'{path.name}.{threading.get_ident()}')
+        partial.write_bytes(data)
+        partial.replace(path)
     return path
 
 
 def names(path):
+    """The pack's files, those of its active overlays by their `data/` path."""
     with zipfile.ZipFile(path) as archive:
-        return archive.namelist()
+        files = archive.namelist()
+        meta = json.loads(archive.read('pack.mcmeta').decode('utf-8-sig'), strict=False) if 'pack.mcmeta' in files else {}
+    roots = tuple(f'{directory}/data/' for directory in overlays(meta))
+    return [name[name.index('/data/') + 1:] if name.startswith(roots) else name for name in files]
+
+
+def overlays(meta):
+    """The `overlays.entries` directories that apply to 26.4.1's data format."""
+    def ends(entry):
+        formats = entry.get('formats')
+        if isinstance(formats, int):
+            formats = [formats, formats]
+        elif isinstance(formats, dict):
+            formats = [formats['min_inclusive'], formats['max_inclusive']]
+        for key, index in (('min_format', 0), ('max_format', 1)):
+            value = entry.get(key, formats[index] if formats else None)
+            yield value[0] if isinstance(value, list) else value
+
+    found = []
+    for entry in meta.get('overlays', {}).get('entries', []):
+        low, high = ends(entry)
+        if low is not None and high is not None and low <= DATA_FORMAT <= high:
+            found.append(entry['directory'])
+    return found
 
 
 def probes(files):
@@ -215,7 +244,7 @@ def check_load(commands, zips, asked, directory):
                  f'{"loads" if horizon["known"][key] else "rejects"} it'
                  for key, value in vanilla['known'].items()
                  if key in horizon['known'] and horizon['known'][key] != value]
-    if vanilla['started'] and horizon['started'] and vanilla['enabled'] != horizon['enabled']:
+    if vanilla['started'] and horizon['started'] and vanilla['enabled'] and horizon['enabled'] and vanilla['enabled'] != horizon['enabled']:
         different.insert(0, f'enabled packs: vanilla "{vanilla["enabled"]}", Horizon "{horizon["enabled"]}"')
     if vanilla['started'] != horizon['started']:
         different.insert(0, f'server start: vanilla {vanilla["started"]}, Horizon {horizon["started"]}')
@@ -255,24 +284,32 @@ class Worldgen:
         counts = chunks.compare({chunk: vanilla[chunk]}, {chunk: horizon.get(chunk)}, self.states, label, quiet=True)
         return counts[1:] if counts[0] else None
 
+    def start_mismatches(self, env, directory, name, dimension, rect):
+        """Vanilla's starts from its `name` scan, and how Horizon's differ."""
+        vanilla = chunks.read_starts(directory / f'{name}-{dimension}.txt')
+        path = directory / f'horizon-{name}-{dimension}.txt'
+        self.horizon(env, path, dimension, [','.join(map(str, rect))], scan=True)
+        want = {s[:3]: s[3] for s in vanilla}
+        got = {s[:3]: s[3] for s in chunks.read_starts(path)}
+        return vanilla, {'missing from Horizon': want.keys() - got.keys(),
+                         'only in Horizon': got.keys() - want.keys(),
+                         'with other bounds in Horizon': {k for k in want.keys() & got.keys() if want[k] != got[k]}}
+
     def check(self, datapacks, namespaces, directory):
         env = dict(os.environ, HORIZON_DATAPACKS=str(datapacks), HORIZON_PHASE='full')
         plain = {k: v for k, v in env.items() if k != 'HORIZON_DATAPACKS'}
         rect = [-SCAN_RADIUS, -SCAN_RADIUS, SCAN_RADIUS, SCAN_RADIUS]
-        self.vanilla(env, [['scan', directory / f'scan-{d}.txt', SEED, d, *rect] for d in DIMENSIONS])
+        for pack_env, name in ((env, 'scan'), (plain, 'plain-scan')):
+            self.vanilla(pack_env, [['scan', directory / f'{name}-{d}.txt', SEED, d, *rect] for d in DIMENSIONS])
         different, unrelated, effect, compared = [], [], 0, 0
         for dimension in DIMENSIONS:
-            vanilla_starts = chunks.read_starts(directory / f'scan-{dimension}.txt')
-            path = directory / f'starts-{dimension}.txt'
-            self.horizon(env, path, dimension, [','.join(map(str, rect))], scan=True)
-            want = {s[:3]: s[3] for s in vanilla_starts}
-            got = {s[:3]: s[3] for s in chunks.read_starts(path)}
-            resized = {key for key in want.keys() & got.keys() if want[key] != got[key]}
-            for label, starts in (('missing from Horizon', want.keys() - got.keys()),
-                                  ('only in Horizon', got.keys() - want.keys()),
-                                  ('with other bounds in Horizon', resized)):
-                if starts:
-                    different.append(f'{dimension}: {len(starts)} structure starts {label}, such as '
+            vanilla_starts, mismatches = self.start_mismatches(env, directory, 'scan', dimension, rect)
+            already = self.start_mismatches(plain, directory, 'plain-scan', dimension, rect)[1]
+            for label in ('missing from Horizon', 'only in Horizon', 'with other bounds in Horizon'):
+                for found, starts in ((different, mismatches[label] - already[label]),
+                                      (unrelated, mismatches[label] & already[label])):
+                    if starts:
+                        found.append(f'{dimension}: {len(starts)} structure starts {label}, such as '
                                      + ', '.join(f'{s[0]} at chunk {s[1]},{s[2]}' for s in sorted(starts)[:3]))
             rng = random.Random(SEED)
             own = [s for s in vanilla_starts if s[0].split(':')[0] in namespaces] or vanilla_starts
@@ -288,13 +325,15 @@ class Worldgen:
             self.horizon(plain, plain_path, dimension, rects)
             reference, actual, without, baseline = map(
                 chunks.parse, (vanilla_path, horizon_path, plain_path, baseline_path))
-            effect += sum(self.differs(reference, without, chunk) is not None for chunk in reference)
+            effect += sum(self.differs(reference, baseline, chunk) is not None for chunk in reference)
             compared += len(reference)
             for chunk in reference:
                 counts = self.differs(reference, actual, chunk)
                 if counts:
-                    # A chunk already wrong without the pack is not evidence about the pack.
-                    (unrelated if self.differs(baseline, without, chunk) else different).append(
+                    # Only a chunk neither side changed with the pack is wrong without it the same way.
+                    untouched = (self.differs(baseline, reference, chunk) is None
+                                 and self.differs(without, actual, chunk) is None)
+                    (unrelated if untouched else different).append(
                         f'{dimension}: chunk {chunk[0]},{chunk[1]} differs (blocks {counts[0]}, biome cells {counts[1]}, '
                         f'block entities {counts[2]})')
         # Without an effect on the sampled chunks, a match says nothing about the pack.
