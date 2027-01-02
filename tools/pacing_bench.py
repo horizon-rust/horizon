@@ -24,6 +24,7 @@ p99/p99.9, the worst frame, frames over 33 ms) in the situations where players s
     tnt        50 TNT set off on a stone block, 10 s recorded (world changes: block updates, light and
                remeshing in one frame; each built in the air in front of the camera)
     fill       /fill of a 64x64x16 stone volume (two fills, the default block limit), then cleared
+    replacement_burst  eight adjacent dense stained-glass sections are replaced, with per-frame screenshots
     fluids     water, then lava, poured down a 16-block slope, 15 s each
     fire       fire lit at 5 places on a 25x25 grove's canopy of leaves over logs, 25 s
     pistons    an observer clock driving 20 pistons, 15 s
@@ -54,8 +55,10 @@ import json
 import math
 import os
 import statistics
+import struct
 import subprocess
 import time
+import zlib
 from pathlib import Path
 
 try:
@@ -67,9 +70,10 @@ except ImportError:
 
 WORK = lab.ROOT / ".local/pacing-bench"
 SCENARIOS = ["fly16", "ocean", "fly64", "elytra", "teleport", "nether", "portal", "inventory", "mobs", "items",
-             "block_entities", "screens", "reload", "tnt", "fill", "fluids", "fire", "pistons", "join",
+             "block_entities", "screens", "reload", "tnt", "fill", "replacement_burst", "fluids", "fire", "pistons", "join",
              "end", "weather", "particles", "post"]
-WORLD_CHANGES = ["tnt", "fill", "fluids", "fire", "pistons"]
+WORLD_CHANGES = ["tnt", "fill", "replacement_burst", "fluids", "fire", "pistons"]
+REPLACEMENT_SECTIONS = 8
 
 # First sight: what each kind of thing costs the first frame it is on screen.
 PARTICLES = ["flame", "smoke", "large_smoke", "heart", "crit", "enchanted_hit", "enchant", "portal", "end_rod",
@@ -172,6 +176,107 @@ def stats(frame_ms):
     }
 
 
+def read_png(path):
+    """Read an 8-bit RGB/RGBA PNG written by the game's screenshot command."""
+    data = Path(path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: not a PNG")
+    at, idat, header = 8, [], None
+    while at < len(data):
+        length, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + length]
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat.append(body)
+        at += 12 + length
+    width, height, depth, colour, _, _, interlace = header
+    if depth != 8 or colour not in (2, 6) or interlace:
+        raise ValueError(f"{path}: unsupported PNG format")
+    channels = 3 if colour == 2 else 4
+    raw = zlib.decompress(b"".join(idat))
+    stride = width * channels
+    rows, previous = [], bytearray(stride)
+    for y in range(height):
+        kind = raw[y * (stride + 1)]
+        row = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            left = row[i - channels] if i >= channels else 0
+            up = previous[i]
+            up_left = previous[i - channels] if i >= channels else 0
+            if kind == 1:
+                row[i] = (row[i] + left) & 255
+            elif kind == 2:
+                row[i] = (row[i] + up) & 255
+            elif kind == 3:
+                row[i] = (row[i] + ((left + up) >> 1)) & 255
+            elif kind == 4:
+                p = left + up - up_left
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
+                row[i] = (row[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)) & 255
+            elif kind != 0:
+                raise ValueError(f"{path}: unsupported PNG filter {kind}")
+        rows.append(row)
+        previous = row
+    return width, height, channels, rows
+
+
+def glass_colour_counts(path):
+    """Count red and blue glass in the longest dark, continuous wall span."""
+    width, height, channels, rows = read_png(path)
+    columns = [[0, 0] for _ in range(width)]
+    for y, row in enumerate(rows):
+        if not height // 3 <= y <= height * 2 // 3:
+            continue
+        for x in range(width):
+            i = x * channels
+            r, g, b = row[i:i + 3]
+            # The blue sky also satisfies b > r. Glass is the darker saturated span.
+            if max(r, g, b) >= 190:
+                continue
+            if r > b + 35 and r > g + 20:
+                columns[x][0] += 1
+            elif b > r + 35 and b > g + 10:
+                columns[x][1] += 1
+    candidates = [x for x, (red, blue) in enumerate(columns)
+                  if red + blue > 3 and width // 10 <= x < width * 9 // 10]
+    runs = []
+    if candidates:
+        start = previous = candidates[0]
+        for x in candidates[1:]:
+            if x != previous + 1:
+                runs.append((start, previous + 1))
+                start = x
+            previous = x
+        runs.append((start, previous + 1))
+    if not runs:
+        return [{"red": 0, "blue": 0} for _ in range(REPLACEMENT_SECTIONS)]
+    x0, x1 = max(runs, key=lambda run: run[1] - run[0])
+    regions = [{"red": 0, "blue": 0} for _ in range(REPLACEMENT_SECTIONS)]
+    for x in range(x0, x1):
+        region = min(REPLACEMENT_SECTIONS - 1,
+                     (x - x0) * REPLACEMENT_SECTIONS // (x1 - x0))
+        regions[region]["red"] += columns[x][0]
+        regions[region]["blue"] += columns[x][1]
+    return regions
+
+
+def glass_colour_states(regions):
+    """Classify each section's visible replacement colour, retaining mixed/unknown regions."""
+    states = []
+    for region in regions:
+        red, blue = region["red"], region["blue"]
+        if red > 100 and blue > 100:
+            states.append("mixed")
+        elif red > 100:
+            states.append("red")
+        elif blue > 100:
+            states.append("blue")
+        else:
+            states.append("unknown")
+    return states
+
+
 def record(control, action, seconds):
     """Resets the frame stats, runs action(), waits `seconds` and returns every frame time since."""
     control("stats reset")
@@ -217,12 +322,14 @@ def prepare_flight(control, scenario):
         raise RuntimeError(f"{scenario}: could not enable creative flight")
 
 
-def scenario(name, control, distance):
-    frames, cpu = [], []
+def scenario(name, control, distance, label, require_deferred):
+    frames, cpu, proof = [], [], {}
 
     def add(result, step=None):
         frames.extend(result[0])
         cpu.extend(result[1])
+        if len(result) > 2:
+            proof.update(result[2])
         if step:
             print(f"  {name} {step}: worst frame {max(result[0], default=0):.1f} ms", flush=True)
 
@@ -364,7 +471,8 @@ def scenario(name, control, distance):
             control("key f3 up")
         add(record(control, reload, 15), "F3+T")
     elif name in WORLD_CHANGES:
-        for step, result in world_change(name, control, distance, lambda action, seconds: record(control, action, seconds)):
+        for step, result in world_change(name, control, distance, lambda action, seconds: record(control, action, seconds),
+                                         label, require_deferred):
             add(result, step)
     elif name == "inventory":
         def spam():
@@ -379,15 +487,26 @@ def scenario(name, control, distance):
                 control("resume")
                 time.sleep(0.15)
         add(record(control, spam, 0.5))
-    return frames, cpu
+    return frames, cpu, proof
 
 
-def world_change(name, control, distance, record):
+def world_change(name, control, distance, record, label, require_deferred):
     """Builds `name`'s setup in the air (y 200, away from terrain) in front of the camera, then
     records it running: a list of (step, (frame times, cpu times))."""
     cx, y, cz = 9000 + 300 * WORLD_CHANGES.index(name), 200, 9000
-    control(f"command execute in minecraft:overworld run tp @s {cx} {y + 22} {cz - 34} 0 30")
-    control(f"fly {cx} {y + 22} {cz - 34} {cx} {y + 22} {cz - 34} 0.1 30")
+    camera_x, camera_y, camera_z, camera_pitch = cx, y + 22, cz - 34, 30
+    if name == "replacement_burst":
+        target_left = (cx // 16) * 16
+        target_bottom = (y // 16) * 16
+        target_z = (cz // 16) * 16
+        camera_x, camera_y, camera_z, camera_pitch = (
+            target_left + REPLACEMENT_SECTIONS * 16 // 2,
+            target_bottom + 8,
+            target_z - 128,
+            0,
+        )
+    control(f"command execute in minecraft:overworld run tp @s {camera_x} {camera_y} {camera_z} 0 {camera_pitch}")
+    control(f"fly {camera_x} {camera_y} {camera_z} {camera_x} {camera_y} {camera_z} 0.1 {camera_pitch}")
     pb.wait_loaded(control, lambda p: True, 300, pb.view_chunks(distance))
     # Typed in chat, as a player does: `command` blocks the frame on the server tick.
     def chat(command):
@@ -405,6 +524,142 @@ def world_change(name, control, distance, record):
             f"fill {cx - 32} {lo} {cz - 32} {cx + 31} {hi} {cz + 31} minecraft:stone") for lo, hi in fills], 5)))
         steps.append(("clear it", record(lambda: [chat(
             f"fill {cx - 32} {lo} {cz - 32} {cx + 31} {hi} {cz + 31} minecraft:air") for lo, hi in fills], 5)))
+    elif name == "replacement_burst":
+        # Eight horizontal section-aligned target sections are resident before each edit. Each
+        # source is a 128x16x16 checkerboard of 16,384 isolated glass blocks, or about 9 MiB of
+        # translucent vertices after face culling. One clone writes all eight targets, so the batch
+        # is over the 4 MiB automatic replacement byte cap.
+        sections = REPLACEMENT_SECTIONS
+        left = target_left
+        right = target_left + sections * 16 - 1
+        bottom = target_bottom
+        top = target_bottom + 15
+        wall_z = target_z
+        source_left, source_right = left, right
+        red_source_y, blue_source_y = -64, -48
+        chat(f"fill {left} {bottom} {wall_z} {right} {top} {wall_z} minecraft:stone")
+        chat(f"fill {left} {bottom} {wall_z + 1} {right} {top} {wall_z + 15} minecraft:air")
+
+        def build_checker(source_y, block):
+            chat(f"fill {source_left} {source_y} {target_z} {source_right} "
+                 f"{source_y + 15} {target_z + 15} minecraft:air")
+            for ox, oy, oz in ((0, 0, 0), (1, 1, 0), (1, 0, 1), (0, 1, 1)):
+                chat(f"setblock {source_left + ox} {source_y + oy} {target_z + oz} minecraft:{block}")
+            for size in (4, 8, 16, 32, 64, 128):
+                half = size // 2
+                chat(f"clone {source_left} {source_y} {target_z} "
+                     f"{source_left + half - 1} {source_y + 1} {target_z + 1} "
+                     f"{source_left + half} {source_y} {target_z} replace force")
+            for size in (4, 8, 16):
+                half = size // 2
+                chat(f"clone {source_left} {source_y} {target_z} "
+                     f"{source_right} {source_y + half - 1} {target_z + 1} "
+                     f"{source_left} {source_y + half} {target_z} replace force")
+            for size in (4, 8, 16):
+                half = size // 2
+                chat(f"clone {source_left} {source_y} {target_z} "
+                     f"{source_right} {source_y + 15} {target_z + half - 1} "
+                     f"{source_left} {source_y} {target_z + half} replace force")
+
+        build_checker(red_source_y, "red_stained_glass")
+        build_checker(blue_source_y, "blue_stained_glass")
+
+        def clone_source(source_y):
+            chat(f"clone {source_left} {source_y} {target_z} {source_right} "
+                 f"{source_y + 15} {target_z + 15} {left} {bottom} {wall_z} replace force")
+
+        clone_source(red_source_y)
+        pb.wait_loaded(control, lambda p: True, 60, pb.view_chunks(distance))
+        if control("status").get("pending_uploads", 0):
+            raise RuntimeError("replacement setup did not settle resident target sections")
+        shot_dir = WORK / f"{name}-shots-{label}"
+        shot_dir.mkdir(parents=True, exist_ok=True)
+        proof = {
+            "peak_pending_uploads": 0,
+            "pending_uploads_by_frame": [],
+            "screenshot_frames": [],
+            "colour_states": [],
+            "mismatched_frames": [],
+            "incomplete_bursts": [],
+        }
+
+        def burst(source_z, label, screenshots=False, expected=None):
+            deadline = time.time() + 30
+            while control("status").get("pending_uploads", 0):
+                if time.time() >= deadline:
+                    raise RuntimeError(f"{label}: previous replacement uploads did not drain")
+                time.sleep(0.05)
+            control("stats reset")
+            clone_source(source_z)
+            frames, cpu = [], []
+            burst_peak = 0
+            screenshot_index = 0
+            captured_pending = False
+            while screenshot_index < 12:
+                status = control("status")
+                pending = status.get("pending_uploads", 0)
+                burst_peak = max(burst_peak, pending)
+                proof["peak_pending_uploads"] = max(proof["peak_pending_uploads"], burst_peak)
+                if screenshots and not captured_pending and pending == 0:
+                    if time.time() >= deadline:
+                        raise RuntimeError(f"{label}: no screenshot captured with a deferred upload pending")
+                    time.sleep(0.05)
+                    continue
+                if screenshots:
+                    path = shot_dir / f"{label}-{screenshot_index:02d}.png"
+                    control(f"screenshot {path}")
+                    after = control("status").get("pending_uploads", 0)
+                    proof["pending_uploads_by_frame"].append({"label": label, "frame": screenshot_index,
+                                                              "before": pending, "after": after})
+                    proof["peak_pending_uploads"] = max(proof["peak_pending_uploads"], after)
+                    captured_pending |= pending > 0
+                    regions = glass_colour_counts(path)
+                    states = glass_colour_states(regions)
+                    proof["screenshot_frames"].append(regions)
+                    proof["colour_states"].append(states)
+                    if len(set(states)) != 1 or states[0] not in ("red", "blue"):
+                        proof["mismatched_frames"].append({"label": label, "frame": screenshot_index,
+                                                            "states": states, "pending_before": pending})
+                    screenshot_index += 1
+                else:
+                    time.sleep(0.05)
+                    screenshot_index += 1
+            if screenshots:
+                proof.setdefault("pending_uploads_by_burst", {})[label] = burst_peak
+                if not captured_pending:
+                    raise RuntimeError(f"{label}: screenshots did not overlap deferred uploads")
+                while control("status").get("pending_uploads", 0):
+                    if time.time() >= deadline:
+                        raise RuntimeError(f"{label}: replacement uploads did not drain")
+                    time.sleep(0.05)
+                final_path = shot_dir / f"{label}-final.png"
+                control(f"screenshot {final_path}")
+                final_regions = glass_colour_counts(final_path)
+                final_states = glass_colour_states(final_regions)
+                proof["screenshot_frames"].append(final_regions)
+                proof["colour_states"].append(final_states)
+                if len(set(final_states)) != 1 or final_states[0] != expected:
+                    proof["incomplete_bursts"].append({"label": label, "states": final_states})
+                return [], []
+            proof.setdefault("pending_uploads_by_burst", {})[label] = burst_peak
+            reply = control("stats raw reset")
+            frames.extend(reply.get("frame_ms") or [])
+            cpu.extend(reply.get("cpu_ms") or [])
+            return frames, cpu
+
+        steps.append(("blue replacement timing", burst(blue_source_y, "blue-timing")))
+        steps.append(("red replacement timing", burst(red_source_y, "red-timing")))
+        steps.append(("blue replacement proof", burst(blue_source_y, "blue", True, "blue")))
+        steps.append(("red replacement proof", burst(red_source_y, "red", True, "red")))
+        if proof["peak_pending_uploads"] == 0 and require_deferred:
+            raise RuntimeError("replacement burst did not leave a deferred upload pending")
+        if proof["mismatched_frames"] or proof["incomplete_bursts"]:
+            raise RuntimeError(
+                f"replacement proof failed: mismatched={proof['mismatched_frames']}, "
+                f"incomplete={proof['incomplete_bursts']}"
+            )
+        proof["sections"] = sections
+        steps.append(("replacement proof", ([], [], proof)))
     elif name == "fluids":
         # Two 9-wide slopes falling 16 blocks over 16, side by side: water on one, lava on the other.
         for i in range(16):
@@ -475,11 +730,13 @@ def launch(args, distance, tag):
     for kv in args.env:
         k, _, v = kv.partition("=")
         env[k] = v
+    if args.auto_upload_bytes is not None:
+        env["HORIZON_AUTO_UPLOAD_BYTES"] = str(args.auto_upload_bytes)
     log_path = WORK / f"{args.label}-rd{distance}{tag}.log"
     log = log_path.open("w")
     proc = subprocess.Popen(command, cwd=game_dir, env=env, stdout=log, stderr=subprocess.STDOUT)
     control = pb.Control(sock)
-    pb.poll(control, lambda s: s.get("screen") == "title" and s.get("renderer"), 300)
+    pb.poll(control, lambda s: s.get("screen") == "title" and s.get("renderer"), args.startup_timeout)
     return proc, control, log_path, log, game_dir, sock, Path(env["HORIZON_HOME"])
 
 
@@ -522,20 +779,21 @@ def play(args, distance, names, result):
         for name in names:
             def run_scenario():
                 if name != "join":
-                    return scenario(name, control, distance)
+                    return scenario(name, control, distance, args.label, args.require_deferred)
                 control("stats reset")
                 control(f"connect 127.0.0.1:{port}")
                 pb.wait_loaded(control, lambda p: True, args.timeout, pb.view_chunks(distance))
                 time.sleep(5)
                 reply = control("stats raw reset")
-                return reply.get("frame_ms") or [], reply.get("cpu_ms") or []
-            (frames, cpu), slow = captured(control, home, perf, run_scenario)
+                return reply.get("frame_ms") or [], reply.get("cpu_ms") or [], {}
+            (frames, cpu, proof), slow = captured(control, home, perf, run_scenario)
             slowest, slow_count = slowest_frames(slow, 12, args.spike_ms)
             entry = stats(frames)
             entry["cpu"] = stats(cpu)
             entry["slowest_spans"] = slowest
             entry["slow_frames"] = slow_count
             entry["frame_ms"] = [round(v, 2) for v in frames]
+            entry.update(proof)
             result["scenarios"][name] = entry
             print(f"rd{distance} {name}: " + ", ".join(f"{k} {v}" for k, v in entry.items()
                                                      if k not in ("cpu", "slowest_spans", "frame_ms")), flush=True)
@@ -612,6 +870,7 @@ def main():
     parser.add_argument("--perf", help="horizon-perf (default: beside the game, in --build)")
     parser.add_argument("--spike-ms", type=float, default=20.0, help="HORIZON_SPIKES: the slow ring's threshold (frame ms)")
     parser.add_argument("--offscreen", action="store_true")
+    parser.add_argument("--startup-timeout", type=float, default=300, help="seconds to wait for the renderer and control socket")
     parser.add_argument("--max-fps", type=int, help="frame cap (options.txt maxFps; default 260 = none): measures "
                         "the frame limiter's pacing, and at a player's 60 each frame takes in more streamed work")
     parser.add_argument("--vsync", action="store_true", help="VSync on (options.txt enableVsync), in a window: "
@@ -620,6 +879,8 @@ def main():
                         "renderer (lavapipe) from hiding the CPU side")
     parser.add_argument("--env", action="append", default=[], help="KEY=VALUE for the game")
     parser.add_argument("--run", type=int, default=0, help="run number, kept in the file name")
+    parser.add_argument("--require-deferred", action="store_true", help="fail world-change proof unless pending uploads are observed")
+    parser.add_argument("--auto-upload-bytes", type=int, help="automatic replacement byte cap; zero disables only the byte cap")
     parser.add_argument("--compare", nargs="+", metavar="LABEL")
     args = parser.parse_args()
     if args.compare:

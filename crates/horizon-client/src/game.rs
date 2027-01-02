@@ -236,6 +236,22 @@ use {
 
 /// A frame's finished meshes up to this many upload at once, unqueued.
 const AUTO_UPLOADS_AT_ONCE: usize = 8;
+/// Limit automatic replacements of already drawn terrain, never a section’s first mesh.
+/// A section larger than this still uploads by itself so the queue always makes progress.
+const AUTO_UPLOAD_BYTES: u64 = 4 << 20;
+
+/// The benchmark can disable only the replacement byte cap while retaining automatic time pacing.
+/// Normal runs use the fixed cap above.
+fn auto_upload_bytes() -> u64 {
+    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        std::env::var("HORIZON_AUTO_UPLOAD_BYTES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(AUTO_UPLOAD_BYTES)
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test sets this to run `Game::with_level_at_class` as plain `with_level`, the reference its
