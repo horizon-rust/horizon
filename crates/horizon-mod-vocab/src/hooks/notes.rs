@@ -2843,7 +2843,9 @@ registration path.
   `event.click` carries the level, position, hit, hand, stack and player. `Some` replaces the template's
   `Block.useItemOn`: `Success`/`SuccessServer` consume and swing, `Consume` consumes without swinging,
   `Pass`/`Fail` let the item try its `useOn`, and `TryWithEmptyHand` tries the block's `useWithoutItem`
-  on the main hand only. `None` leaves the template in charge. This is the block's behaviour, not
+  on the main hand only. `None` leaves the template in charge. A client can't run a part, so after a
+  consuming answer (`use_without_item`'s too) the server refuses what that client still sends of the
+  same click: the held item's use and the off hand. This is the block's behaviour, not
   NeoForge's separate `UseItemOnBlockEvent` broadcast interceptor. The earlier `right_click_block`
   event still decides whether the block is used at all. Dispatch visits only the clicked state's parts.
 
