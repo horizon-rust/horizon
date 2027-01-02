@@ -55,7 +55,7 @@ impl Setup<'_> {
                     let solid_opaque = section(
                         "Terrain solid opaque",
                         "vs_section_opaque",
-                        "fs_opaque",
+                        "fs_opaque_lean",
                         back,
                     );
                     let solid_cutout = section(

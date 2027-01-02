@@ -1354,6 +1354,8 @@ pub struct Renderer {
     gpu_culling: Option<gpu_culling::GpuCulling>,
     gpu_culling_offer: crate::graphics::GpuCullingOffer,
     gpu_frame: bool,
+    /// Whether a near section or far tile of this frame fades (`SolidPipeline::cutout`).
+    solid_fades: bool,
     gpu_baseline: bool,
     /// Whether the last frame drew its terrain flat (`flat_frame`).
     drew_flat: bool,
@@ -2472,6 +2474,7 @@ impl Renderer {
             quad_cull,
             gpu_culling_offer,
             gpu_frame: false,
+            solid_fades: false,
             gpu_baseline: false,
             drew_flat: false,
             #[cfg(debug_assertions)]

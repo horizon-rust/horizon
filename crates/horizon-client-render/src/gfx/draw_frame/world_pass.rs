@@ -706,7 +706,7 @@ impl Renderer {
                                 );
                             }
                             if !lod_cutout.is_empty() {
-                                pass.set_pipeline(self.solid_cutout.get(hdr));
+                                pass.set_pipeline(self.solid_cutout.cutout(hdr, self.solid_fades));
                                 self.draw_solid_sections(
                                     &mut pass,
                                     &self.indirect,
@@ -757,7 +757,7 @@ impl Renderer {
                         None if split_solid => &[
                             (flat.solid_opaque.get(hdr), 0..opaque, 0..phase2_split),
                             (
-                                flat.solid_cutout.get(hdr),
+                                flat.solid_cutout.cutout(hdr, self.solid_fades),
                                 cutout..flat.phase1_calls,
                                 phase2_split..phase2_calls,
                             ),
@@ -832,7 +832,7 @@ impl Renderer {
                                 phase1_draws..phase2_cutout,
                             ),
                             (
-                                self.solid_cutout.get(hdr),
+                                self.solid_cutout.cutout(hdr, self.solid_fades),
                                 cutout..phase1_draws,
                                 phase2_cutout..solid_draws,
                             ),

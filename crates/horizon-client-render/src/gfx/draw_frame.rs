@@ -623,6 +623,7 @@ impl Renderer {
         // nothing is fading (the usual frame), every section is whole without a lookup.
         let fading_in = self.sections_fading_in(fade_ms, now);
         let fading_over_lods = self.sections_fading_over_lods(now);
+        self.solid_fades = fading_over_lods || visible_lods.iter().any(|v| v.fade != 0);
         let fade_code =
             move |section: &SectionGpu,
                   key: &SectionKey,

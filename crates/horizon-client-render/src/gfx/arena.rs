@@ -1897,6 +1897,7 @@ mod tests {
                 plain: pipeline(layout, label, "", "", None, None, true),
                 hdr: None,
                 msaa: None,
+                whole: None,
             }
         };
         let mut flat = flat::Flat::new(

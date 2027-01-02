@@ -453,7 +453,7 @@ fn plain_solid_shaders_translate_for_every_backend() {
     .unwrap();
     let stage = naga::ShaderStage::Fragment;
     let constants = [("HDR_LIGHTING".to_owned(), 0.0)].into_iter().collect();
-    for entry in ["fs_solid", "fs_opaque"] {
+    for entry in ["fs_solid", "fs_opaque", "fs_opaque_lean", "fs_cutout_whole"] {
         let (module, info) = naga::back::pipeline_constants::process_overrides(
             &module,
             &info,

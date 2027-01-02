@@ -12,7 +12,7 @@ const GAINS: [f32; 4] = [1.6, 2.4, 2.8, 4.0];
 const TERRAIN_VERTEX: &str = r#"
 override TEST_TIER: u32 = 0u;
 override TEST_OVERLAY: u32 = 0u;
-@vertex fn test_vertex(@builtin(vertex_index) i: u32) -> TerrainWire {
+fn test_corner(i: u32) -> TerrainOut {
     let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
     var o: TerrainOut;
     o.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
@@ -30,7 +30,16 @@ override TEST_OVERLAY: u32 = 0u;
     o.visibility = globals.misc.y;
     o.emission = TEST_TIER;
     o.emissive_layer = select(0xffffffffu, 1u, TEST_OVERLAY != 0u);
-    return to_wire(o);
+    return o;
+}
+@vertex fn test_vertex(@builtin(vertex_index) i: u32) -> TerrainWire {
+    return to_wire(test_corner(i));
+}
+@vertex fn test_vertex_opaque(@builtin(vertex_index) i: u32) -> OpaqueWire {
+    return to_opaque(test_corner(i));
+}
+@vertex fn test_vertex_cutout(@builtin(vertex_index) i: u32) -> CutoutWire {
+    return to_cutout(test_corner(i));
 }
 "#;
 const ENTITY_VERTEX: &str = r#"
@@ -731,6 +740,8 @@ impl<'a> Draw<'a> {
             "fs_sunrise" => "test_sunrise",
             "fs_native_model" => "test_model",
             "fs_native_fluid" => "test_fluid",
+            "fs_opaque_lean" => "test_vertex_opaque",
+            "fs_cutout_whole" => "test_vertex_cutout",
             _ => "test_vertex",
         };
         let format = F::Rgba16Float;
@@ -931,6 +942,42 @@ fn float_plain_fragments_keep_rgb_and_write_only_coverage() {
         }
     }
     eprintln!("plain float GPU ran {cases} colour/coverage comparisons");
+}
+
+/// The two solid passes' leaner corners (`OpaqueWire`, `CutoutWire`) lose nothing their shaders
+/// read: half faded in, in fog, at each light tier, with and without an overlay.
+#[test]
+fn lean_solid_corners_draw_what_the_full_ones_do() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+        return;
+    };
+    let hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+    let globals = super::super::Globals {
+        inverse_view: glam::Mat4::IDENTITY.to_cols_array_2d(),
+        fog_color: [0.2, 0.3, 0.4, 1.0],
+        fog: [10.0, 100.0, 20.0, 90.0],
+        misc: [45.0, 0.6, 0.0, 0.7],
+        filtering: [0.0, 1.0, 0.0, 0.0],
+        hdr_light: [0.0, 0.0, 1.0, 1.0],
+        hdr_settings: hdr.draw_params(true),
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let draw = Draw::new(&device, &queue, true, &globals, 180);
+    for (lean, full) in [
+        ("fs_opaque_lean", "fs_opaque"),
+        ("fs_cutout_whole", "fs_solid"),
+    ] {
+        for written in [false, true] {
+            for emission in 0..=8 {
+                for overlay in [0, 1] {
+                    let [got, want] = [lean, full]
+                        .map(|entry| draw.render(written, entry, emission, overlay, [0.0; 4]));
+                    assert_eq!(got, want, "{lean} {written} {emission} {overlay}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

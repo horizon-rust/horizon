@@ -1179,7 +1179,7 @@ mod tests {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &terrain_mod,
-                entry_point: Some("fs_opaque"),
+                entry_point: Some("fs_opaque_lean"),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &plain_consts,
                     ..Default::default()
