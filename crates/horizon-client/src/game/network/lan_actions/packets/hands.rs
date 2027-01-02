@@ -131,8 +131,16 @@ impl Game<'_> {
         // The main hand comes first: its packet is a click of its own.
         if hand == Hand::Off && self.click_taken(gi) {
             if let Some(host) = self.lan.as_mut() {
-                for pos in [hit.pos, hit.beside()] {
-                    host.hub.send_block_correction(conn, &self.world, pos);
+                // As `guest_use_item_on`: no blocks out of the player's reach are told.
+                let context = &host.hub.loop_context;
+                let reaches = host
+                    .hub
+                    .guests
+                    .update(gi, |g| g.may_reach_block(context, hit.pos));
+                if reaches {
+                    for pos in [hit.pos, hit.beside()] {
+                        host.hub.send_block_correction(conn, &self.world, pos);
+                    }
                 }
                 host.hub.send_inventory(gi);
             }
@@ -177,6 +185,8 @@ impl Game<'_> {
         if self.click_taken(gi) {
             if let Some(host) = self.lan.as_mut() {
                 host.hub.send_inventory(gi);
+                // The client may have raised a shield or begun to eat: it is told what it uses.
+                host.hub.guests.update(gi, |g| g.sent_living = None);
             }
             self.guest_use_judged(conn, p.sequence, hand);
             return;
