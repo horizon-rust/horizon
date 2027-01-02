@@ -831,14 +831,14 @@ impl Game<'_> {
         // this same splash (vanilla gathers its targets first).
         let undead = &self.stations().enchantments.entity_tags;
         let mut hits = Vec::new();
-        for (i, m) in self.mobs.iter().enumerate() {
+        for m in self.mobs.iter() {
             if m.alive()
                 && let Some(d2) = splash_distance_sqr(at, age, m.bounds())
             {
                 let inverted = undead
                     .get("minecraft:inverted_healing_and_harm")
                     .is_some_and(|t| t.contains(&m.kind.id));
-                hits.push((i, 1.0 - d2.sqrt() / 4.0, inverted));
+                hits.push((m.id, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
         self.for_each_player_meeting(reach, |g| {
@@ -846,8 +846,12 @@ impl Game<'_> {
                 g.splash_on_player(&effects, at, age, owner, duration_scale)
             })
         });
-        for (i, intensity, inverted) in hits {
+        for (mob, intensity, inverted) in hits {
             for e in &effects {
+                // A death settled by the effect before this one may have changed the mobs.
+                let Some(i) = self.mobs.iter().position(|m| m.id == mob) else {
+                    break;
+                };
                 let amp = e.amplifier;
                 let harm = match e.id {
                     "instant_damage" => !inverted,
@@ -868,7 +872,6 @@ impl Game<'_> {
                         if d > 20
                             && let Some(name) = mob_effect_id(e.id)
                         {
-                            let mob = self.mobs[i].id;
                             let new = !self.mobs[i].has_effect(name);
                             self.mobs[i].add_effect_from(name, splash_instance(e, d));
                             // MobEffect.onEffectAdded, as for an arrow's effects.
@@ -938,6 +941,7 @@ impl Game<'_> {
                     if owner.player {
                         self.award_shot_stats(owner.guest, dealt);
                     }
+                    self.settle_zombie_kill(id);
                 } else {
                     let heal = 4i32.wrapping_shl(amp as u32);
                     m.heal(

@@ -35,6 +35,21 @@ impl Game<'_> {
         }
         true
     }
+    /// `LivingEntity.die` inside the hurt, for the villager `id` that a zombie just killed:
+    /// what the hit does next, such as a blast's push, must not reach the zombie villager.
+    pub(in crate::game) fn settle_zombie_kill(&mut self, id: u32) {
+        // In a guest's turn (`/damage`) a kill credited to the host would go to the guest:
+        // that death waits for the next tick's deaths, as any other does.
+        let credit = self.last_hurt_by_player.get(&id).copied();
+        let host = credit.and_then(|credit| self.resolve_player_credit(credit)) == Some(None);
+        if host && self.lan_acting.is_some() {
+            return;
+        }
+        let killer = (self.mobs.iter().find(|m| m.id == id)).and_then(killing_mob);
+        if killer.is_some_and(|killer| self.zombie_kills_villager(killer, id).is_some()) {
+            self.mob_dies_now(id);
+        }
+    }
     /// LivingEntity.die / dropAllDeathLoot.
     pub(in crate::game) fn mob_died(&mut self, m: &Mob) {
         // The killing blow for the drop hooks.
@@ -89,6 +104,23 @@ impl Game<'_> {
         self.love_cause.remove(&m.id);
         let by_player = m.ai.last_hurt_by_player > 0;
         let mut dying = m.clone();
+        if let Some(killer) = killer {
+            // Only the resolved player receives statistics and advancements.
+            match killer {
+                Some(conn) if self.lan_acting != Some(conn) => {
+                    self.as_guest(conn, |g| g.credit_kill(m));
+                }
+                _ => self.credit_kill(m),
+            }
+        }
+        // `LivingEntity.die`: `sourceEntity.killedEntity` is false for a villager that a
+        // zombie turned. Nobody hears that death, and it leaves no loot or wither rose.
+        if let Some(killer) = killing_mob(m)
+            && self.zombie_killed(killer, m.id)
+        {
+            self.finish_mob_death(m, &mut dying, source);
+            return;
+        }
         // LivingEntity.die: the death is heard, and a sculk catalyst nearby
         // takes the experience (before the loot is dropped). It takes what
         // would drop, whoever killed the mob. Experience the catalyst takes is
@@ -132,15 +164,6 @@ impl Game<'_> {
                 });
             }
         }
-        if let Some(killer) = killer {
-            // Only the resolved player receives statistics and advancements.
-            match killer {
-                Some(conn) if self.lan_acting != Some(conn) => {
-                    self.as_guest(conn, |g| g.credit_kill(m));
-                }
-                _ => self.credit_kill(m),
-            }
-        }
         // The body keeps its scores until it is removed (`ServerLevel.
         // EntityCallbacks.onDestroyed` → `Scoreboard.entityRemoved`, run by
         // `score_destroyed_entities`): LivingEntity.die does not reset them.
@@ -171,6 +194,7 @@ impl Game<'_> {
             pos,
             source,
         );
+        self.create_wither_rose(m);
         self.finish_mob_death(m, &mut dying, source);
     }
     /// `AbstractCubeMob.remove`: split only as the dead body is removed.
@@ -601,4 +625,12 @@ impl Game<'_> {
 pub(super) fn killed_by_mob(m: &Mob) -> bool {
     m.last_damage
         .is_some_and(|(d, _)| matches!(d.attacker, Some(Who::Mob(_))))
+}
+
+/// The mob whose hit killed `m`.
+fn killing_mob(m: &Mob) -> Option<u32> {
+    match m.slain_by? {
+        Who::Mob(id) => Some(id),
+        Who::Player => None,
+    }
 }

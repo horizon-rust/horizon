@@ -660,6 +660,7 @@ impl Game<'_> {
                 if revived {
                     m.death_canceled = false;
                     m.death_time = 0;
+                    m.slain_by = None;
                     self.died.remove(&id);
                 }
                 true

@@ -119,6 +119,7 @@ impl Game<'_> {
             let _ = self.handle_mob_events(events);
         }
         self.settle_creaking_hurt(id);
+        self.settle_zombie_kill(id);
         hurt
     }
     /// What an arrow or a thrown trident hits an entity of type `victim`

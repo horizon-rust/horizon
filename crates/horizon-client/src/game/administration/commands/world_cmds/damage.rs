@@ -711,6 +711,7 @@ impl Game<'_> {
         if let Err(e) = self.settle_hurt_teleports() {
             log::warn!("Horizon: /damage: enderman teleport: {e}");
         }
+        self.settle_zombie_kill(id);
         hurt
     }
 }

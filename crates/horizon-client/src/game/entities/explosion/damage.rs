@@ -950,6 +950,7 @@ impl Game<'_> {
                                 self.bind_mob_attacker(victim, guest);
                             }
                             self.resolve_player_responsible(victim, source);
+                            self.settle_zombie_kill(victim);
                         }
                         // Enderman.hurtServer teleports inside the hurt, before
                         // the push (the mob order stays as it was).

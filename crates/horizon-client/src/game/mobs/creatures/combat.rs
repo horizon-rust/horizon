@@ -309,8 +309,8 @@ impl Game<'_> {
                 1.0,
             );
         }
-        if killed && let Some(Who::Mob(killer)) = source.attacker {
-            self.zombie_killed(killer, target);
+        if killed {
+            self.settle_zombie_kill(target);
         }
         hurt
     }
