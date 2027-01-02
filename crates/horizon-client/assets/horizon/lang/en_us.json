@@ -1520,7 +1520,6 @@
   "Interrupted (skipped)": "Interrupted (skipped)",
   "horizon.touch.editor": "Touch controls",
   "horizon.touch.editor.tooltip": "Move the touch controls: drag them anywhere, resize and fade them, hide or restore them, per control scheme.",
-  "horizon.touch.editor.hint": "Drag controls",
   "horizon.touch.editor.prev": "Prev",
   "horizon.touch.editor.next": "Next",
   "horizon.touch.editor.smaller": "Smaller",
@@ -1552,5 +1551,9 @@
   "horizon.touch.editor.add": "Add button",
   "horizon.touch.editor.key": "Key",
   "horizon.touch.editor.cap": "Button limit reached (32)",
-  "horizon.touch.editor.unassigned": "Unassigned"
+  "horizon.touch.editor.unassigned": "Unassigned",
+  "horizon.touch.editor.dock_top": "Top",
+  "horizon.touch.editor.dock_bottom": "Bottom",
+  "horizon.touch.editor.collapse": "Hide bar",
+  "horizon.touch.editor.expand": "Show bar"
 }

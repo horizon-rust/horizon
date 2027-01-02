@@ -302,9 +302,8 @@ impl Game<'_> {
                 | Screen::Creative
                 | Screen::Advancements
                 | Screen::HudEditor
-                | Screen::TouchEditor
                 | Screen::Mod
-        )
+        ) && (self.screen != Screen::TouchEditor || self.touch_editor_picker_open())
     }
 
     /// Options -> Controls is waiting for a key press to bind.
