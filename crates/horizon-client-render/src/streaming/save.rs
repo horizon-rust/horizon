@@ -44,6 +44,17 @@ impl Streaming {
         self.failed.clear();
         self.generation_scan.invalidate();
         self.decorating_finals.clear();
+        // To be saved: earlier decorations wrote into them. Those a worker has started stay in
+        // `chained`, and come with its result.
+        let (mut protos, dropped) = self.shared.chain.clear();
+        for at in dropped {
+            if self.chained.remove(&at) {
+                self.decorating -= 1;
+            }
+        }
+        // A column adopted since has nothing to come back to, as in `take_back`.
+        protos.retain(|(key, _)| matches!(self.protos.get(key), Some(None)));
+        self.keep_chained(protos);
         self.decorated_scan.dirty = true;
         self.ready.reset();
         self.waiting.clear();
@@ -92,6 +103,7 @@ impl Streaming {
     /// not wait for one either. Saves in flight are still waited for.
     pub fn abandon_generation(&mut self) {
         self.abort_generation();
+        self.chained.clear();
         self.decorating = 0;
         self.finishing.clear();
         self.viewing.clear();
@@ -119,6 +131,7 @@ impl Streaming {
         self.light_views.shrink_to_fit();
         self.decorated.shrink_to_fit();
         self.decorating_finals.shrink_to_fit();
+        self.chained.shrink_to_fit();
         self.viewing.shrink_to_fit();
         self.finishing.shrink_to_fit();
         self.lighting.shrink_to_fit();
@@ -224,7 +237,11 @@ impl Streaming {
     pub(super) fn deferred_for_save(&mut self) -> Option<Done> {
         let waited_for = matches!(
             self.deferred.first()?,
-            Done::Decorated(..) | Done::Generated(..) | Done::Saved(..) | Done::LightView(..)
+            Done::Decorated(..)
+                | Done::DecoratedNext(..)
+                | Done::Generated(..)
+                | Done::Saved(..)
+                | Done::LightView(..)
         );
         waited_for.then(|| self.deferred.remove(0))
     }
@@ -260,6 +277,9 @@ impl Streaming {
             match done {
                 Some(Done::Decorated(x, z, region, finals, writes)) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
+                }
+                Some(Done::DecoratedNext(x, z, protos)) => {
+                    self.receive_decorated_next(x, z, protos, world)
                 }
                 Some(Done::Generated(chunk, read)) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -319,6 +339,9 @@ impl Streaming {
             match done {
                 Done::Decorated(x, z, region, finals, writes) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
+                }
+                Done::DecoratedNext(x, z, protos) => {
+                    self.receive_decorated_next(x, z, protos, world)
                 }
                 Done::Generated(chunk, read) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {

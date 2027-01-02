@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the compute shaders of the GPU chunk loader into the .spv files the game carries.
+"""Compile the compute shaders of the GPU chunk loader into the .spv files the game carries (docs/gpu-chunk-loading.md).
 
     gpu_shaders.py              compile what changed (needs glslc and spirv-tools, of the versions in TOOLS)
     gpu_shaders.py --check      only say whether every .spv is listed with the sources beside it (needs neither)
@@ -20,7 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FOLDERS = [ROOT / "crates/horizon-gpu-terrain/shaders"]
+FOLDERS = [ROOT / "crates" / part for part in (
+    "horizon-gpu-terrain/shaders",)]
 SOURCES = "spv/sources.txt"  # each shader's name, and the hashes of what it was made of and of its .spv
 
 RULES = b"1"  # Raise it when `exact` or the flags of `compile_one` change: every .spv is out of date then.

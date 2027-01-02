@@ -2179,7 +2179,7 @@ fn extra_meshes_yield_to_generation_for_one_update() {
     let mut queue = BinaryHeap::from(pass.jobs);
     let edge = Job::Generate(24, 0, None);
     queue.push(Queued {
-        priority: queued_priority(24 * 24, 0, &edge),
+        priority: queued_priority(24 * 24, 0, &edge, false),
         at: Some((24, 0)),
         bias: 0,
         order: 3,
@@ -2190,7 +2190,7 @@ fn extra_meshes_yield_to_generation_for_one_update() {
 
     // On the next update the camera has not moved and the edge is still busy.
     if restore {
-        rank_again(&mut queue, |x, z| i64::from(x * x + z * z));
+        rank_again(&mut queue, false, |x, z| i64::from(x * x + z * z));
     }
     assert_eq!(queue.pop().and_then(|job| job.at), Some((0, 0)));
 }
@@ -2242,12 +2242,12 @@ fn queued_jobs_follow_the_centre() {
         "the stale order"
     );
     let mut queue = queued();
-    rank_again(&mut queue, |x, z| current.priority(x, z));
+    rank_again(&mut queue, false, |x, z| current.priority(x, z));
     assert_eq!(pops(queue), [None, Some((3, 1)), Some((20, 0))]);
     // The player moved: the job near the new centre goes first.
     let mut queue = BinaryHeap::from(vec![generate(3, 1, 0, 1), generate(20, 0, 1, 2)]);
     let moved = ranges((19, 0));
-    rank_again(&mut queue, |x, z| moved.priority(x, z));
+    rank_again(&mut queue, false, |x, z| moved.priority(x, z));
     assert_eq!(queue.pop().and_then(|q| q.at), Some((20, 0)));
 }
 
@@ -2509,6 +2509,7 @@ impl GenerationFixture {
                 band: None,
                 alias: &NO_ALIAS,
             },
+            ahead: (0, 0),
             world: &self.world,
             generating: &self.generating,
             failed: &self.failed,
@@ -3707,5 +3708,46 @@ fn a_resent_column_is_relit_only_for_a_horizon_servers_bulk_edit() {
         // Only a Horizon bulk edit queues light work, for the column and
         // its eight neighbours.
         assert_eq!(world.dirty_light.len(), if relight { 9 } else { 0 });
+    }
+}
+
+/// Chunks go before meshes only while the GPU makes the terrain, and what is queued follows.
+#[test]
+#[ignore = "daily"]
+fn queued_chunks_go_first_only_while_the_gpu_makes_them() {
+    struct Gpu(Arc<std::sync::atomic::AtomicUsize>);
+    impl ChunkGenerator for Gpu {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+            Box::new(())
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            Chunk::empty(0, 0)
+        }
+        fn deferred_jobs(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+    let deferred = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let generator = Arc::new(Gpu(deferred.clone()));
+    let mut streaming = Streaming::new(generator, resources_context(), 1);
+    // Without `use_gpu`, which would light on a GPU too.
+    streaming.gpu = Some((std::path::PathBuf::new(), false));
+    let now = std::time::Instant::now();
+    // A second's flight at twenty chunks a second.
+    for i in 0..=20 {
+        let at = now + std::time::Duration::from_millis(50) * i;
+        (streaming.heading).update(at, (i as i32, 0), 32);
+    }
+    assert!(streaming.heading.fast());
+    streaming.requeue();
+    assert!(!streaming.chunks_first());
+    for ready in [1, 0] {
+        deferred.store(ready, std::sync::atomic::Ordering::Relaxed);
+        // The queued jobs keep their rule until they are all ranked again.
+        assert_eq!(streaming.chunks_first(), ready == 0);
+        assert!(forced_ring::basis_changed(&mut streaming));
+        assert_eq!(streaming.chunks_first(), ready == 1);
     }
 }

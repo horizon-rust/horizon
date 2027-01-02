@@ -12,6 +12,7 @@ use horizon_core::{
     position::ChunkPos,
     ticks::{ProtoChunkTicks, SavedTick, TickTypeId},
 };
+use horizon_gpu_terrain::GpuTerrain;
 use horizon_items::saved_items::drop_undecodable;
 use std::{path::Path, sync::Arc};
 use {
@@ -99,6 +100,8 @@ pub struct VanillaTerrain {
     /// The last generator built for another seed by [`generate_scratch`](Self::generate_scratch),
     /// so a command that asks chunk after chunk builds the pipeline once.
     scratch_generator: std::sync::Mutex<Option<(i64, OverworldGenerator)>>,
+    /// Its terrain on the GPU, if that is on ([`Self::use_gpu`]).
+    gpu: Option<GpuTerrain>,
     /// A new world's first chunks, made while the server started.
     ahead: Option<Arc<ahead::Ahead>>,
 }
@@ -469,6 +472,21 @@ impl VanillaTerrain {
         })?;
         Self::assemble(resources, generator, seed, dimension)
     }
+    /// Makes the terrain on the GPU from when it is ready (docs/gpu-chunk-loading.md), or says in the log
+    /// why not. `folder` is where compiled shaders are kept. With `compare`, the CPU makes every chunk too,
+    /// and its chunks are used.
+    pub fn use_gpu(&mut self, folder: &Path, compare: bool) {
+        if !horizon_gpu_compute::does("terrain") {
+            return;
+        }
+        match GpuTerrain::open(&self.generator, folder.into(), compare) {
+            Ok(gpu) => self.gpu = Some(gpu),
+            Err(why) => log::info!("Horizon: no terrain on the GPU: {why}"),
+        }
+    }
+    pub fn gpu(&self) -> Option<&GpuTerrain> {
+        self.gpu.as_ref()
+    }
     /// A superflat overworld of dimension type `level_type` with the structures its settings allow
     /// (`FlatLevelSource`: its layers, `structure_overrides` and the fixed biome).
     pub fn for_flat(
@@ -730,6 +748,7 @@ impl VanillaTerrain {
             mod_terrain: false,
             alias: Default::default(),
             scratch_generator: Default::default(),
+            gpu: None,
             ahead: None,
         })
     }
@@ -801,13 +820,21 @@ impl VanillaTerrain {
                     PackedSection::Uniform(state) => {
                         PalettedContainer::new(block_strategy(), state.0)
                     }
-                    PackedSection::U4 { words, states } => {
-                        let mut palette = [0; 16];
+                    PackedSection::Indexed {
+                        bits,
+                        words,
+                        states,
+                    } => {
+                        let mut palette = [0; 256];
                         for (value, state) in palette.iter_mut().zip(states) {
                             *value = state.0;
                         }
-                        let palette = &palette[..states.len().min(16)];
-                        PalettedContainer::from_u4(block_strategy(), words, palette)
+                        let palette = &palette[..states.len().min(1 << bits)];
+                        if bits == 4 {
+                            PalettedContainer::from_u4(block_strategy(), words, palette)
+                        } else {
+                            PalettedContainer::from_indices(block_strategy(), bits, words, palette)
+                        }
                     }
                 };
                 if blocks.single_value() != Some(0) {
@@ -1463,6 +1490,9 @@ impl ChunkGenerator for VanillaTerrain {
             ahead.all_idle();
         }
         self.generator.release_caches();
+        if let Some(gpu) = &self.gpu {
+            gpu.forget();
+        }
     }
     fn forget_kept_starts(&self) {
         if let Some(ahead) = &self.ahead {
@@ -1503,6 +1533,35 @@ impl ChunkGenerator for VanillaTerrain {
         for (x, z) in starts {
             worker.structure_starts(ChunkPos::new(x, z));
         }
+        if let Some(gpu) = &self.gpu {
+            gpu.loaded(ChunkPos::new(chunk.x, chunk.z));
+        }
+    }
+    fn defer(
+        &self,
+        worker: &mut GeneratorWorker,
+        x: i32,
+        z: i32,
+        ready: &mut dyn FnMut() -> Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        let Some(gpu) = &self.gpu else {
+            return false;
+        };
+        let alias = self.alias();
+        if alias.is_some() {
+            return false;
+        }
+        worker.set_alias(alias);
+        gpu.defer(worker, ChunkPos::new(x, z), ready)
+    }
+    fn set_view(&self, (x, z): (i32, i32), radius: i32) {
+        // With a chunk alias nothing is deferred ([`Self::defer`]).
+        if let Some(gpu) = self.gpu.as_ref().filter(|_| !self.alias().is_some()) {
+            gpu.set_view(ChunkPos::new(x, z), radius);
+        }
+    }
+    fn deferred_jobs(&self) -> usize {
+        self.gpu.as_ref().map_or(0, GpuTerrain::deferred_jobs)
     }
     fn proto(&self, worker: &mut GeneratorWorker, x: i32, z: i32) -> Proto {
         worker.set_alias(self.alias());
@@ -1514,9 +1573,11 @@ impl ChunkGenerator for VanillaTerrain {
             ahead.end_if_old();
             ahead.take((x, z))
         });
+        let pos = ChunkPos::new(x, z);
         let made = match ahead {
             Some(chunk) => Ok(*chunk),
-            None => worker.generate_proto(ChunkPos::new(x, z)),
+            None => (self.gpu.as_ref().and_then(|gpu| gpu.proto(worker, pos)))
+                .map_or_else(|| worker.generate_proto(pos), Ok),
         };
         match made {
             Ok(mut chunk) => {
@@ -1879,6 +1940,10 @@ impl ChunkGenerator for VanillaTerrain {
         let terrain = &terrain_chunk.terrain;
         if column.min_y() > terrain.min_y() || column.max_y() < terrain.min_y() + terrain.height() {
             return None;
+        }
+        // No one takes it from the GPU's tile.
+        if let Some(gpu) = &self.gpu {
+            gpu.loaded(pos);
         }
         Some(Box::new(VanillaProto::Ready(Box::new(ResidentProto {
             terrain_chunk,

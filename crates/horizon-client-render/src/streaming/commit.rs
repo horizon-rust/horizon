@@ -168,6 +168,10 @@ impl Streaming {
         } else if !self.between_ticks {
             self.scan_age = self.scan_age.saturating_add(1);
         }
+        // The CPU's terrain doesn't keep up with a fast player: made further ahead, fewer chunks are finished.
+        if self.mesh || self.gpu.is_some() {
+            (self.heading).update(std::time::Instant::now(), self.center, self.radius);
+        }
         self.requeue();
         if self.remote && self.mesh {
             self.relight_arrivals(world);
@@ -226,6 +230,9 @@ impl Streaming {
                 }
                 Done::Decorated(x, z, region, finals, writes) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
+                }
+                Done::DecoratedNext(x, z, protos) => {
+                    self.receive_decorated_next(x, z, protos, world);
                 }
                 Done::Generated(chunk, read) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -487,6 +494,7 @@ impl Streaming {
         gone.clear();
         let mut candidates = std::mem::take(&mut self.mesh_candidates_scratch);
         candidates.clear();
+        let ahead = self.heading.ahead();
         let mut hz_laps = crate::spans::laps();
         // The marks only lose a column when what keeps it (a proto, a finishing job, a resident or lent
         // chunk) goes: while those only come, the pass finds nothing.
@@ -599,9 +607,12 @@ impl Streaming {
                 .map(|(x, z)| self.stored(x, z))
                 .collect()
         });
+        // The CPU's terrain comes slowly enough for a round trip a decoration.
+        let deep = self.gpu.is_some();
+        let decorations = workers * if deep { CHAINED } else { 2 * scale };
         if self.decorates
             && !aborted
-            && self.decorating < workers * 2 * scale
+            && self.decorating < decorations
             && !self.protos.is_empty()
             && (needed.is_some() || self.decoration_order.settled(&self.alias))
         {
@@ -620,9 +631,20 @@ impl Streaming {
                     alias: &self.alias,
                 };
                 let wait = self.decoration_wait(&ranges, world);
+                // Checked out ones too with the chain: it may hold a chunk's proto for one
+                // decorated before it, and the chunk joins it there.
+                let every = columns.is_none().then(|| self.protos.keys().copied());
+                let some = columns.map(|columns| {
+                    (columns.iter().copied()).filter(|key| self.protos.contains_key(key))
+                });
+                let candidates = (every.into_iter().flatten()).chain(some.into_iter().flatten());
                 decoration_queue(
                     &mut order,
-                    present_protos(&self.protos, columns).filter(|&(x, z)| wait.wants(x, z)),
+                    candidates.filter(|&(x, z)| {
+                        wait.wants(x, z)
+                            && !self.chained.contains(&(x, z))
+                            && (deep || matches!(self.protos.get(&(x, z)), Some(Some(_))))
+                    }),
                     |x, z| ranges.priority(x, z),
                 )
             };
@@ -635,7 +657,7 @@ impl Streaming {
                 // For ordinary terrain the target check is cheaper than filling a map.
                 let waiting: std::cell::RefCell<FxHashMap<(i32, i32), bool>> = Default::default();
                 while let Some(std::cmp::Reverse((_, x, z))) = wanted.pop() {
-                    if self.decorating >= workers * 2 * scale {
+                    if self.decorating >= decorations {
                         self.ready.keep((x, z));
                         for std::cmp::Reverse((_, x, z)) in wanted.drain() {
                             self.ready.keep((x, z));
@@ -643,7 +665,7 @@ impl Streaming {
                         break;
                     }
                     let alias = self.alias.clone();
-                    let stored = move |x: i32, z: i32| alias.chunk(x, z);
+                    let stored = |x: i32, z: i32| alias.chunk(x, z);
                     let wait = DecorationWait {
                         ranges: &self.ranges(),
                         world,
@@ -656,7 +678,10 @@ impl Streaming {
                     if self
                         .decoration_order
                         .blocked_stored(x, z, stored, |nx, nz| {
-                            if needed.as_ref().is_some_and(|n| !n.contains(&(nx, nz))) {
+                            // The chain keeps the order of what is in it.
+                            if needed.as_ref().is_some_and(|n| !n.contains(&(nx, nz)))
+                                || self.chained.contains(&(nx, nz))
+                            {
                                 return false;
                             }
                             if wait.needs_neighbour_checks() {
@@ -692,6 +717,40 @@ impl Streaming {
                         waiting.borrow_mut().insert((x, z), false);
                         continue;
                     }
+                    let whole = |k: &(i32, i32)| match self.protos.get(k) {
+                        Some(Some(proto)) => self.generated(proto),
+                        _ => true,
+                    };
+                    if deep && !has_final && keys.iter().all(whole) {
+                        let next = Job::DecorateNext(x, z);
+                        let priority =
+                            queued_priority(self.distance(x, z), 1, &next, self.chunks_first());
+                        let protos = std::cell::RefCell::new(&mut self.protos);
+                        let there = |k| matches!(protos.borrow().get(&k), Some(Some(_)));
+                        let take = |k| {
+                            self.light_views.remove(&k);
+                            let proto = protos.borrow_mut().insert(k, None).flatten();
+                            proto.expect("present proto")
+                        };
+                        let added = (self.shared.chain).add((x, z), keys, priority, there, take);
+                        if let Some(now) = added {
+                            self.decorating += 1;
+                            self.chained.insert((x, z));
+                            // Those that waited for it can join the chain.
+                            self.ready.touch((x, z), ready_columns::DECORATED);
+                            waiting.borrow_mut().insert((x, z), false);
+                            if now {
+                                self.submit(Some((x, z)), 1, next);
+                            }
+                        }
+                        continue;
+                    }
+                    // The chain may still write into the final chunks.
+                    let chained = |i| self.chained.contains(&stored(x + i % 5 - 2, z + i / 5 - 2));
+                    if (0..25).any(chained) {
+                        self.ready.keep((x, z));
+                        continue;
+                    }
                     if !keys.iter().all(|k| {
                         world.chunks.contains_key(k) || matches!(self.protos.get(k), Some(Some(_)))
                     }) {
@@ -725,7 +784,13 @@ impl Streaming {
             "a chunk that can be decorated was not looked at"
         );
         hz_laps.lap("st_decorate");
-        self.schedule_generation(world, workers * 3 * scale);
+        // A streamer that keeps to its own ground does not have the view to itself.
+        if self.own.is_none() && self.lent.is_none() {
+            // Decorations and light at the view's edge want chunks up to four beyond it.
+            self.saves.set_view(self.center, self.radius + 4);
+        }
+        let deferred = self.saves.deferred_jobs();
+        self.schedule_generation(world, (workers * 3 * scale).max(deferred));
         hz_laps.lap("st_generate");
         // Lighting once all neighbours exist, nearest first and only as
         // much of it as the workers can chew. Vanilla's light engine also
@@ -750,7 +815,7 @@ impl Streaming {
                         && self.light_region_ready(world, x, z)
                         && self.lighting_of(world, x, z) != light_four::Lighting::Held
                     {
-                        light.push((ranges.job_priority(x, z), x, z));
+                        light.push((ranges.job_priority_from(ahead, x, z), x, z));
                     }
                 }
             }
@@ -852,7 +917,13 @@ impl Streaming {
         const REFILL_LIMIT: usize = 4 * MESHES_PER_WORKER;
         let usual = workers * MESHES_PER_WORKER;
         let held = self.meshing.len() + self.upload_backlog;
-        let mut room = usual.saturating_sub(held);
+        // A frame is long enough for the workers to finish that many and wait: a fast player's view needs more.
+        let most = if self.heading.fast() {
+            usual * 3 / 2
+        } else {
+            usual
+        };
+        let mut room = most.saturating_sub(held);
         // A single worker can finish 32 cheap meshes long before the next
         // frame (#25102). When the last batch drained, allow up to a normal
         // four-worker batch. Budget half a frame per worker, at most 8 ms.
@@ -903,7 +974,7 @@ impl Streaming {
                 // back.
                 // Block edits may also have deferred light changes (relight_arrivals).
                 if !self.light_backlog.holds((x, z)) && ready((x, z)) {
-                    candidates.push((ranges.priority(x, z), x, z, sections));
+                    candidates.push((ranges.job_priority_from(ahead, x, z), x, z, sections));
                 }
                 // Only submission consumes a ready column's dirty sections.
                 true
@@ -1032,6 +1103,7 @@ impl Streaming {
                 band: self.band.as_ref(),
                 alias: &self.alias,
             },
+            ahead: self.heading.ahead(),
             world,
             generating: &self.generating,
             failed: &self.failed,
@@ -1330,6 +1402,10 @@ pub(super) const INLINE_RELIGHT_MAX: usize = 4096;
 /// 50 ms), and more often while `pump_chunks` fills the tick's slack (each time
 /// a job finishes, 5 ms apart at most); a window updates once a frame.
 pub(super) const UPDATE_PERIOD: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The decorations handed out at once, for each worker: more than it does in a tick, as most of them wait for
+/// another one (`decoration_chain`).
+const CHAINED: usize = 64;
 
 /// Whether a mesh job may be admitted for the current in-flight work: cold
 /// (no mesh timing estimate yet) and an empty workload (no job in flight yet,

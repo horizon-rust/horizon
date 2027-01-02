@@ -15,6 +15,12 @@ pub fn is_sampled(x: i32, z: i32) -> bool {
     let place = mix(x >> 4, z >> 4) % 256;
     place == ((x & 15) << 4 | z & 15) as u64
 }
+/// Whether square (`x`, `z`) of 16x16 chunks is the one of its 4x4 squares that a program is still checked
+/// in once it has made many results.
+pub fn is_sampled_square(x: i32, z: i32) -> bool {
+    let place = (mix(x >> 2, z >> 2) >> 32) % 16;
+    place == ((x & 3) << 2 | z & 3) as u64
+}
 /// The one of the `count` chunks of a tile with its corner at (`x`, `z`) that is checked.
 pub fn sampled_of(x: i32, z: i32, count: usize) -> usize {
     (mix(x, z) >> 32) as usize % count

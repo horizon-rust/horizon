@@ -48,6 +48,7 @@ mod band_ranks;
 mod band_tests;
 mod bounded;
 mod commit;
+mod decoration_chain;
 mod deferred;
 mod distant_detail;
 mod dynamic_emission;
@@ -55,6 +56,7 @@ mod forced;
 mod forced_cover;
 mod forced_ring;
 mod generation_scan;
+mod heading;
 pub mod immediate_mesh;
 mod job_order;
 mod light_backlog;
@@ -195,6 +197,9 @@ pub struct Streaming {
     /// reaches them waits, as vanilla's features run one after the other and
     /// each sees what the one before placed.
     decorating_finals: HashSet<(i32, i32)>,
+    /// The chunks whose decorations are in `Shared::chain`, counted in `decorating`. After
+    /// `abort_generation`, those whose results are still to come.
+    chained: FxHashSet<(i32, i32)>,
     /// Save jobs in flight.
     saving: usize,
     /// Proto chunks checked out to a worker for their light view.
@@ -208,6 +213,8 @@ pub struct Streaming {
     /// What the queued jobs' priorities were computed from (`requeue`): the
     /// centre, the band, the extra areas, and the forced chunks.
     queue_basis: forced_ring::Basis,
+    /// Where the player is heading: what jobs are ranked from.
+    heading: heading::Heading,
     /// Re-rank any extra mesh jobs still waiting on the next update.
     restore_mesh_priority: bool,
     finishing: FxHashSet<(i32, i32)>,
@@ -354,6 +361,8 @@ pub struct Streaming {
     forced_cover: Option<ForcedCover>,
     /// Mesh the sections for drawing (false on a server thread).
     pub mesh: bool,
+    /// Where the GPU's compiled shaders are kept and whether to compare, if it is on.
+    gpu: Option<(std::path::PathBuf, bool)>,
     /// The pregeneration band (`set_band`).
     band: Option<Band>,
     /// The columns and the next row the band's decoration ranks were given
@@ -394,6 +403,16 @@ impl Streaming {
             horizon_threads::jobs::pool().threads(),
         ));
         Self::with_workers(generator, context, threads, workers)
+    }
+    /// Keeps enough chunks and decorations under way for terrain from the GPU (docs/gpu-chunk-loading.md).
+    /// `folder` is where compiled shaders are kept. With `compare`, the CPU does it all too, and its results
+    /// are used.
+    pub fn use_gpu(&mut self, folder: &std::path::Path, compare: bool) {
+        self.gpu = Some((folder.into(), compare));
+    }
+    /// Whether the level loads chunks on the GPU, as far as that can.
+    pub fn uses_gpu(&self) -> bool {
+        self.gpu.is_some()
     }
     fn with_workers<G: ChunkGenerator>(
         generator: Arc<G>,
@@ -487,12 +506,14 @@ impl Streaming {
             dropped_new: Default::default(),
             decorating: 0,
             decorating_finals: HashSet::new(),
+            chained: Default::default(),
             saving: 0,
             viewing: Default::default(),
             decoration_order: DecorationOrder::default(),
             order_area: None,
             pumping: None,
             queue_basis: Default::default(),
+            heading: Default::default(),
             restore_mesh_priority: false,
             finishing: Default::default(),
             decorates: generator.decorates(),
@@ -562,6 +583,7 @@ impl Streaming {
             cover_current: false,
             forced_cover: None,
             mesh: true,
+            gpu: None,
             band: None,
             band_ranked: None,
             immediate_faces: None,
@@ -638,6 +660,9 @@ impl Streaming {
         s.distant_light.from = self.distant_light.from;
         s.mesh = self.mesh;
         s.remote = self.remote;
+        if let Some((folder, compare)) = &self.gpu {
+            s.use_gpu(folder, *compare);
+        }
         // A region's streamer keeps its columns by the level's alias, as this one does.
         s.alias = self.alias.clone();
         s.lod_alias = self.lod_alias.clone();
@@ -891,7 +916,7 @@ impl Streaming {
     fn submit(&mut self, at: Option<(i32, i32)>, bias: i64, job: Job) {
         self.order += 1;
         let priority = at.map_or(i64::MIN, |(x, z)| {
-            queued_priority(self.distance(x, z), bias, &job)
+            queued_priority(self.distance(x, z), bias, &job, self.chunks_first())
         });
         self.shared.queue.lock().unwrap().pending.push(Queued {
             priority,
@@ -924,7 +949,8 @@ impl Streaming {
             let mut guard = self.shared.queue.lock().unwrap();
             std::mem::take(&mut guard.pending)
         };
-        rank_again(&mut queue, |x, z| self.distance(x, z));
+        let first = self.chunks_first();
+        rank_again(&mut queue, first, |x, z| self.distance(x, z));
         let mut guard = self.shared.queue.lock().unwrap();
         queue.append(&mut guard.pending);
         let wake_workers = !queue.is_empty();
@@ -1033,6 +1059,32 @@ impl Streaming {
             if world.chunks.contains_key(&(pos.0 >> 4, pos.2 >> 4)) {
                 world.block_entities.insert(pos, entity);
             }
+        }
+    }
+    /// A decoration of the chain ended, and `protos` came back from it.
+    fn receive_decorated_next(
+        &mut self,
+        x: i32,
+        z: i32,
+        protos: Vec<((i32, i32), Proto)>,
+        world: &World,
+    ) {
+        self.result_arrived();
+        // `abandon_generation` has cleared the counter.
+        if self.chained.remove(&(x, z)) {
+            self.decorating = self.decorating.saturating_sub(1);
+        }
+        self.keep_chained((protos.into_iter()).filter(|(key, _)| !world.chunks.contains_key(key)));
+        self.decorated.insert((x, z));
+        self.decorated_scan.dirty |= !self.keeps_mark((x, z), world);
+        // Wakes the columns that waited for it.
+        self.ready.touch((x, z), ready_columns::DECORATED);
+    }
+    fn keep_chained(&mut self, protos: impl IntoIterator<Item = ((i32, i32), Proto)>) {
+        for (key, proto) in protos {
+            self.protos.insert(key, Some(proto));
+            self.ready.touch(key, ready_columns::RETURNED);
+            self.written.insert(key);
         }
     }
     /// Saved proto chunks come back; those now out of range are dropped by
@@ -1221,7 +1273,13 @@ impl Streaming {
     }
     /// The order jobs around the player run in, lowest first.
     fn distance(&self, x: i32, z: i32) -> i64 {
-        self.ranges().job_priority(x, z)
+        self.ranges().job_priority_from(self.heading.ahead(), x, z)
+    }
+    /// Whether chunks are made before any is meshed: a fast player's view needs more of them than what the
+    /// meshes leave, and with the GPU's terrain their jobs are short enough to leave the meshes theirs.
+    /// As the queued jobs were last ranked (`forced_ring::basis_changed`), so that all go by one rule.
+    fn chunks_first(&self) -> bool {
+        self.queue_basis.chunks_first
     }
     /// The 3x3 a light job reads: the finished columns, and for a neighbour
     /// that will not finish (past the area), its decorated proto chunk, as

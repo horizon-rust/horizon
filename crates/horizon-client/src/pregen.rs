@@ -46,6 +46,8 @@ const STRIP_WIDTH: i32 = 256;
 /// How many chunks a band holds at least: enough to keep every worker busy
 /// while the rows before it finish.
 const BAND_CHUNKS: i32 = 1024;
+/// The same with GPU Chunk Loading, whose tiles are sixteen rows deep.
+const GPU_BAND_CHUNKS: i32 = 2048;
 /// How far a chunk reads structure starts (`ChunkGenerator.createReferences`).
 const START_REACH: i32 = 8;
 /// Rows the sweep is past the last chunk a start reaches before it is forgotten: the start's own
@@ -131,10 +133,11 @@ impl Pregen {
     }
 
     /// The band streaming should hold now; none once every strip is done.
-    pub fn band(&self) -> Option<Band> {
+    pub fn band(&self, on_gpu: bool) -> Option<Band> {
         let &(x0, x1) = self.strips.get(self.strip)?;
         let (_, last) = self.rows()?;
-        let rows = (BAND_CHUNKS + (x1 - x0)) / (x1 - x0 + 1);
+        let chunks = if on_gpu { GPU_BAND_CHUNKS } else { BAND_CHUNKS };
+        let rows = (chunks + (x1 - x0)) / (x1 - x0 + 1);
         Some(Band {
             x0,
             x1,
@@ -271,7 +274,7 @@ mod tests {
                 assert_eq!(p.total, area, "{shape:?} {radius}");
                 let mut seen = std::collections::HashSet::new();
                 while !p.finished() {
-                    let band = p.band().unwrap();
+                    let band = p.band(false).unwrap();
                     assert!(band.z0 <= band.z1);
                     let row = p.first_row();
                     for &(x, z) in &row {

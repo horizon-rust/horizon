@@ -18,6 +18,7 @@ pub(super) fn graphics_key_item(key: &str) -> Option<H> {
         "leafCulling" => H::LeafCulling,
         "opaqueIce" => H::OpaqueIce,
         "greedyMeshing" => H::GreedyMeshing,
+        "gpuChunkLoading" => H::GpuChunkLoading,
         "chunkUpdates" => H::ChunkUpdates,
         "uploadBudgetKiB" => H::UploadBudget,
         "sky" => H::Sky,
@@ -324,6 +325,7 @@ impl Item {
         Some(match self {
             Item::Horizon(H::OpaqueIce) => g.opaque_ice,
             Item::Horizon(H::GreedyMeshing) => g.greedy_meshing,
+            Item::Horizon(H::GpuChunkLoading) => g.gpu_chunk_loading,
             Item::Horizon(H::Sky) => g.sky,
             Item::Horizon(H::Fog) => g.fog,
             Item::Horizon(H::Weather) => g.weather,
@@ -415,6 +417,7 @@ impl Item {
                         | H::SimpleDistantChunks
                         | H::SimpleDistantLighting
                         | H::Workers
+                        | H::GpuChunkLoading
                         | H::ParallelTick
                         | H::FrameGeneration
                         | H::BatteryMode

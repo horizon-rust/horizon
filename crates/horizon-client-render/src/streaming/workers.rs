@@ -46,10 +46,14 @@ pub(super) struct MeshSettings {
 pub(super) enum Job {
     /// A chunk to read or generate, and the [`Tenure::since`] it is read under.
     Generate(i32, i32, Option<u64>),
+    /// A chunk [`ChunkGenerator::defer`] put off, now that it is made.
+    Deferred(i32, i32),
     /// A region to decorate, with the final chunks in it (region index and
     /// the chunk as it is): their slots hold nothing until the worker makes
     /// their proto chunks.
     Decorate(i32, i32, Box<[Proto; 9]>, Vec<(usize, Chunk)>),
+    /// A decoration of `Shared::chain` whose turn has come.
+    DecorateNext(i32, i32),
     /// A proto chunk to finish, its position, and the [`Tenure::since`] it is finished under.
     /// With the flag, another streamer may have finished and saved the chunk since the proto was made: a saved
     /// one is taken instead.
@@ -105,6 +109,8 @@ pub enum Done {
     /// A decorated region, the region indices of its final chunks and what
     /// decoration wrote into them.
     Decorated(i32, i32, Box<[Proto; 9]>, Vec<usize>, FinalWrites),
+    /// A decoration of `Shared::chain`, and the proto chunks no other one there needs.
+    DecoratedNext(i32, i32, Vec<((i32, i32), Proto)>),
     Lit(i32, i32, Vec<crate::chunk::Light>, u64),
     /// `Job::LightFour`'s columns and the light of each.
     LitFour([((i32, i32), u64); 4], Box<light_four::LitFour>),
@@ -176,6 +182,7 @@ pub(super) struct Shared {
     /// What meshing reads (block models and sprites), swapped when resource
     /// packs reload; each mesh job takes the current one.
     pub(super) context: RwLock<Arc<WorkerContext>>,
+    pub(super) chain: decoration_chain::Chain,
     pub(super) done: Mailbox,
     /// Only workers use this pool; frames never wait for its lock. Retaining
     /// cleared buffers avoids racing the renderer for the process heap.
@@ -195,6 +202,7 @@ impl Shared {
         Self {
             queue: Mutex::default(),
             context: RwLock::new(context),
+            chain: Default::default(),
             done: Mailbox::default(),
             meshes: Mutex::default(),
             aborted: std::sync::atomic::AtomicBool::new(false),
@@ -430,7 +438,8 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         let started = (job_stats::enabled() || matches!(job.job, Job::Mesh(..))).then(|| {
             let kind = match &job.job {
                 Job::Generate(..) => 1,
-                Job::Decorate(..) => 2,
+                Job::Deferred(..) => 7,
+                Job::Decorate(..) | Job::DecorateNext(..) => 2,
                 Job::Finish(..) | Job::Recheck(..) => 3,
                 Job::Light(..) | Job::LightFour(..) => 4,
                 Job::Mesh(..) => 5,
@@ -446,13 +455,21 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             (kind, cpu)
         });
         let _tag = horizon_threads::heap_tag(match &job.job {
-            Job::Generate(..) => "stream.generate",
-            Job::Decorate(..) => "stream.decorate",
+            Job::Generate(..) | Job::Deferred(..) => "stream.generate",
+            Job::Decorate(..) | Job::DecorateNext(..) => "stream.decorate",
             Job::Finish(..) | Job::Recheck(..) => "stream.finish",
             Job::Light(..) | Job::LightFour(..) => "stream.light",
             Job::Mesh(..) => "stream.mesh",
             _ => "stream.other",
         });
+        let (priority, at, bias, order) = (job.priority, job.at, job.bias, job.order);
+        let again = move |job| Queued {
+            priority,
+            at,
+            bias,
+            order,
+            job,
+        };
         let done = self.locals.with(
             worker,
             || {
@@ -466,7 +483,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
                 self.workers.with(
                     worker,
                     || self.generator.worker(),
-                    |shared| self.run_job(job.job, shared, local),
+                    |shared| self.run_job(job.job, &again, shared, local),
                 )
             },
         );
@@ -510,9 +527,11 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
 }
 impl<G: ChunkGenerator> Jobs<G> {
+    /// `again` puts a job in the place of this one in the queue.
     pub(super) fn run_job(
         &self,
         job: Job,
+        again: &(impl Fn(Job) -> Queued + Copy + Send + 'static),
         worker: &mut G::Worker,
         local: &mut WorkerLocal,
     ) -> Option<Done> {
@@ -528,11 +547,27 @@ impl<G: ChunkGenerator> Jobs<G> {
                     Done::Generated(chunk, read)
                 }
                 None => {
+                    let mut ready = || -> Box<dyn FnOnce() + Send> {
+                        let (shared, again) = (shared.clone(), *again);
+                        Box::new(move || {
+                            let job = again(Job::Deferred(x, z));
+                            shared.queue.lock().unwrap().pending.push(job);
+                            horizon_threads::jobs::pool().notify();
+                        })
+                    };
+                    if generator.defer(&mut *worker, x, z, &mut ready) {
+                        return None;
+                    }
                     let proto = generator.proto(&mut *worker, x, z);
                     let decorated = generator.is_decorated(&proto);
                     Done::Proto(x, z, proto, decorated)
                 }
             },
+            Job::Deferred(x, z) => {
+                let proto = generator.proto(&mut *worker, x, z);
+                let decorated = generator.is_decorated(&proto);
+                Done::Proto(x, z, proto, decorated)
+            }
             Job::Decorate(x, z, mut region, finals) => {
                 // The final chunks' proto chunks, made here: a
                 // generated proto chunk holding their blocks.
@@ -580,6 +615,42 @@ impl<G: ChunkGenerator> Jobs<G> {
                 }
                 let finals = finals.into_iter().map(|(i, _)| i).collect();
                 Done::Decorated(x, z, region, finals, writes)
+            }
+            Job::DecorateNext(mut x, mut z) => {
+                // What waited for a decoration goes on right here: through the queue it waited behind other jobs,
+                // and every decoration after it with it. Not for ever: the queue has more urgent jobs too.
+                const IN_A_ROW: usize = 64;
+                let mut left = IN_A_ROW;
+                loop {
+                    let (keys, mut region) = shared.chain.start((x, z))?;
+                    generator.decorate(&mut *worker, &mut region);
+                    let (free, mut ready) = shared.chain.end((x, z), keys, *region);
+                    left -= 1;
+                    let aborted = shared.aborted.load(std::sync::atomic::Ordering::Relaxed);
+                    let next =
+                        (left > 0 && !aborted && !ready.is_empty()).then(|| ready.remove(0).0);
+                    // Without a next one this worker takes one of them from the queue.
+                    let wake = ready.len().saturating_sub(usize::from(next.is_none()));
+                    if !ready.is_empty() {
+                        let mut queue = shared.queue.lock().unwrap();
+                        queue
+                            .pending
+                            .extend(ready.iter().map(|&((x, z), priority)| Queued {
+                                priority,
+                                at: Some((x, z)),
+                                ..again(Job::DecorateNext(x, z))
+                            }));
+                    }
+                    for _ in 0..wake {
+                        horizon_threads::jobs::pool().notify();
+                    }
+                    let done = Done::DecoratedNext(x, z, free);
+                    let Some(next) = next else {
+                        break done;
+                    };
+                    shared.done.send(done);
+                    (x, z) = next;
+                }
             }
             Job::Finish(proto, (x, z), read, shared) => {
                 let (saved, unread) = if shared {
@@ -690,14 +761,18 @@ pub(super) fn lower_extra_mesh_priority(batch: &mut [Queued], usual: usize) -> b
 
 /// The queued jobs' priorities computed again from each one's column
 /// `distance` (`Streaming::submit`).
-pub(super) fn rank_again(queue: &mut BinaryHeap<Queued>, distance: impl Fn(i32, i32) -> i64) {
+pub(super) fn rank_again(
+    queue: &mut BinaryHeap<Queued>,
+    chunks_first: bool,
+    distance: impl Fn(i32, i32) -> i64,
+) {
     if queue.is_empty() {
         return;
     }
     let mut jobs = std::mem::take(queue).into_vec();
     for job in &mut jobs {
         if let Some(nearest) = job.columns().map(|(x, z)| distance(x, z)).min() {
-            job.priority = queued_priority(nearest, job.bias, &job.job);
+            job.priority = queued_priority(nearest, job.bias, &job.job, chunks_first);
         }
     }
     *queue = BinaryHeap::from(jobs);

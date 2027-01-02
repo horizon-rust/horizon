@@ -1,4 +1,4 @@
-//! Which proto chunks an update has to look at while a pregeneration band is held: those whose
+//! Which proto chunks an update has to look at: those whose
 //! finishing or decoration a change since the last look may have made possible.
 use super::{
     Band, ChunkMembershipDelta, DecorationWait, FxHashMap, FxHashSet, Proto, Ranges, Streaming,
@@ -15,9 +15,10 @@ pub(super) const DECORATED: i32 = 2;
 /// A chunk that can never be a proto again: the chunks held back by one it is beside.
 pub(super) const LOST: i32 = 3;
 
-/// The columns to look at. Only a level with a pregeneration band and all its ground to itself
-/// keeps track; for every other one, and after each change not followed here (the areas, a
-/// column that left, a dropped proto), an update looks at every proto chunk, as it did.
+/// The columns to look at. Only a level with a pregeneration band or GPU Chunk Loading, and with
+/// all its ground to itself, keeps track; for every other one, and after each change not followed here (the areas, a column
+/// that left, a dropped proto), an update looks at every proto chunk. At a wide render distance
+/// that is tens of thousands of them, many times a tick.
 #[derive(Default)]
 pub(super) struct ReadyColumns {
     tracking: bool,
@@ -139,7 +140,8 @@ pub(super) fn present_protos<'a>(
 impl Streaming {
     /// Bring `ready` up to date before an update looks at it.
     pub(super) fn follow_ready_columns(&mut self, world: &World) {
-        let tracked = self.band.is_some()
+        // The deep queues of GPU Chunk Loading make far more proto chunks than an update can walk.
+        let tracked = (self.band.is_some() || self.decorates && self.gpu.is_some())
             && self.own.is_none()
             && self.lent.is_none()
             && !self.alias.is_some();
@@ -198,9 +200,10 @@ impl Streaming {
         let wait = self.decoration_wait(&ranges, world);
         let is_held_back = |(x, z): Key| {
             self.decoration_order.rank(x, z).is_some()
-                && self
-                    .decoration_order
-                    .blocked(x, z, |x, z| wait.waits_for(x, z))
+                && self.decoration_order.blocked(x, z, |x, z| {
+                    // The chain keeps the order of what is in it.
+                    !self.chained.contains(&(x, z)) && wait.waits_for(x, z)
+                })
         };
         let misses_a_neighbour = |(x, z): Key| {
             (-1..=1).any(|dz| {
@@ -215,6 +218,8 @@ impl Streaming {
         !self.decorates
             || present_protos(&self.protos, None).all(|key| {
                 columns.contains(&key)
+                    // Its result is on the way, behind that of a later one that brought its proto.
+                    || self.chained.contains(&key)
                     || !wait.wants(key.0, key.1)
                     || is_held_back(key)
                     || misses_a_neighbour(key)

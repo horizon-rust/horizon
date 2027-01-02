@@ -397,6 +397,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             "Threads that generate, light and mesh chunks. Next start.",
                         ),
                         h(
+                            H::GpuChunkLoading,
+                            Saves,
+                            "Experimental. Makes new terrain on the GPU. From the next world load.",
+                        ),
+                        h(
                             H::LodDiskCache,
                             None,
                             "Disk limit per dimension in your own worlds. Applies on the next world load.",
@@ -500,7 +505,9 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
     if cfg!(target_os = "macos") {
         for (_, groups) in &mut pages {
             for (_, rows) in groups {
-                rows.retain(|r| !matches!(r.item, Item::Horizon(H::GraphicsApi)));
+                rows.retain(|r| {
+                    !matches!(r.item, Item::Horizon(H::GraphicsApi | H::GpuChunkLoading))
+                });
             }
         }
     }

@@ -154,6 +154,7 @@ pub enum H {
     LeafCulling,
     OpaqueIce,
     GreedyMeshing,
+    GpuChunkLoading,
     ChunkUpdates,
     UploadBudget,
     Sky,

@@ -39,7 +39,8 @@ players see the pregenerated chunks past `view_distance` as well: that ring only
 ## How it works
 
 - `horizon_client::pregen::Pregen` cuts the area into strips at most 256 chunks wide and sweeps each
-  north to south with a band of rows (`streaming::Band`) holding about a thousand chunks.
+  north to south with a band of rows (`streaming::Band`) holding about a thousand chunks,
+  or two thousand with GPU Chunk Loading on.
 - Streaming treats the band like a player's area: it generates its chunks and the rings around them that
   decoration and light need, and lights its own chunks. Once every chunk of the band's first row is lit
   and post-processed (`LevelChunk.postProcessGeneration`, which vanilla runs before a chunk is FULL), the
@@ -56,6 +57,8 @@ players see the pregenerated chunks past `view_distance` as well: that ring only
   server thread (`jobs::Pool::lend_core`). They give it back at the first tick with a player on whose
   first view was sent, once the jobs at hand end. A worker count someone chose is never exceeded, and a core reserved with
   `HORIZON_SERVER_CORE=1` stays the server thread's.
+- With [GPU Chunk Loading](gpu-chunk-loading.md) on, the game makes the chunks on the GPU.
+  Dedicated servers use the CPU.
 
 The chunks of the band's outer ring are finished (FULL) but not lit, as at the edge of what a player has
 loaded; they light when their neighbours load later.

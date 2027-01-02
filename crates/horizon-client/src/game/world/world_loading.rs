@@ -1657,6 +1657,8 @@ pub(super) fn make_streaming(
             log::warn!("Horizon: End gateway exits not migrated: {e}");
         }
     }
+    let gpu =
+        (settings.gpu_chunk_loading()).filter(|_| !options.execution_role.is_dedicated_server());
     let worldgen_dir = options.resources.join("worldgen");
     let terrain_resources = TerrainResources {
         data: Some(&pack.data_changes),
@@ -1999,6 +2001,9 @@ pub(super) fn make_streaming(
         configure_seeds(&inner)?;
         register_sea_level(inner.sea_level());
         register_snow_start_offset(Some(&inner));
+        if let Some((folder, compare)) = &gpu {
+            inner.use_gpu(folder, *compare);
+        }
         let inner = Arc::new(inner);
         // The first mob a fresh chunk generates needs the mob data: read it now,
         // off the server's tick (#13857). The End's chunks generate none.
@@ -2079,6 +2084,9 @@ pub(super) fn make_streaming(
     // A server draws nothing: neither the integrated server nor the
     // dedicated one meshes sections.
     streaming.mesh = options.execution_role.is_client();
+    if let Some((folder, compare)) = &gpu {
+        streaming.use_gpu(folder, *compare);
+    }
     Ok((streaming, save, locator, generator_type))
 }
 

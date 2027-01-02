@@ -389,7 +389,7 @@ fn a_save_takes_the_decoration_a_wait_took_in() {
     let mut center = None;
     sweep(&mut streaming, &mut world, |streaming, _, _| {
         center = streaming.deferred.iter().find_map(|done| match done {
-            Done::Decorated(x, z, ..) => Some((*x, *z)),
+            Done::Decorated(x, z, ..) | Done::DecoratedNext(x, z, ..) => Some((*x, *z)),
             _ => None,
         });
         center.is_none()

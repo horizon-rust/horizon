@@ -2462,4 +2462,14 @@ fn chunk_generation_is_independent_of_chunk_order_and_thread_count() {
         results_a,
         "chunk output must be identical across 1 vs 8 concurrent workers"
     );
+
+    // A chunk is the same as itself made after the cache dropped its structures.
+    let pos = (results_a.iter())
+        .find(|(_, snap)| !snap.own_starts.is_empty())
+        .map(|(&(x, z), _)| ChunkPos::new(x, z))
+        .unwrap();
+    let before = worker_a.generate_proto(pos).unwrap();
+    worker_a.forget_structure_starts();
+    let after = worker_a.generate_proto(pos).unwrap();
+    assert_eq!(before.first_difference(&after), None);
 }
