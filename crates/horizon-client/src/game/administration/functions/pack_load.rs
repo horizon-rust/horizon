@@ -634,23 +634,16 @@ fn add_pack_tags<'a>(
     reg: &mut horizon_client_core::registries::Registries,
     files: impl Iterator<Item = &'a String>,
 ) {
-    for id in files {
-        let Some((ns, path)) = id
-            .strip_prefix("tags/")
-            .and_then(|rest| rest.split_once(':'))
-        else {
-            continue;
-        };
-        let Some((registry, path)) = path.split_once('/') else {
-            continue;
-        };
-        if matches!(registry, "mob_effect" | "enchantment" | "damage_type")
-            && let Some(entry) = reg.by_registry.get_mut(&format!("minecraft:{registry}"))
-        {
-            let tag = format!("{ns}:{path}");
-            if let Err(at) = entry.tags.binary_search(&tag) {
-                entry.tags.insert(at, tag);
-            }
-        }
+    let files: Vec<&str> = files.filter_map(|id| id.strip_prefix("tags/")).collect();
+    for registry in ["mob_effect", "enchantment", "damage_type"] {
+        let tags = files
+            .iter()
+            .filter_map(|id| {
+                let (ns, path) = id.split_once(':')?;
+                let path = path.strip_prefix(registry)?.strip_prefix('/')?;
+                Some(format!("{ns}:{path}"))
+            })
+            .collect();
+        reg.set_pack_tags(&format!("minecraft:{registry}"), tags);
     }
 }
