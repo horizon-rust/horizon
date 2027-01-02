@@ -731,8 +731,8 @@ impl Game<'_> {
         t.position = from;
         Some(t)
     }
-    /// Where `t`, about to stick in the block it hit at `to`, comes out of the End gateway it
-    /// flew through on its way there. One that waits for the exit sticks here first.
+    /// Where `t`, about to hit what it met at `to`, comes out of the End gateway it flew
+    /// through on its way there. One that waits for the exit hits it from here first.
     fn trident_past_gateway(&mut self, t: &ThrownTrident, from: Vec3, to: Vec3) -> Option<Vec3> {
         if self.remote.is_some() {
             return None;
@@ -1267,8 +1267,11 @@ impl Game<'_> {
                 if canceled_mob {
                     // No damage, sound or deflection: it flies on.
                 } else if let Some((id, at)) = hit_at {
-                    // The trident stops where it met the box.
+                    // The trident stops where it met the box, or comes out of the gateway there.
                     t.position = at;
+                    if let Some(exit) = self.trident_past_gateway(&t, from, at) {
+                        (t.position, t.previous) = (exit, exit);
+                    }
                     // `Breeze.deflection`: a trident is not a wind charge, so
                     // `PROJECTILE_DEFLECTION` turns it around. `onHit` does not
                     // run, so the breeze takes no damage and Channeling never fires.
@@ -1546,7 +1549,7 @@ impl Game<'_> {
                             t.id,
                             Some(Who::Player),
                             t.guest,
-                            [t.position.x, t.position.y, t.position.z],
+                            [at.x, at.y, at.z],
                         );
                         // `ThrownTrident.onHitEntity`: `playSound(TRIDENT_HIT, 1, 1)`
                         // on the trident's NEUTRAL source.
