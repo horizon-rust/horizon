@@ -11,6 +11,8 @@ horizon-mod-runtime = { path = "../horizon-mod-runtime" }
 horizon-core = { path = "../horizon-core" }
 horizon-world = { path = "../horizon-world" }
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# The checksum of the zlib streams frame/deflate.rs writes: flate2 keeps its own private.
+zlib-rs = { version = "0.6", default-features = false }
 serde_json = "1.0.151"
 idna = "1.1.0"
 idna_adapter = "1.2.2"
