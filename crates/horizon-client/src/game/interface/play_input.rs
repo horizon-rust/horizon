@@ -427,6 +427,7 @@ impl Game<'_> {
             }
             return Ok(false);
         }
+        self.sync_virtual_mod_key(key, pressed, repeat, source);
         let toggle_options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
         let held_elsewhere = !pressed
             && toggle_slot(key).is_some_and(|slot| self.toggle_held_elsewhere(slot, key, source));

@@ -29,6 +29,7 @@ pub(super) struct ModInput {
     events: BTreeMap<String, Vec<ModEvent>>,
     using: Option<ModUse>,
     pub(super) mappings: horizon_client::keymapping::ModKeys,
+    pub(super) virtual_keys: horizon_client::held::HeldKeys,
 }
 
 impl ModInput {

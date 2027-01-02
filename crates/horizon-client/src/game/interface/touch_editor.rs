@@ -62,7 +62,7 @@ impl Game<'_> {
             // A mod's `screen_opening` answered.
             return;
         }
-        self.native_input.mappings.release_all();
+        self.release_all_mod_mappings();
         self.keys.clear();
         self.touch_editor_state = Some(TouchEditor {
             from_options,

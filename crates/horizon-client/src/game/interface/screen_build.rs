@@ -548,7 +548,7 @@ impl Game<'_> {
             self.screen != Screen::Playing || self.title.is_some() || self.screen_over_playing();
         // Gui.setScreen: KeyMapping.releaseAll, as the screen or overlay opens.
         if shown {
-            self.native_input.mappings.release_all();
+            self.release_all_mod_mappings();
             self.keys.release_source(horizon_client::held::Source::Mod);
         }
         let (framebuffer, gui) = self.gui_frame_now();

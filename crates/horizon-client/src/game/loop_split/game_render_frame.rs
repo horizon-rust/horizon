@@ -129,7 +129,7 @@ impl Game<'_> {
         input.keys.extend(self.physical_keys.drain());
         input.buttons.extend(self.physical_buttons.drain());
         self.keys.clear();
-        self.native_input.mappings.release_all();
+        self.release_all_mod_mappings();
         self.debug_keys.reset();
         self.left = false;
         self.right = false;

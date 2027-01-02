@@ -960,10 +960,14 @@ impl Game<'_> {
                 let was = self.keys.held(Action::Sneak);
                 self.toggles.pad_toggle(SNEAK, screen_open);
                 self.sync_toggle(SNEAK);
-                if !was && self.keys.held(Action::Sneak) {
+                let now = self.keys.held(Action::Sneak);
+                if !was && now {
                     // The pad's latch: a keyboard handoff leaves it.
                     self.keys.press(KeyCode::ShiftLeft, source);
                     self.keys.release(&KeyCode::ShiftLeft, Source::Keyboard);
+                }
+                if now != was {
+                    self.sync_virtual_mod_key(KeyCode::ShiftLeft, now, false, source);
                 }
                 self.key_pressed(KeyCode::ShiftLeft, KeyCode::ShiftLeft)
             }

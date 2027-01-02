@@ -2084,6 +2084,7 @@ impl Game<'_> {
         self.keys.clear();
         self.physical_keys.clear();
         self.native_input.mappings.set_all_up();
+        self.native_input.virtual_keys = Default::default();
         self.modifiers = winit::keyboard::ModifiersState::empty();
         // Sneak and sprint pressed through `key` live in the toggle
         // mappings: release them as their key's release would (a
