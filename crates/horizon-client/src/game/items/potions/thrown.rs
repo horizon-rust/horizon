@@ -187,6 +187,18 @@ impl Game<'_> {
             .collect();
         (tree, boxes)
     }
+    /// `thrown_ridden` for a projectile that is not an arrow; empty, and not
+    /// gathered, once it has left its owner.
+    pub(in crate::game) fn projectile_owner_tree(
+        &self,
+        p: &horizon_client::projectiles::Projectile,
+        targets: &[(Who, Aabb)],
+    ) -> (Vec<Who>, Vec<Aabb>) {
+        if p.left_owner {
+            return (Vec::new(), Vec::new());
+        }
+        self.thrown_ridden(self.shooter_who(p.collision_owner(), p.guest), targets)
+    }
     /// `ThrowableProjectile.tick` for the potions in flight: the motion, then
     /// the first block, mob or player the step meets
     /// (`ProjectileUtil.getHitResultOnMoveVector`), where the potion splashes

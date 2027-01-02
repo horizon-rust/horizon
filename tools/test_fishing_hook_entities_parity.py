@@ -3,8 +3,8 @@
 
 A vanilla dedicated server and Horizon's (`horizon-client --dedicated --nogui`) each serve a copy of one flat world
 vanilla generated first, with Alice an operator in survival holding a fishing rod. LocatorBarClient (a player made of
-vanilla's protocol code) casts the rod ahead and down at an armor stand, a marker armor stand and a boat two and a half
-blocks away (ServerboundUseItemPacket) and reels it in. `Projectile.canHitEntity` lets the bobber hook what
+vanilla's protocol code) casts the rod ahead and down at an armor stand, a marker armor stand, a boat, an end crystal and
+an item frame two and a half blocks away (ServerboundUseItemPacket) and reels it in. `Projectile.canHitEntity` lets the bobber hook what
 `Entity.canBeHitByProjectile` accepts (`isAlive() && isPickable()`; `ArmorStand.isPickable` is false for a marker), and
 `FishingHook.retrieve` pulls the hooked entity 0.1 of the way to its owner (`pullEntity`). The entity each bobber hooks
 (`DATA_HOOKED_ENTITY`) and the position the entity ends at are compared exactly. A final cast at the ground
@@ -34,13 +34,19 @@ TARGETS = [
     ('stand', 'minecraft:armor_stand', f'minecraft:armor_stand {TARGET}'),
     ('marker', 'minecraft:armor_stand', f'minecraft:armor_stand {TARGET} {{Marker:1b}}'),
     ('boat', 'minecraft:oak_boat', f'minecraft:oak_boat {TARGET}'),
+    ('crystal', 'minecraft:end_crystal', f'minecraft:end_crystal {TARGET}'),
+    ('frame', 'minecraft:item_frame', 'minecraft:item_frame 0 -60 2 {Facing:2b,block_pos:[I;0,-60,2]}'),
 ]
+# What a target needs before it is summoned: the last one gone, and the block a frame hangs on.
+BEFORE = {'crystal': ['kill @e[type=minecraft:oak_boat]'],
+          'frame': ['kill @e[type=minecraft:end_crystal]', 'setblock 0 -60 3 minecraft:stone']}
 # one_player waits on game time. Keep the minimum ticks per step and run them faster.
 SCRIPT = [('setup', ['cmd Alice tick rate 80', 'hooks on', 'chat on',
                      'cmd Alice give @s minecraft:fishing_rod'])]
 for name, kind, summon in TARGETS:
     SCRIPT += [
-        (f'{name}-summon', [f'cmd Alice kill @e[type={kind}]', f'cmd Alice summon {summon}']),
+        (f'{name}-summon', [f'cmd Alice {command}' for command in BEFORE.get(name, [])]
+         + [f'cmd Alice kill @e[type={kind}]', f'cmd Alice summon {summon}']),
         (f'{name}-cast', ['use Alice 30']),
         (f'{name}-reel', ['use Alice 30']),
         (f'{name}-position', [f'cmd Alice data get entity @e[type={kind},limit=1] Pos']),
@@ -49,7 +55,7 @@ for name, kind, summon in TARGETS:
 BOBBER = '@e[type=minecraft:fishing_bobber]'
 NEAR = '@e[type=minecraft:fishing_bobber,distance=..32]'
 SCRIPT += [
-    ('clear-boat', ['cmd Alice kill @e[type=minecraft:oak_boat]']),
+    ('clear-frame', ['cmd Alice kill @e[type=minecraft:item_frame]', 'cmd Alice setblock 0 -60 3 minecraft:air']),
     ('ground-cast', ['use Alice 60']),
     ('selectors', [
         f'cmd Alice execute if entity {BOBBER}',
@@ -91,7 +97,7 @@ def shown(lines):
 
 def check(vanilla, vanilla_all):
     hooked = {line.split()[3] for line in vanilla if line.split()[2] == 'hooked'}
-    if not {'minecraft:armor_stand', 'minecraft:oak_boat'} <= hooked:
+    if not {'minecraft:armor_stand', 'minecraft:oak_boat', 'minecraft:end_crystal', 'minecraft:item_frame'} <= hooked:
         return f'vanilla hooked only {sorted(hooked)}'
     if any(line.startswith('Alice step=marker-cast hooked minecraft:armor_stand') for line in vanilla):
         return 'vanilla hooked a marker armor stand'
@@ -107,7 +113,7 @@ def check(vanilla, vanilla_all):
 
 def main():
     lines = locator.one_player(NAME, SCRIPT, shown, check, 'A fishing bobber cast at an armor stand, a marker armor '
-                               'stand and a boat on a dedicated server: the entity it hooks and where reeling in '
+                               'stand, a boat, an end crystal and an item frame on a dedicated server: the entity it hooks and where reeling in '
                                'leaves it; selectors and /kill on a ground cast.', step_seconds=3.0, share=True)
     print(f'fishing hook entities: {len(lines)} lines identical')
 

@@ -1107,6 +1107,7 @@ mod sweep_tests {
                     shot.tick_through(&ProjWorld {
                         w: &game.mob_world_base(&[]),
                         targets: &[],
+                        owner_tree: None,
                         border: None,
                     });
                     if post_reset {
@@ -1140,6 +1141,7 @@ mod sweep_tests {
                     shot.tick(&ProjWorld {
                         w: &game.mob_world_base(&[]),
                         targets: &[],
+                        owner_tree: None,
                         border: None,
                     })
                     .0

@@ -257,3 +257,51 @@ fn a_flying_hook_skips_non_mob_passengers_of_the_anglers_root_vehicle() {
         });
     });
 }
+
+/// `FishingHook.canHitEntity` is `Projectile.canHitEntity`: an item frame and a
+/// falling block are pickable, so a hook catches them, rests at `getY(0.8)` and
+/// `pullEntity` moves the falling block by a tenth of the way to the angler.
+#[test]
+#[ignore = "daily"]
+fn a_flying_hook_catches_an_item_frame_and_a_falling_block() {
+    mod_platform::testing::with_mods(Default::default(), || {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            let rod = ItemStack::new("minecraft:fishing_rod", 1);
+            game.offhand = Some(rod.clone());
+            let catch = |game: &mut Game<'_>, at: Vec3| {
+                let mut hook = cast_hook();
+                hook.position.y = 65.5;
+                hook.previous.y = 65.5;
+                game.hook.put_back(hook);
+                game.tick_fishing();
+                let caught = game.hook.as_ref().unwrap().hooked_in();
+                game.tick_fishing();
+                let rest = game.hook.as_ref().unwrap().position;
+                assert!(rest.distance_squared(at) < 1.0e-9, "{rest:?}");
+                caught
+            };
+            assert!(game.run_command("summon minecraft:item_frame 1.5 65.5 0.5 {Facing:4b}"));
+            let frame = game.item_frames[0].id;
+            // The frame stands at the centre of its box, and is half a block tall.
+            let caught = catch(game, Vec3::new(1.96875, 65.9, 0.5));
+            assert_eq!(caught, Some(frame));
+            assert_eq!(game.retrieve_hook(&rod), 5);
+            assert_eq!(game.item_frames.len(), 1);
+            game.item_frames.retain(|_| false);
+
+            assert!(game.run_command(
+                "summon minecraft:falling_block 2.1 65 0.5 {BlockState:{Name:\"minecraft:sand\"},Time:1}"
+            ));
+            let block = game.falling[0].id;
+            let caught = catch(game, Vec3::new(2.1, 65.784, 0.5));
+            assert_eq!(caught, Some(block));
+            assert_eq!(game.retrieve_hook(&rod), 5);
+            let pulled = game.falling[0].velocity;
+            let expected = Vec3::new(-0.16, -0.1784, 0.0);
+            assert!(pulled.distance_squared(expected) < 1.0e-9, "{pulled:?}");
+        });
+    });
+}

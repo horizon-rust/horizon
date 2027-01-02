@@ -2,6 +2,7 @@
 use super::*;
 use crate::game::native_projectiles::impact_probe::{Action, point, with_probe};
 use horizon_client::mobs::Mob;
+use std::sync::Arc;
 
 fn launch(game: &mut Game<'_>, lifetime: i32) {
     let mut r = Rocket::remote(71, Vec3::new(0.5, 64.5, 0.5), Vec3::new(4.0, 0.0, 0.0));
@@ -357,4 +358,97 @@ fn firework_wall_parity_fixture() {
             .unwrap();
         });
     }
+}
+
+/// `FireworkRocketEntity.tick` uses `Projectile.canHitEntity`, which a boat and an
+/// armor stand pass, and `dealExplosionDamage` hurts every `LivingEntity` it sees:
+/// the stand breaks (`#is_explosion`), the boat is not even shaken.
+#[test]
+#[ignore = "daily"]
+fn a_rocket_goes_off_on_boats_and_stands_and_its_blast_breaks_the_stand() {
+    for stand in [false, true] {
+        with_probe(Action::Allow, true, |game, observed| {
+            let at = Vec3::new(3.0, 64.0, 0.5);
+            if stand {
+                let stand = horizon_client::entities::ArmorStand::new(72, at, 0.0);
+                game.armor_stands.push(stand);
+            } else {
+                let boat = crate::game::boats::Boat::new(72, "oak".into(), at, 0.0);
+                game.boats.push(boat);
+            }
+            launch(game, 100);
+            game.tick_rockets();
+            assert_eq!(observed.hits.lock().unwrap()[0].entity, Some(72));
+            assert!(game.rockets.is_empty());
+            assert!(game.armor_stands.is_empty());
+            assert!(game.boats.iter().all(|b| b.damage == 0.0));
+            assert_eq!(game.boats.len(), usize::from(!stand));
+        });
+    }
+}
+
+/// `DamageSources.fireworks(this, owner)`: an enchantment that spares its wearer from rockets
+/// looks at the rocket (`direct_attacker`), whoever shot it.
+#[test]
+#[ignore = "daily"]
+fn a_stand_immune_to_rockets_stays_when_a_player_shoots_one() {
+    with_probe(Action::Allow, true, |game, _| {
+        let features = game.level.enabled_features.clone();
+        let packs = game.open_world_datapacks(&features).unwrap();
+        let resources = game.options.resources.clone();
+        let staged = game.stage_world_tables(&packs, false, &resources);
+        game.world_tables = staged.unwrap().0;
+        let tables = game.world_tables.as_mut().and_then(Arc::get_mut).unwrap();
+        let mut enchantments = (*tables.stations.enchantments).clone();
+        let frost_walker = (enchantments.list.iter_mut())
+            .find(|e| &*e.id == "minecraft:frost_walker")
+            .unwrap();
+        frost_walker.effects["minecraft:damage_immunity"] = serde_json::json!([{
+            "effect": {},
+            "requirements": {
+                "condition": "minecraft:entity_properties",
+                "entity": "direct_attacker",
+                "predicate": {"minecraft:entity_type": "minecraft:firework_rocket"},
+            },
+        }]);
+        Arc::make_mut(&mut tables.stations).enchantments = Arc::new(enchantments);
+        for (id, worn) in [(72, true), (73, false)] {
+            let at = Vec3::new(3.0, 64.0, if worn { 0.5 } else { 2.5 });
+            let mut stand = horizon_client::entities::ArmorStand::new(id, at, 0.0);
+            let mut boots = horizon_client::items::ItemStack::new("minecraft:diamond_boots", 1);
+            boots.data_mut().enchantments = vec![("minecraft:frost_walker".into(), 1)];
+            stand.equipment[horizon_items::equipment::FEET] = worn.then_some(boots);
+            game.armor_stands.push(stand);
+        }
+        let by = Some(crate::game::commands::Target::Player);
+        for id in [72, 73] {
+            let rocket = Some("minecraft:firework_rocket");
+            game.damage_stand_by(id, "minecraft:fireworks", by, rocket);
+        }
+        let left: Vec<u32> = game.armor_stands.iter().map(|a| a.id).collect();
+        assert_eq!(left, [72]);
+    });
+}
+
+/// `dealExplosionDamage` needs a clear line to the feet or the middle.
+#[test]
+#[ignore = "daily"]
+fn a_rocket_blast_spares_the_stand_behind_a_wall() {
+    with_probe(Action::Allow, true, |game, _| {
+        let registry = &game.pack.assets.registry;
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        for y in [64, 65] {
+            game.world.set(2, y, 0, stone).unwrap();
+        }
+        for (id, x, z) in [(72, 3.5, 0.5), (73, 0.5, 2.5)] {
+            let at = Vec3::new(x, 64.0, z);
+            let stand = horizon_client::entities::ArmorStand::new(id, at, 0.0);
+            game.armor_stands.push(stand);
+        }
+        launch(game, 100);
+        game.tick_rockets();
+        assert!(game.rockets.is_empty());
+        let left: Vec<u32> = game.armor_stands.iter().map(|a| a.id).collect();
+        assert_eq!(left, [72]);
+    });
 }

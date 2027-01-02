@@ -146,6 +146,7 @@ fn a_pearl_feels_the_water_its_box_touches() {
     let pw = ProjWorld {
         w: &w,
         targets: &[],
+        owner_tree: None,
         border: None,
     };
     let pearl = |x: f64, y: f64, velocity: Vec3| {

@@ -196,6 +196,9 @@ pub fn hook_tree_near<H: FishingHost + ?Sized>(
         || h.tnts()
             .iter()
             .any(|t| t.id != 0 && t.bounds().intersects(reach) && in_tree((t.id, None)))
+        || h.pickable_hook_targets()
+            .iter()
+            .any(|&(id, b)| b.intersects(reach) && in_tree((id, None)))
 }
 
 /// Runs in the hook's level. `home` is the owner's.
@@ -232,6 +235,8 @@ pub fn retrieve_hook_extracted<H: FishingHost + ?Sized>(
             h.update_cart(i, |c| c.velocity = pulled(c.velocity));
         } else if h.hook_targets().iter().any(|t| t.id == id) {
             h.push_hook_pull(id, Vec3::new(d.x * 0.1, d.y * 0.1, d.z * 0.1));
+        } else {
+            h.update_falling_velocity(id, pulled);
         }
         if let Some((hooked, stack)) = h.hooked_entity_view(id) {
             h.trigger_fishing_rod_hooked(rod, &hooked, stack.as_ref(), &[]);
@@ -620,6 +625,11 @@ pub fn tick_fishing_extracted<H: FishingHost + ?Sized>(host: &mut H, mut h: Hook
                             .iter()
                             .filter(|t| t.id != 0 && !shares_root((t.id, None)))
                             .map(|t| (t.id, t.bounds())),
+                    )
+                    .chain(
+                        host.pickable_hook_targets()
+                            .into_iter()
+                            .filter(|&(id, _)| !shares_root((id, None))),
                     ),
             );
             let impact = match (hit, block_hit) {
@@ -715,7 +725,8 @@ pub fn tick_fishing_extracted<H: FishingHost + ?Sized>(host: &mut H, mut h: Hook
                         .iter()
                         .find(|t| t.id != 0 && t.id == id)
                         .map(|t| (t.position, crate::tnt::PrimedTnt::SIZE))
-                });
+                })
+                .or_else(|| host.pickable_hook_target(id));
             match hooked {
                 Some((at, height)) => h.position = Vec3::new(at.x, at.y + height * 0.8, at.z),
                 None => h.state = State::Flying,

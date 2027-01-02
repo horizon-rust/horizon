@@ -32,7 +32,7 @@ use horizon_client::{
     falling_block,
     items::ItemStack,
     mesher::Vertex,
-    mobs::{anim::Poses, leash::knot_state},
+    mobs::anim::Poses,
     motion::{BubbleColumn, RiddenBoat, bubble_column_at},
 };
 use horizon_core::{
@@ -1536,8 +1536,6 @@ impl Game<'_> {
         {
             return true;
         }
-        // Paintings and cushions are `BlockAttachedEntity`s (pickable), their
-        // boxes as ([f64; 3], [f64; 3]) pairs.
         let tuple_box = |(lo, hi): ([f64; 3], [f64; 3])| {
             Aabb::new(
                 Vec3::new(lo[0], lo[1], lo[2]),
@@ -1545,50 +1543,14 @@ impl Game<'_> {
             )
             .contains(eye)
         };
-        if self.paintings.iter().any(|p| tuple_box(p.bounds()))
-            || self.cushions.iter().any(|c| tuple_box(c.bounds()))
-        {
-            return true;
-        }
-        // `FallingBlockEntity.isPickable` and `Interaction.isPickable`: the
-        // resident ones in `others`, a remote server's in `interactions`
-        // (`spawn_remote_object`).
-        if self.falling.iter().any(|f| f.bounds().contains(eye)) {
-            return true;
-        }
+        // `Interaction.isPickable`: the resident ones in `others`, a remote
+        // server's in `interactions` (`spawn_remote_object`).
         if self
             .others
             .iter()
             .filter_map(|o| o.interaction.as_ref().map(|s| s.bounds(o.position)))
             .any(|b| b.contains(eye))
             || self.interactions.values().any(|i| i.bounds().contains(eye))
-        {
-            return true;
-        }
-        // Leash knots are pickable `BlockAttachedEntity`s too: 0.375 by 0.5
-        // at the knot position (`mobs::leash::knot_state`). They live in
-        // `others` (a remote guest's knot), in `resident_entities.knots`
-        // (natural fence knots) and in `remote_knots` (a remote world's).
-        let knot_box = |p: Vec3| {
-            Aabb::new(
-                Vec3::new(p.x - 0.1875, p.y, p.z - 0.1875),
-                Vec3::new(p.x + 0.1875, p.y + 0.5, p.z + 0.1875),
-            )
-        };
-        if self
-            .others
-            .iter()
-            .filter(|o| o.kind == "minecraft:leash_knot")
-            .any(|o| knot_box(o.position).contains(eye))
-            || self
-                .resident_entities
-                .knots
-                .iter()
-                .any(|k| knot_box(knot_state(k.fence).position).contains(eye))
-            || self
-                .remote_knots
-                .values()
-                .any(|f| knot_box(knot_state(*f).position).contains(eye))
         {
             return true;
         }

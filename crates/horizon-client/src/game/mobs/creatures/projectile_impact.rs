@@ -83,7 +83,7 @@ impl Game<'_> {
         if let Hit::Entity {
             who: Who::Mob(id), ..
         } = hit
-            && (self.projectile_hits_stand(p, id) || self.arrow_hits_frame(p, id))
+            && (self.projectile_hits_stand(p, id) || self.projectile_hits_attached(p, id))
         {
             return Ok(());
         }
@@ -168,28 +168,6 @@ impl Game<'_> {
             ) {
                 return Ok(());
             }
-        }
-        if p.arrow.is_some()
-            && let Hit::Entity {
-                who: Who::Mob(id), ..
-            } = hit
-            && self.item_frames.iter().any(|f| f.id == id)
-        {
-            // AbstractArrow.onHitEntity on an item frame: spent when the
-            // frame took the hit, turned back when a fixed one refused it.
-            let (cause, creative) = self.projectile_source(p.owner, p.guest);
-            let damage_type = horizon_client::health::damage_type(
-                self.projectile_damage_kind(p),
-                cause.is_some(),
-            );
-            let hurt = self.projectile_hurts_frame_from(id, cause, creative, damage_type);
-            let outcome = if hurt {
-                EntityHit::Hurt
-            } else {
-                EntityHit::Refused
-            };
-            self.finish_arrow_hit(p.clone(), outcome);
-            return Ok(());
         }
         if p.arrow.is_some()
             && let Hit::Entity {
@@ -642,6 +620,9 @@ impl Game<'_> {
                         if hurt {
                             self.shot_post_attack(p, who, "minecraft:llama_spit", "minecraft:spit");
                         }
+                    } else {
+                        // LlamaSpit.onHitEntity: 1 damage to a boat or minecart.
+                        self.hurt_vehicle(p, id, 1.0);
                     }
                 }
             },
@@ -672,6 +653,8 @@ impl Game<'_> {
                         }
                         hurt
                     } else {
+                        // ShulkerBullet.onHitEntity: 4 damage to a boat or minecart.
+                        self.hurt_vehicle(p, id, 4.0);
                         false
                     };
                     self.settle_creaking_hurt(id);

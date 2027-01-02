@@ -5,6 +5,8 @@ use super::*;
 pub(crate) struct ProjWorld<'a, 'w> {
     pub(crate) w: &'a MobWorld<'w>,
     pub(crate) targets: &'a [(Who, Aabb)],
+    /// `ProjectileWorld::owner_tree`, from `Game::projectile_owner_tree`.
+    pub(crate) owner_tree: Option<(&'a [Who], &'a [Aabb])>,
     /// The world border's [minX, minZ, maxX, maxZ], which stops the ray as a
     /// block would (`clipIncludingBorder`); None: no border.
     pub(crate) border: Option<[f64; 4]>,
@@ -59,6 +61,9 @@ impl ProjWorld<'_, '_> {
 }
 
 impl ProjectileWorld for ProjWorld<'_, '_> {
+    fn owner_tree(&self) -> Option<(&[Who], &[Aabb])> {
+        self.owner_tree
+    }
     fn below_world_y(&self) -> f64 {
         self.w.world.below_world_y()
     }

@@ -105,6 +105,12 @@ pub trait ProjectileWorld {
         velocity
     }
     fn targets(&self) -> &[(Who, Aabb)];
+    /// The owner's root vehicle with everyone on it, and their boxes: what a projectile that
+    /// has not left its owner can't hit. None: a world that knows no vehicles, where the
+    /// owner alone counts.
+    fn owner_tree(&self) -> Option<(&[Who], &[Aabb])> {
+        None
+    }
     /// `Level.getMinY() - 64` (`Entity.checkBelowWorld`); the Overworld's
     /// unless the world says otherwise.
     fn below_world_y(&self) -> f64 {

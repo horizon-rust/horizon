@@ -1,0 +1,12 @@
+# What projectiles and firework rockets strike besides mobs and players
+# (`Projectile.canHitEntity`), and what they do to it, using prepared vanilla resources.
+horizon-client game::creatures::frame_projectile_tests::a_snowball_and_a_wind_charge_hurt_frames lib daily resources
+horizon-client game::creatures::frame_projectile_tests::a_snowball_thrown_down_spares_only_the_throwers_own_cushion lib daily resources
+horizon-client game::creatures::frame_projectile_tests::a_thrown_trident_hits_frames_and_paintings lib daily resources
+horizon-client game::creatures::frame_projectile_tests::an_arrow_bounces_off_a_falling_block lib daily resources
+horizon-client game::creatures::frame_projectile_tests::an_arrow_breaks_paintings_cushions_and_leash_knots lib daily resources
+horizon-client game::creatures::frame_projectile_tests::llama_spit_and_shulker_bullets_hurt_boats lib daily resources
+horizon-client game::fireworks::impact::tests::a_rocket_blast_spares_the_stand_behind_a_wall lib daily resources
+horizon-client game::fireworks::impact::tests::a_rocket_goes_off_on_boats_and_stands_and_its_blast_breaks_the_stand lib daily resources
+horizon-client game::fireworks::impact::tests::a_stand_immune_to_rockets_stays_when_a_player_shoots_one lib daily resources
+horizon-client game::fishing::root_vehicle_tests::a_flying_hook_catches_an_item_frame_and_a_falling_block lib daily resources

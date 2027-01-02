@@ -3,6 +3,7 @@ use super::*;
 /// A world with one target and no block: the tick's hit search alone.
 struct OneTarget {
     targets: Vec<(Who, Aabb)>,
+    tree: Option<(Vec<Who>, Vec<Aabb>)>,
 }
 impl ProjectileWorld for OneTarget {
     fn clip(&self, _: Vec3, _: Vec3) -> Option<(Vec3, [i32; 3], [i32; 3])> {
@@ -13,6 +14,9 @@ impl ProjectileWorld for OneTarget {
     }
     fn targets(&self) -> &[(Who, Aabb)] {
         &self.targets
+    }
+    fn owner_tree(&self) -> Option<(&[Who], &[Aabb])> {
+        self.tree.as_ref().map(|(who, boxes)| (&**who, &**boxes))
     }
 }
 fn at(x: f64) -> Aabb {
@@ -72,6 +76,7 @@ fn a_non_arrow_projectile_hits_an_ally_of_its_shooter() {
     // teammate of the player who threw it.
     let world = OneTarget {
         targets: vec![(Who::Mob(7), at(0.4))],
+        tree: None,
     };
     let mut p = projectile(ProjectileKind::Snowball, Some(Who::Player));
     assert!(
@@ -84,4 +89,29 @@ fn a_non_arrow_projectile_hits_an_ally_of_its_shooter() {
         ),
         "the ally is hit"
     );
+}
+/// `Projectile.canHitEntity` and `isOutsideOwnerCollisionRange`: the owner's vehicle
+/// is refused, and keeps the projectile from leaving, until its box is out of reach.
+#[test]
+fn a_projectile_passes_its_owners_vehicle_until_it_has_left_it() {
+    let mut world = OneTarget {
+        targets: vec![(Who::Mob(7), at(0.4))],
+        tree: Some((vec![Who::Mob(7), Who::Player], vec![at(0.4)])),
+    };
+    let mut p = projectile(ProjectileKind::Snowball, Some(Who::Player));
+    assert_eq!(p.tick(&world).1, Hit::None);
+    assert!(!p.left_owner, "the vehicle is within a block");
+    // The same vehicle, far behind the snowball and again in its way.
+    world.tree = Some((vec![Who::Mob(7), Who::Player], vec![at(-20.0)]));
+    world.targets.clear();
+    assert_eq!(p.tick(&world).1, Hit::None);
+    assert!(p.left_owner);
+    world.targets = vec![(Who::Mob(7), at(2.6))];
+    assert!(matches!(
+        p.tick(&world).1,
+        Hit::Entity {
+            who: Who::Mob(7),
+            ..
+        }
+    ));
 }

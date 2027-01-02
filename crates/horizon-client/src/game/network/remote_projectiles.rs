@@ -918,6 +918,7 @@ impl Game<'_> {
             let world = super::creatures::ProjWorld {
                 w: &w,
                 targets: &[],
+                owner_tree: None,
                 border: Some(self.border.bounds()),
             };
             projectiles.for_each_mut(|p| match p.kind {

@@ -639,8 +639,8 @@ impl Projectile {
         )
     }
     /// Projectile.checkLeftOwner: the owner is left once this projectile's box at the given
-    /// position, widened along its motion and inflated by one block, meets no box of its owner
-    /// (here the target box of the owner or of its vehicle). Vanilla runs it in Projectile.tick
+    /// position, widened along its motion and inflated by one block, meets no box of its owner's
+    /// vehicle tree (`ProjectileWorld::owner_tree`). Vanilla runs it in Projectile.tick
     /// after the move, so it governs the next tick's search; a shulker bullet's and a llama's spit's
     /// runs before theirs.
     fn refresh_left_owner(&mut self, w: &impl ProjectileWorld, at: Vec3) {
@@ -651,16 +651,18 @@ impl Projectile {
             self.left_owner = true;
             return;
         };
-        let owner_box = w
-            .targets()
-            .iter()
-            .find(|(who, _)| *who == owner)
-            .map(|(_, b)| *b);
         let expanded = self
             .bounds_at(at)
             .expand_towards(self.velocity)
             .inflate(Vec3::new(1.0, 1.0, 1.0));
-        self.left_owner = owner_box.is_none_or(|b| !expanded.intersects(b));
+        let near = match w.owner_tree() {
+            Some((_, boxes)) => boxes.iter().any(|b| expanded.intersects(*b)),
+            None => {
+                let listed = w.targets().iter().find(|(who, _)| *who == owner);
+                listed.is_some_and(|(_, b)| expanded.intersects(*b))
+            }
+        };
+        self.left_owner = !near;
     }
     /// The collision target of the owner, independent of living damage credit.
     pub fn collision_owner(&self) -> Option<Who> {

@@ -172,6 +172,39 @@ impl FishingHost for Game<'_> {
     fn tnt_mut_find(&mut self, id: u32) -> Option<&mut super::tnt::PrimedTnt> {
         self.tnts.iter_mut().find(|t| t.id != 0 && t.id == id)
     }
+    fn pickable_hook_targets(&self) -> Vec<(u32, Aabb)> {
+        let mut targets = self.attached_and_falling_boxes();
+        targets.extend(self.crystals.iter().map(|c| (c.id, c.bounds())));
+        for d in self.dragon.iter().filter(|d| d.alive()) {
+            targets.extend((d.id + 1..).zip(d.part_boxes()));
+        }
+        targets.retain(|&(id, _)| id != 0);
+        targets
+    }
+    fn pickable_hook_target(&self, id: u32) -> Option<(Vec3, f64)> {
+        // `HangingEntity.recalculateBoundingBox`: one stands at the centre of its box.
+        let center = |(lo, hi): ([f64; 3], [f64; 3])| {
+            let [x, y, z] = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+            Vec3::new(x, y, z)
+        };
+        if let Some(f) = self.item_frames.iter().find(|f| f.id == id) {
+            return Some((center(f.bounds()), f64::from(f.dims()[1])));
+        }
+        if let Some(p) = self.paintings.iter().find(|p| p.id == id) {
+            return Some((center(p.bounds()), f64::from(p.dims()[1])));
+        }
+        let (_, b) = self
+            .pickable_hook_targets()
+            .into_iter()
+            .find(|&(target, _)| target == id)?;
+        let at = b.bottom_center();
+        Some((at, b.max_position().y - at.y))
+    }
+    fn update_falling_velocity(&mut self, id: u32, f: impl FnOnce(Vec3) -> Vec3) {
+        if let Some(i) = self.falling.iter().position(|b| b.id == id) {
+            self.falling.update(i, |b| b.velocity = f(b.velocity));
+        }
+    }
     fn hook_targets(&self) -> &[HookTarget] {
         &self.creatures.hook_targets
     }
@@ -656,9 +689,11 @@ impl Game<'_> {
             Target::Stand(id)
         } else if self.carts.iter().any(|c| c.id == id) {
             Target::Cart(id)
-        } else {
-            let t = self.creatures.hook_targets.iter().find(|t| t.id == id)?;
+        } else if let Some(t) = self.creatures.hook_targets.iter().find(|t| t.id == id) {
             Target::Guest(t.conn?)
+        } else {
+            self.level_entity(id as i32)
+                .or_else(|| self.level_dragon_part(id))?
         };
         Some((self.entity_view_of(target), None))
     }

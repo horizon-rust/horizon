@@ -825,6 +825,17 @@ impl Game<'_> {
         damage_type: &str,
         causing: Option<super::commands::Target>,
     ) -> bool {
+        self.damage_stand_by(id, damage_type, causing, None)
+    }
+    /// [`Self::command_damage_stand`] by the entity type `direct` (`getDirectEntity`: the
+    /// projectile) that `causing` shot; `None` when `causing` hits it itself.
+    pub(super) fn damage_stand_by(
+        &mut self,
+        id: u32,
+        damage_type: &str,
+        causing: Option<super::commands::Target>,
+        direct: Option<&str>,
+    ) -> bool {
         use super::commands::Target;
         let Some(i) = self.armor_stands.iter().position(|a| a.id == id) else {
             return false;
@@ -861,7 +872,7 @@ impl Game<'_> {
         if (invulnerable && !creative)
             || a.invisible
             || a.marker
-            || self.stand_immune_to_damage(i, damage_type, causing)
+            || self.stand_immune_to(i, damage_type, causing, direct)
         {
             return false;
         }
@@ -944,6 +955,17 @@ impl Game<'_> {
         damage_type: &str,
         causing: Option<super::commands::Target>,
     ) -> bool {
+        self.stand_immune_to(i, damage_type, causing, None)
+    }
+    /// [`Self::stand_immune_to_damage`] for a hit by the entity type `direct`, `causing`'s
+    /// projectile.
+    fn stand_immune_to(
+        &mut self,
+        i: usize,
+        damage_type: &str,
+        causing: Option<super::commands::Target>,
+        direct: Option<&str>,
+    ) -> bool {
         use super::commands::Target;
         let mut checks = Vec::new();
         let equipment = &self.armor_stands[i].equipment;
@@ -989,10 +1011,10 @@ impl Game<'_> {
         let ctx = horizon_client::enchant::EffectContext {
             items: Some(world_items!(self)),
             damage_type: Some(&canonical),
-            is_direct: attacker.is_some(),
+            is_direct: attacker.is_some() && direct.is_none(),
             this: Some("minecraft:armor_stand"),
             attacker: attacker.as_deref(),
-            direct_attacker: attacker.as_deref(),
+            direct_attacker: direct.or(attacker.as_deref()),
             // `Enchantment.damageContext`: ORIGIN is the stand's position.
             origin: place.origin,
             place: Some(&place),

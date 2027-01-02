@@ -489,9 +489,11 @@ impl Game<'_> {
         let border = Some(self.border.bounds());
         let (keep, hit) = {
             let w = self.mob_world_base(&[]);
+            let (who, boxes) = self.projectile_owner_tree(&again, &targets);
             again.tick(&super::creatures::ProjWorld {
                 w: &w,
                 targets: &targets,
+                owner_tree: Some((&who, &boxes)),
                 border,
             })
         };

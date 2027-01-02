@@ -792,6 +792,13 @@ pub trait FishingHost {
     fn update_cart(&mut self, index: usize, f: impl FnOnce(&mut Minecart));
     fn tnts(&self) -> &[PrimedTnt];
     fn tnt_mut_find(&mut self, id: u32) -> Option<&mut PrimedTnt>;
+    /// The other pickable entities a hook can catch, with their boxes: what hangs on or lies on a
+    /// block, falling blocks, End crystals and the dragon's parts.
+    fn pickable_hook_targets(&self) -> Vec<(u32, Aabb)>;
+    /// The position and the height of the `pickable_hook_targets` entity `id`.
+    fn pickable_hook_target(&self, id: u32) -> Option<(Vec3, f64)>;
+    /// Changes the velocity of the falling block `id`, if it is one.
+    fn update_falling_velocity(&mut self, id: u32, f: impl FnOnce(Vec3) -> Vec3);
     fn hook_targets(&self) -> &[HookTarget];
     fn push_hook_pull(&mut self, id: u32, delta: Vec3);
     fn persist_raw(&self, id: u32) -> Option<&Tag>;

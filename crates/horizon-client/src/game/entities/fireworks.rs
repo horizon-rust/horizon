@@ -612,6 +612,7 @@ impl Game<'_> {
     }
     /// `FireworkRocketEntity.explode` and `dealExplosionDamage`.
     fn explode_rocket(&mut self, r: &Rocket) {
+        use super::commands::Target;
         let at = [r.position.x, r.position.y, r.position.z];
         // FireworkRocketEntity.explode broadcasts before discard. Send now:
         // tick_lan removes missing tracked entities before flushing effects.
@@ -688,27 +689,28 @@ impl Game<'_> {
             for conn in guests {
                 self.as_guest(conn, |g| hit_player(g, false));
             }
-            let hits: Vec<(u32, f32)> = {
+            let (hits, stands): (Vec<(u32, f32)>, Vec<u32>) = {
                 let world = self.mob_world_base(&[]);
-                self.mobs
+                // Line of sight to the feet or the middle of the entity.
+                let sees = |at: Vec3, height: f64| {
+                    let d2 =
+                        (at.x - from.x).powi(2) + (at.y - from.y).powi(2) + (at.z - from.z).powi(2);
+                    d2 <= 25.0
+                        && (0..2).any(|step| {
+                            let to = Vec3::new(at.x, at.y + height * 0.5 * f64::from(step), at.z);
+                            world.clear_between(from, to, false)
+                        })
+                };
+                let hits = self
+                    .mobs
                     .iter()
-                    .filter_map(|m| {
-                        let d2 = (m.position.x - from.x).powi(2)
-                            + (m.position.y - from.y).powi(2)
-                            + (m.position.z - from.z).powi(2);
-                        // Line of sight to the feet or the middle of the mob.
-                        let sees = d2 <= 25.0
-                            && (0..2).any(|step| {
-                                let to = Vec3::new(
-                                    m.position.x,
-                                    m.position.y + f64::from(m.height()) * 0.5 * f64::from(step),
-                                    m.position.z,
-                                );
-                                world.clear_between(from, to, false)
-                            });
-                        sees.then(|| (m.id, blast_damage(damage, from, m.position)))
-                    })
-                    .collect()
+                    .filter(|m| sees(m.position, f64::from(m.height())))
+                    .map(|m| (m.id, blast_damage(damage, from, m.position)));
+                let stands = self.armor_stands.iter().filter(|a| {
+                    let b = a.bounds();
+                    sees(a.position, b.max_position().y - b.min_position().y)
+                });
+                (hits.collect(), stands.map(|a| a.id).collect())
             };
             // damageSources().fireworks(this, getOwner()): a guest's rocket
             // hurts as theirs, and the mobs it hit answer to them.
@@ -735,6 +737,18 @@ impl Game<'_> {
                 }
             } else {
                 self.rocket_hurt_mobs(r.id, &hits, owner, at);
+            }
+            // An armour stand is a living entity too, and `fireworks` is an
+            // explosion (`ArmorStand.hurtServer`).
+            let causing = match owner {
+                Some(Who::Mob(id)) => Some(Target::Mob(id)),
+                _ => self
+                    .rocket_player(r)
+                    .map(|conn| conn.map_or(Target::Player, Target::Guest)),
+            };
+            for id in stands {
+                let rocket = Some("minecraft:firework_rocket");
+                self.damage_stand_by(id, "minecraft:fireworks", causing, rocket);
             }
             // The dragon is a living entity of its own, not one of `mobs`.
             let reach = r.bounds().inflate(Vec3::new(5.0, 5.0, 5.0));
@@ -834,7 +848,8 @@ impl Game<'_> {
         Some(Who::Mob(g.entity_id as u32))
     }
     /// What a rocket can hit (`Projectile.canHitEntity`): living mobs, the
-    /// dragon's parts and crystals, the player and the guests.
+    /// dragon's parts and crystals, the player and the guests, and the other
+    /// pickable entities (`pickable_object_targets`).
     fn rocket_targets(&self) -> Vec<(Who, Aabb)> {
         let mut targets: Vec<(Who, Aabb)> = self
             .mobs
@@ -853,6 +868,7 @@ impl Game<'_> {
                 .into_iter()
                 .map(|(id, b)| (Who::Mob(id), b)),
         );
+        targets.extend(self.pickable_object_targets());
         targets.extend(self.lan_projectile_targets());
         targets
     }
@@ -873,6 +889,7 @@ impl Game<'_> {
         let block = (super::creatures::ProjWorld {
             w: &w,
             targets: &[],
+            owner_tree: None,
             border: Some(self.border.bounds()),
         })
         .clip_falling(from, to, r.fall_distance)

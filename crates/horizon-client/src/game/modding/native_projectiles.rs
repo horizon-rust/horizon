@@ -536,9 +536,11 @@ impl Game<'_> {
             }
         } else {
             let w = self.mob_world_base(&[]);
+            let (who, boxes) = self.projectile_owner_tree(&p, &targets);
             p.tick_through(&ProjWorld {
                 w: &w,
                 targets: &targets,
+                owner_tree: Some((&who, &boxes)),
                 border: Some(self.border.bounds()),
             })
         };

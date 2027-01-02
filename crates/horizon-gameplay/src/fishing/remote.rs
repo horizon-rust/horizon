@@ -317,6 +317,7 @@ pub fn client_hook_step<H: FishingHost + ?Sized>(
                             .find(|i| i.id == id)
                             .map(|i| (i.position, horizon_client::entities::ItemEntity::WIDTH))
                     })
+                    .or_else(|| h.pickable_hook_target(id))
             };
             return match hooked {
                 Some((at, height)) => {

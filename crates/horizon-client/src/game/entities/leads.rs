@@ -12,7 +12,10 @@ use horizon_client::{
     mobs::leash::{self, Holder, Pending},
     pose::Pose,
 };
-use horizon_core::nbt::Tag;
+use horizon_core::{
+    geometry::{Aabb, Vec3},
+    nbt::Tag,
+};
 use mod_api::LootDrops;
 
 /// Natural fence knot: the fence is its authoritative position, not a render cache.
@@ -495,7 +498,7 @@ impl Game<'_> {
         let summoned = self.others.iter().filter(|o| o.knot_check.is_some());
         summoned.map(|o| (o.id, o.position.components().map(|v| v.floor() as i32)))
     }
-    /// `Leashable.tickLeash`: the leads on the summoned knot `id`, which was just killed or
+    /// `Leashable.tickLeash`: the leads on the knot `id`, which was just killed or
     /// discarded, fall, or are gone without the `entity_drops` rule.
     pub(super) fn summoned_knot_removed(&mut self, id: u32) {
         let Some(fence) = self
@@ -1328,6 +1331,47 @@ impl Game<'_> {
             self.swing_arm();
         }
         attached
+    }
+    /// The level's leash knots, a lead's own, the summoned ones and a server's, with their
+    /// boxes (`LeashFenceKnotEntity.recalculateBoundingBox`).
+    pub(super) fn knot_boxes(&self) -> impl Iterator<Item = (u32, Aabb)> + '_ {
+        let fence = |fence: [i32; 3]| leash::knot_state(fence).position;
+        let natural = self.resident_entities.knots.iter();
+        let listed = self.others.iter();
+        natural
+            .map(move |k| (k.id, fence(k.fence)))
+            .chain(
+                listed
+                    .filter(|o| o.kind == "minecraft:leash_knot")
+                    .map(|o| (o.id, o.position)),
+            )
+            .chain(
+                self.remote_knots
+                    .iter()
+                    .map(move |(&id, &at)| (id, fence(at))),
+            )
+            .map(|(id, p)| {
+                let bounds = Aabb::new(
+                    Vec3::new(p.x - 0.1875, p.y, p.z - 0.1875),
+                    Vec3::new(p.x + 0.1875, p.y + 0.5, p.z + 0.1875),
+                );
+                (id, bounds)
+            })
+    }
+    /// `BlockAttachedEntity.hurtServer` killing the leash knot `id`, a lead's own or a summoned
+    /// one: `kill` (the `entity_die` event), then `LeashFenceKnotEntity.dropItem` (its sound).
+    /// Its leads fall.
+    pub(super) fn break_knot_by(&mut self, id: u32, source: Option<Target>) {
+        let Some((_, bounds)) = self.knot_boxes().find(|(knot, _)| *knot == id) else {
+            return;
+        };
+        let at = bounds.bottom_center().components();
+        self.resident_entities.knots.retain(|knot| knot.id != id);
+        self.others.retain(|o| o.id != id);
+        self.entity_killed_event_by(at, source);
+        self.lead_sound("untied", at);
+        self.summoned_knot_removed(id);
+        self.forget_destroyed_entity(id);
     }
     /// Adds the fences of the level's knots that no drawn lead hangs on.
     fn add_loose_knots(&self, knots: &mut Vec<[i32; 3]>) {

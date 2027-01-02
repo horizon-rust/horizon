@@ -524,9 +524,34 @@ impl Game<'_> {
         self.hit_frame_from(i, with_frame, causing, creative)
     }
 
-    /// `BlockAttachedEntity.hurtServer` from `/damage` for a painting:
+    /// `BlockAttachedEntity.hurtServer` for a leash knot: any damage kills it.
+    pub(in crate::game) fn hurt_knot(
+        &mut self,
+        id: u32,
+        damage_type: &str,
+        causing: Option<Target>,
+    ) -> bool {
+        let (creative, _) = self.causing_abilities(causing);
+        let Some(kind) = self.hanging_damage_type(id, damage_type, creative) else {
+            return false;
+        };
+        // A knot tied in the level has no saved tag: a mod's `Invulnerable` is on the knot itself.
+        let natural = self.resident_entities.knots.iter().find(|k| k.id == id);
+        let damage = &self.health_resources.damage;
+        if (natural.is_some_and(|k| k.base.invulnerable)
+            && !creative
+            && !damage.in_tag(kind, "minecraft:bypasses_invulnerability"))
+            || self.mob_griefing_refuses(causing)
+        {
+            return false;
+        }
+        self.break_knot_by(id, causing);
+        true
+    }
+
+    /// `BlockAttachedEntity.hurtServer` from `/damage` or a projectile for a painting:
     /// `Painting.hurtServer` kills it, then `dropItem` drops it.
-    fn command_damage_painting(
+    pub(in crate::game) fn command_damage_painting(
         &mut self,
         id: u32,
         damage_type: &str,
@@ -549,7 +574,7 @@ impl Game<'_> {
 
     /// `Cushion.hurtServer`: refused for a causing player who may not build or
     /// may not interact there, else `BlockAttachedEntity.hurtServer`.
-    fn command_damage_cushion(
+    pub(in crate::game) fn command_damage_cushion(
         &mut self,
         id: u32,
         damage_type: &str,

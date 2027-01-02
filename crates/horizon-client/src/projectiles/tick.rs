@@ -488,8 +488,11 @@ impl Projectile {
         self.arrow.is_none() || can_harm_player(self.owner, who)
     }
     /// `Projectile.canHitEntity` alone, for a non-arrow projectile's search.
-    pub(super) fn target_allowed(&self, who: Who) -> bool {
-        self.can_hit_entity(who, |_, _| true)
+    pub(super) fn target_allowed(&self, w: &impl ProjectileWorld, who: Who) -> bool {
+        match w.owner_tree() {
+            Some((tree, _)) => self.left_owner || !tree.contains(&who),
+            None => self.can_hit_entity(who, |_, _| true),
+        }
     }
     pub(super) fn tick_inner(
         &mut self,
@@ -596,7 +599,7 @@ impl Projectile {
         let margin = self.hit_margin();
         let mut best: Option<(Who, Vec3, f64)> = None;
         for (who, b) in w.targets() {
-            if !self.target_allowed(*who) {
+            if !self.target_allowed(w, *who) {
                 continue;
             }
             let inflated = b.inflate(Vec3::new(margin, margin, margin));

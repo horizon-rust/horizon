@@ -1,6 +1,7 @@
 //! What a projectile can strike: the mobs, the player, the dragon's parts and
 //! End crystals, and the entities that are pickable (boats, minecarts, primed
-//! TNT, item frames, armor stands), with the hits on frames and stands.
+//! TNT, falling blocks, armor stands and what hangs on or lies on a block: item
+//! frames, paintings, cushions, leash knots), with the hits on the last two groups.
 use super::super::Game;
 use super::super::commands::Target;
 use horizon_client::arrows::EntityHit;
@@ -9,9 +10,31 @@ use horizon_client::projectiles::{Projectile, ProjectileKind};
 use horizon_core::geometry::{Aabb, Vec3};
 
 impl Game<'_> {
-    /// The boats, minecarts, primed TNT, item frames and armor stands a
-    /// projectile can strike (`VehicleEntity.isPickable`, `PrimedTnt.isPickable`,
-    /// `BlockAttachedEntity.isPickable`, `ArmorStand.isPickable`: not a marker).
+    /// The item frames, paintings, cushions and leash knots
+    /// (`BlockAttachedEntity.isPickable`) and the falling blocks
+    /// (`FallingBlockEntity.isPickable`), with their boxes.
+    pub(in crate::game) fn attached_and_falling_boxes(&self) -> Vec<(u32, Aabb)> {
+        let extents = |(lo, hi): ([f64; 3], [f64; 3])| {
+            Aabb::new(
+                Vec3::new(lo[0], lo[1], lo[2]),
+                Vec3::new(hi[0], hi[1], hi[2]),
+            )
+        };
+        let frames = self.item_frames.iter().map(|f| (f.id, f.bounds()));
+        let paintings = self.paintings.iter().map(|p| (p.id, p.bounds()));
+        let cushions = self.cushions.iter().map(|c| (c.id, c.bounds()));
+        frames
+            .chain(paintings)
+            .chain(cushions)
+            .map(|(id, bounds)| (id, extents(bounds)))
+            .chain(self.knot_boxes())
+            .chain(self.falling.iter().map(|f| (f.id, f.bounds())))
+            .collect()
+    }
+    /// The boats, minecarts, primed TNT, armor stands, falling blocks and
+    /// block-attached entities a projectile can strike
+    /// (`VehicleEntity.isPickable`, `PrimedTnt.isPickable`,
+    /// `ArmorStand.isPickable`: not a marker, `attached_and_falling_boxes`).
     /// A stand without gravity has `noPhysics` (`ArmorStand.hasPhysics`), which
     /// only hurting projectiles skip (`drop_no_physics_stands`).
     pub(in crate::game) fn pickable_object_targets(&self) -> Vec<(Who, Aabb)> {
@@ -22,16 +45,8 @@ impl Game<'_> {
             .collect();
         targets.extend(self.carts.iter().map(|c| (Who::Mob(c.id), c.bounds())));
         targets.extend(self.tnts.iter().map(|t| (Who::Mob(t.id), t.bounds())));
-        targets.extend(self.item_frames.iter().map(|f| {
-            let (lo, hi) = f.bounds();
-            (
-                Who::Mob(f.id),
-                Aabb::new(
-                    Vec3::new(lo[0], lo[1], lo[2]),
-                    Vec3::new(hi[0], hi[1], hi[2]),
-                ),
-            )
-        }));
+        let attached = self.attached_and_falling_boxes();
+        targets.extend(attached.into_iter().map(|(id, b)| (Who::Mob(id), b)));
         targets.extend(
             self.armor_stands
                 .iter()
@@ -82,37 +97,21 @@ impl Game<'_> {
         if !self.armor_stands.iter().any(|a| a.id == id) {
             return false;
         }
-        let damage_type = match p.kind {
-            ProjectileKind::Arrow { .. } => "minecraft:arrow",
-            ProjectileKind::Trident { .. } => "minecraft:trident",
-            // `DamageSources.fireball`: `unattributed_fireball` without an owner.
-            ProjectileKind::SmallFireball | ProjectileKind::LargeFireball { .. } => {
-                if p.owner.is_some() {
-                    "minecraft:fireball"
-                } else {
-                    "minecraft:unattributed_fireball"
-                }
-            }
-            ProjectileKind::WitherSkull { .. } => "minecraft:wither_skull",
-            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => {
-                "minecraft:wind_charge"
-            }
-            // `ThrowableProjectile`s hurt with `thrown`, which a stand refuses.
-            _ => "minecraft:thrown",
-        };
+        let damage_type = direct_damage_type(p);
         let causing = match p.owner {
             Some(Who::Player) => Some(Target::Player),
             Some(Who::Mob(owner)) => Some(Target::Mob(owner)),
             None => None,
         };
         if p.arrow.is_none() {
-            self.command_damage_stand(id, damage_type, causing);
+            self.damage_stand_by(id, damage_type, causing, Some(p.entity_type()));
             return false;
         }
         // AbstractArrow.onHitEntity rolls the arrow's damage (its crit) first.
         let mut arrow = p.clone();
         self.shot_damage(&mut arrow, Some("minecraft:armor_stand"), Who::Mob(id));
-        let outcome = if self.command_damage_stand(id, damage_type, causing) {
+        let shot = Some(p.entity_type());
+        let outcome = if self.damage_stand_by(id, damage_type, causing, shot) {
             EntityHit::Hurt
         } else {
             EntityHit::Refused
@@ -120,18 +119,22 @@ impl Game<'_> {
         self.finish_arrow_hit(arrow, outcome);
         true
     }
-    /// AbstractArrow.onHitEntity on item frame `id`: spent when the frame took
-    /// the hit, turned back when a fixed one refused it (true). Not an arrow's
-    /// hit on a frame: false.
-    pub(in crate::game) fn arrow_hits_frame(&mut self, p: &Projectile, id: u32) -> bool {
-        if p.arrow.is_none() || !self.item_frames.iter().any(|f| f.id == id) {
+    /// A projectile's hit on the item frame, painting, cushion or leash knot `id`:
+    /// `BlockAttachedEntity.hurtServer`, which any damage reaches, 0 included. An
+    /// arrow is then spent, or turned back when it was refused (true). Any other
+    /// projectile goes on to its own hit (false): a break, a burst, an explosion.
+    /// Not such an entity: false.
+    pub(in crate::game) fn projectile_hits_attached(&mut self, p: &Projectile, id: u32) -> bool {
+        if !hurts_what_it_hits(p) {
             return false;
         }
         let source = super::super::nonliving_hurt::projectile_by(p);
-        let creative = self.creative_source_of(source);
-        let damage_type =
-            horizon_client::health::damage_type(self.projectile_damage_kind(p), source.is_some());
-        let hurt = self.projectile_hurts_frame_from(id, source, creative, damage_type);
+        let Some(hurt) = self.hurt_attached(id, source, direct_damage_type(p)) else {
+            return false;
+        };
+        if p.arrow.is_none() {
+            return false;
+        }
         let outcome = if hurt {
             EntityHit::Hurt
         } else {
@@ -139,6 +142,36 @@ impl Game<'_> {
         };
         self.finish_arrow_hit(p.clone(), outcome);
         true
+    }
+    /// Whether `id` is an item frame, painting, cushion or leash knot.
+    pub(in crate::game) fn is_attached(&self, id: u32) -> bool {
+        self.item_frames.iter().any(|f| f.id == id)
+            || self.paintings.iter().any(|p| p.id == id)
+            || self.cushions.iter().any(|c| c.id == id)
+            || self.knot_boxes().any(|(knot, _)| knot == id)
+    }
+    /// `hurtServer` of the item frame, painting, cushion or leash knot `id` for a
+    /// projectile's hit: whether it took the hit, or `None` when `id` is none of them.
+    pub(in crate::game) fn hurt_attached(
+        &mut self,
+        id: u32,
+        source: Option<Target>,
+        damage_type: &str,
+    ) -> Option<bool> {
+        if self.item_frames.iter().any(|f| f.id == id) {
+            let (creative, _) = self.causing_abilities(source);
+            return Some(self.projectile_hurts_frame_from(id, source, creative, damage_type));
+        }
+        if self.paintings.iter().any(|p| p.id == id) {
+            return Some(self.command_damage_painting(id, damage_type, source));
+        }
+        if self.cushions.iter().any(|c| c.id == id) {
+            return Some(self.command_damage_cushion(id, damage_type, source));
+        }
+        if self.knot_boxes().any(|(knot, _)| knot == id) {
+            return Some(self.hurt_knot(id, damage_type, source));
+        }
+        None
     }
     /// What a projectile can hit: the mobs, the player, the dragon's parts and
     /// the End crystals (under reserved ids, game/dragon.rs), and the vehicles
@@ -161,8 +194,8 @@ impl Game<'_> {
                 .into_iter()
                 .map(|(id, b)| (Who::Mob(id), b)),
         );
-        // Boats, minecarts, primed TNT, item frames and armor stands are
-        // pickable for every projectile, so every kind shares this one list.
+        // These are pickable for every projectile, so every kind shares this
+        // one list.
         targets.extend(self.pickable_object_targets());
         targets
     }
@@ -177,6 +210,10 @@ impl Game<'_> {
             carts: self.carts.stamp(),
             tnts: self.tnts.stamp(),
             item_frames: self.item_frames.stamp(),
+            paintings: self.paintings.stamp(),
+            cushions: self.cushions.stamp(),
+            knots: self.knot_boxes().collect(),
+            falling: self.falling.stamp(),
             armor_stands: self.armor_stands.stamp(),
             player: self
                 .player_view()
@@ -203,6 +240,45 @@ impl Game<'_> {
     }
 }
 
+/// The damage type of a projectile's direct hit (`onHitEntity`).
+pub(in crate::game) fn direct_damage_type(p: &Projectile) -> &'static str {
+    match p.kind {
+        ProjectileKind::Arrow { .. } => "minecraft:arrow",
+        ProjectileKind::Trident { .. } => "minecraft:trident",
+        // `DamageSources.fireball`: `unattributed_fireball` without an owner.
+        ProjectileKind::SmallFireball | ProjectileKind::LargeFireball { .. } => {
+            if p.owner.is_some() {
+                "minecraft:fireball"
+            } else {
+                "minecraft:unattributed_fireball"
+            }
+        }
+        // `WitherSkull.onHitEntity`: `magic` without an owner.
+        ProjectileKind::WitherSkull { .. } if p.owner.is_none() => "minecraft:magic",
+        ProjectileKind::WitherSkull { .. } => "minecraft:wither_skull",
+        ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => "minecraft:wind_charge",
+        ProjectileKind::LlamaSpit => "minecraft:spit",
+        ProjectileKind::ShulkerBullet { .. } => "minecraft:mob_projectile",
+        // `ThrowableItemProjectile`s hurt with `thrown`.
+        _ => "minecraft:thrown",
+    }
+}
+
+/// Whether the projectile's `onHitEntity` calls `hurtServer` on what it struck. A
+/// potion, a bottle and a dragon fireball only burst, and `LlamaSpit` needs its owner.
+/// A large fireball and a wither skull hurt it in `direct_hit_breaks`, before they explode.
+fn hurts_what_it_hits(p: &Projectile) -> bool {
+    match p.kind {
+        ProjectileKind::Potion(..)
+        | ProjectileKind::ExperienceBottle
+        | ProjectileKind::DragonFireball
+        | ProjectileKind::LargeFireball { .. }
+        | ProjectileKind::WitherSkull { .. } => false,
+        ProjectileKind::LlamaSpit => p.owner.is_some(),
+        _ => true,
+    }
+}
+
 /// Snapshot of projectile target sources' write stamps and live bounds.
 #[derive(PartialEq)]
 pub(in crate::game) struct ProjectileTargetStamp {
@@ -211,6 +287,10 @@ pub(in crate::game) struct ProjectileTargetStamp {
     carts: horizon_client::join_seq::ListStamp,
     tnts: horizon_client::join_seq::ListStamp,
     item_frames: horizon_client::join_seq::ListStamp,
+    paintings: horizon_client::join_seq::ListStamp,
+    cushions: horizon_client::join_seq::ListStamp,
+    knots: Vec<(u32, Aabb)>,
+    falling: horizon_client::join_seq::ListStamp,
     armor_stands: horizon_client::join_seq::ListStamp,
     player: Option<Aabb>,
     special: Vec<(u32, Aabb)>,
