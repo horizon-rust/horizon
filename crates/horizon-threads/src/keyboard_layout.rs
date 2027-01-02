@@ -83,21 +83,54 @@ pub fn probe_keyboard_layout() -> Option<Vec<(&'static str, String)>> {
 mod windows {
     use super::LAYOUT_KEYS;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyboardLayout, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW,
+        GetKeyboardLayout, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, ToUnicodeEx,
     };
+
+    /// `ToUnicodeEx` flag (Windows 10 1607+): do not change keyboard state
+    /// (preserves any pending dead-key state).
+    const TO_UNICODE_NO_STATE_CHANGE: u32 = 1 << 2;
 
     pub(super) fn probe() -> Option<Vec<(&'static str, String)>> {
         // SAFETY: `GetKeyboardLayout(0)` queries the calling thread's active
-        // keyboard layout handle, and `MapVirtualKeyExW` is a stateless lookup.
+        // keyboard layout handle; `MapVirtualKeyExW` and `ToUnicodeEx` with
+        // `TO_UNICODE_NO_STATE_CHANGE` are stateless lookups.
         let hkl = unsafe { GetKeyboardLayout(0) };
+        let empty_state = [0u8; 256];
         let mut out = Vec::with_capacity(LAYOUT_KEYS.len());
         for &(name, scancode, _) in LAYOUT_KEYS {
             let vk = unsafe { MapVirtualKeyExW(scancode, MAPVK_VSC_TO_VK_EX, hkl) };
             if vk == 0 {
                 continue;
             }
-            // Low 16 bits hold the unshifted UTF-16 code unit; bit 31 flags a
-            // dead key (e.g. `^` on AZERTY) without mutating keyboard state.
+            let mut buf = [0u16; 4];
+            let count = unsafe {
+                ToUnicodeEx(
+                    vk,
+                    scancode,
+                    empty_state.as_ptr(),
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                    TO_UNICODE_NO_STATE_CHANGE,
+                    hkl,
+                )
+            };
+            if count > 0
+                && (count as usize) <= buf.len()
+                && let Ok(text) = String::from_utf16(&buf[..count as usize])
+            {
+                out.push((name, text));
+                continue;
+            }
+            if count == -1
+                && buf[0] != 0
+                && let Some(c) = char::from_u32(u32::from(buf[0]))
+            {
+                out.push((name, c.to_string()));
+                continue;
+            }
+            // Fallback for layouts/keys where `ToUnicodeEx` returns 0:
+            // low 16 bits hold the unshifted UTF-16 code unit; bit 31 flags a
+            // dead key without mutating keyboard state.
             let raw = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, hkl) };
             let code_unit = raw & 0xFFFF;
             if code_unit != 0
@@ -197,7 +230,7 @@ mod macos {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::LAYOUT_KEYS;
-    use std::ffi::{CStr, CString, c_char, c_int, c_uchar, c_uint, c_ulong, c_void};
+    use std::ffi::{CStr, c_char, c_int, c_uchar, c_uint, c_ulong, c_void};
     use std::ptr;
 
     /// Convert an X11/XKB keysym to a displayable Unicode character, including
@@ -281,6 +314,7 @@ mod linux {
         ptr_buttons: u16,
     }
 
+    #[cfg(test)]
     #[repr(C)]
     struct XkbRuleNames {
         rules: *const c_char,
@@ -354,10 +388,12 @@ mod linux {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn probe_xkb_names(
         layout: Option<&str>,
         variant: Option<&str>,
     ) -> Option<Vec<(&'static str, String)>> {
+        use std::ffi::CString;
         let xkb = Lib::open(c"libxkbcommon.so.0")?;
         let layout_c = layout.and_then(|s| CString::new(s).ok());
         let variant_c = variant.and_then(|s| CString::new(s).ok());
@@ -435,19 +471,11 @@ mod linux {
     }
 
     pub(super) fn probe() -> Option<Vec<(&'static str, String)>> {
-        if let Some(entries) = probe_x11() {
-            return Some(entries);
-        }
-        // On pure Wayland without XWayland, only query xkbcommon when
-        // `XKB_DEFAULT_LAYOUT` is explicitly set; otherwise avoid overwriting
-        // keypress-learned labels with xkbcommon's hardcoded `us` default.
-        let layout = std::env::var("XKB_DEFAULT_LAYOUT")
-            .ok()
-            .filter(|s| !s.is_empty())?;
-        let variant = std::env::var("XKB_DEFAULT_VARIANT")
-            .ok()
-            .filter(|s| !s.is_empty());
-        probe_xkb_names(Some(&layout), variant.as_deref())
+        // Query the live X11 / XWayland server keymap when available. On pure
+        // Wayland without X11, return `None` rather than reading static
+        // `XKB_DEFAULT_LAYOUT` env config (which can be stale and overwrite
+        // keypress-learned labels on focus regain).
+        probe_x11()
     }
 }
 

@@ -130,13 +130,19 @@ fn normalize_layout_entry(key: &str, text: &str) -> Option<String> {
 /// default keycode options. Only letter and symbol keys take it; a letter
 /// key keeps its Latin letter on a non-Latin layout (`latin_letters`), and
 /// the number row keeps its digits (`french_numbers`).
-pub fn learn_layout(key: &str, text: &str) {
+///
+/// Returns `true` when `key` already had a different learned label (i.e. the
+/// active layout changed while the window remained focused).
+pub fn learn_layout(key: &str, text: &str) -> bool {
     let Some(label) = normalize_layout_entry(key, text) else {
-        return;
+        return false;
     };
     if let Ok(mut layout) = LAYOUT.write() {
-        layout.insert(key.to_owned(), label);
+        return layout
+            .insert(key.to_owned(), label.clone())
+            .is_some_and(|prev| prev != label);
     }
+    false
 }
 
 /// Replace the learned keyboard layout map atomically (used when probing the
@@ -247,6 +253,12 @@ mod tests {
         assert_eq!(display_name("key.keyboard.w").plain(), "W");
         assert_eq!(display_name("key.keyboard.a").plain(), "A");
         assert_eq!(display_name("key.keyboard.left.bracket").plain(), "[");
+
+        // `learn_layout` reports whether an existing entry changed (mid-focus
+        // layout switch), not first-time insertion or repeated presses.
+        assert!(!learn_layout("key.keyboard.w", "z"));
+        assert!(!learn_layout("key.keyboard.w", "z"));
+        assert!(learn_layout("key.keyboard.w", "w"));
 
         *LAYOUT.write().unwrap() = prior_layout;
     }

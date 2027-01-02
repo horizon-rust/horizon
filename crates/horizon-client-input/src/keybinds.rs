@@ -364,10 +364,15 @@ pub fn learn_layout(event: &winit::event::KeyEvent) {
     let key = event.logical_key.clone();
     #[cfg(not(target_os = "ios"))]
     let key = event.key_without_modifiers();
-    match key {
+    let changed = match key {
         Key::Character(text) => learn(name, &text),
         Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
-        _ => {}
+        _ => false,
+    };
+    // If an already-mapped key started producing a different character, the
+    // player switched layouts while focused: refresh the whole layout table.
+    if changed {
+        probe_system_layout();
     }
 }
 
