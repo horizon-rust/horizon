@@ -497,6 +497,12 @@ pub(super) struct Shared {
     pub(super) shader_pack: AtomicBool,
     /// Effective leaf setting for all workers meshing this view.
     pub(super) leaf_faces: std::sync::atomic::AtomicU8,
+    /// Tile level from which a column becomes a surface heightmap
+    /// (`mesh::Mesher::heightmap_level`).
+    pub(super) heightmap_level: std::sync::atomic::AtomicU8,
+    /// Steps a coarse tile takes across a finer one at the seam
+    /// (`mesh::Mesher::max_steps`).
+    pub(super) max_steps: std::sync::atomic::AtomicI32,
     /// The reduction levels `Lod::apply_detail` reads, one bit each (level
     /// `i` is a cell `2 << i` blocks wide), so the far terrain thread builds
     /// them before it sends a chunk's columns on.

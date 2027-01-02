@@ -11,6 +11,9 @@ pub(super) fn graphics_key_item(key: &str) -> Option<H> {
         "preset" => H::Preset,
         "lodDistance" => H::LodDistance,
         "farDetail" => H::FarDetail,
+        "detailLevel" => H::DetailLevel,
+        "heightmapLevel" => H::HeightmapLevel,
+        "maxSteps" => H::MaxSteps,
         "lodDiskCacheMiB" => H::LodDiskCache,
         "entityCulling" => H::EntityCulling,
         "entityCullingPrecheck" => H::EntityCullingPrecheck,
@@ -184,7 +187,8 @@ impl Item {
             Item::Horizon(H::UpscalingSharpness) if s.horizon.upscaling == Upscaling::Native => {
                 Some("Choose an Upscaling mode other than Native.")
             }
-            Item::Horizon(H::FarDetail) | Item::Extra(crate::extras::Item::LodZoomDetail)
+            Item::Horizon(H::FarDetail | H::DetailLevel | H::HeightmapLevel | H::MaxSteps)
+            | Item::Extra(crate::extras::Item::LodZoomDetail)
                 if s.horizon.lod_distance == 0 =>
             {
                 Some("Turn up LOD Distance.")

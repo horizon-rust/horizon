@@ -56,8 +56,9 @@ const COST_NAME_X: f32 = 8.0;
 const COST_LINE_SLACK: f32 = 32.0;
 /// A taller strip leaves the list at least this high.
 const MIN_LIST_H: f32 = 60.0;
-/// From one place in the page list to the next.
-const PAGE_STEP: f32 = 18.0;
+/// From one place in the page list to the next: the tab's own height, so nine
+/// pages fit above Done on a 720p window at GUI scale 3.
+const PAGE_STEP: f32 = 16.0;
 /// Between the foot's buttons, over and beside one another, and over them.
 const FOOT_GAP: f32 = 4.0;
 impl Columns {

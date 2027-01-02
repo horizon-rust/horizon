@@ -230,7 +230,7 @@ impl Lod {
             detail,
             distance,
             elevation,
-            self.reduced_detail,
+            self.far_detail,
             aim,
         );
         self.kept
@@ -279,7 +279,7 @@ impl Lod {
             distance,
             &self.plan,
             elevation,
-            self.reduced_detail,
+            self.far_detail,
             aim,
         );
         // A tile that leaves the range before it was drawn stops being

@@ -296,14 +296,14 @@ fn the_cone_turns_and_rounds_with_the_view() {
 #[test]
 fn the_plan_is_finer_ahead_and_untouched_behind() {
     let camera = [0, 0];
-    let plain = Plan::with_previous(camera, 12, 256, &Plan::default(), 0, false, None);
+    let plain = Plan::with_previous(camera, 12, 256, &Plan::default(), 0, FarDetail::Full, None);
     let zoomed = Plan::with_previous(
         camera,
         12,
         256,
         &Plan::default(),
         0,
-        false,
+        FarDetail::Full,
         ZoomAim::new(0.0, 0.0, 7.0, 10.0).map(|aim| (aim, 64)),
     );
     let sky = Plan::with_previous(
@@ -312,7 +312,7 @@ fn the_plan_is_finer_ahead_and_untouched_behind() {
         256,
         &Plan::default(),
         0,
-        false,
+        FarDetail::Full,
         ZoomAim::new(0.0, -90.0, 7.0, 10.0).map(|aim| (aim, 64)),
     );
     // Finer somewhere: the zoomed plan holds tiles the plain one split
@@ -853,8 +853,15 @@ fn reduced_far_detail_only_merges_tiles_away_from_the_near_terrain() {
     for camera in [[0, 0], [100, -40]] {
         for distance in [64, 128, 512, 1024] {
             let full = Plan::new(camera, 12, distance);
-            let reduced =
-                Plan::with_previous(camera, 12, distance, &Plan::default(), 0, true, None);
+            let reduced = Plan::with_previous(
+                camera,
+                12,
+                distance,
+                &Plan::default(),
+                0,
+                FarDetail::Reduced,
+                None,
+            );
             // Never finer than Full anywhere, and as fine next to the
             // full-detail area, whose edge the finest tiles match.
             assert!(reduced.split.is_subset(&full.split));
@@ -920,7 +927,7 @@ fn world_wide_plans_stay_small_and_cover_every_level() {
             MAX_CHUNKS,
             &Plan::default(),
             elevation,
-            false,
+            FarDetail::Full,
             None,
         );
         let reduced = Plan::with_previous(
@@ -929,7 +936,7 @@ fn world_wide_plans_stay_small_and_cover_every_level() {
             MAX_CHUNKS,
             &Plan::default(),
             elevation,
-            true,
+            FarDetail::Reduced,
             None,
         );
         let top = plan.nodes.iter().map(|k| k.level).max().unwrap();
@@ -958,7 +965,15 @@ fn world_wide_plans_stay_small_and_cover_every_level() {
 #[test]
 fn aerial_distance_avoids_unseen_full_detail_outside_the_near_area() {
     let ground = Plan::new([0, 0], 12, 1024);
-    let high = Plan::with_previous([0, 0], 12, 1024, &Plan::default(), 1024, false, None);
+    let high = Plan::with_previous(
+        [0, 0],
+        12,
+        1024,
+        &Plan::default(),
+        1024,
+        FarDetail::Full,
+        None,
+    );
     assert!(high.nodes.len() < ground.nodes.len());
     assert!(
         high.nodes.contains(&ORIGIN),
@@ -1009,7 +1024,7 @@ fn a_shrunk_render_distance_keeps_columns_until_their_planned_tiles_are_ready() 
     // stand-in for a covered column, and only the roots are sampled.
     let camera = [8, 8];
     let before = Plan::new(camera, 64, 64);
-    let after = Plan::with_previous(camera, 8, 64, &before, 0, false, None);
+    let after = Plan::with_previous(camera, 8, 64, &before, 0, FarDetail::Full, None);
     let mut ready: FxHashMap<TileKey, ()> = before
         .nodes
         .iter()
@@ -1048,7 +1063,7 @@ fn a_shrunk_render_distance_keeps_columns_until_their_planned_tiles_are_ready() 
 #[test]
 fn detail_survives_movement_across_a_split_threshold() {
     let before = Plan::new([0, 0], 2, 256);
-    let after = Plan::with_previous([16, 0], 2, 256, &before, 0, false, None);
+    let after = Plan::with_previous([16, 0], 2, 256, &before, 0, FarDetail::Full, None);
     let mut retained = 0;
     let range = i64::from(256 * 16);
     for key in before.split.iter() {
@@ -1073,12 +1088,12 @@ fn a_split_tile_stays_split_a_little_past_the_detail_ring() {
     let before = Plan::new([0, 0], 40, 256);
     assert!(before.split.contains(&tile));
     // 670 blocks: past the ring, inside 5% of it.
-    let held = Plan::with_previous([-30, 0], 40, 256, &before, 0, false, None);
+    let held = Plan::with_previous([-30, 0], 40, 256, &before, 0, FarDetail::Full, None);
     assert!(held.split.contains(&tile));
     // Not held without having been split: it was never in the ring.
     assert!(!Plan::new([-30, 0], 40, 256).split.contains(&tile));
     // 700 blocks: past the margin.
-    let gone = Plan::with_previous([-60, 0], 40, 256, &before, 0, false, None);
+    let gone = Plan::with_previous([-60, 0], 40, 256, &before, 0, FarDetail::Full, None);
     assert!(!gone.split.contains(&tile));
 }
 #[test]
@@ -2515,7 +2530,7 @@ fn real_mesh_clips_near_chunks_and_preserves_water_and_edited_surfaces() -> crat
     // Exercise the actual worker/update seam: a parent stays displayed
     // until all four child meshes have arrived, possibly over several updates.
     let camera = [-256.0, 100.0, -256.0];
-    lod.area = Some(([-16, -16], 2, 64, 0, false, None));
+    lod.area = Some(([-16, -16], 2, 64, 0, FarDetail::Full, None));
     lod.plan.roots = vec![key];
     Arc::make_mut(&mut lod.plan.nodes).insert(key);
     // As a replan does (`update` only selects after a change).
@@ -2718,14 +2733,18 @@ fn real_mesh_clips_near_chunks_and_preserves_water_and_edited_surfaces() -> crat
 fn far_cells_past_render_distance_12_start_one_block_wide() {
     // Leaves' cells: 1 block to 256 blocks out, 2 to 512 (Full); Reduced
     // keeps 1 to the near terrain's edge and 2 to 256.
-    for (reduced, [one, two]) in [(false, [256, 512]), (true, [208, 256])] {
-        let plan = Plan::with_previous([8, 8], 12, 128, &Plan::default(), 0, reduced, None);
+    for (far_detail, [one, two]) in [
+        (FarDetail::Full, [256, 512]),
+        (FarDetail::Reduced, [208, 256]),
+        (FarDetail::High, [208, 384]),
+    ] {
+        let plan = Plan::with_previous([8, 8], 12, 128, &Plan::default(), 0, far_detail, None);
         for key in plan.nodes.iter().filter(|key| !plan.split.contains(key)) {
             let distance = key.distance([8, 8]);
             if distance < one {
-                assert_eq!(key.size() / 16, 1, "{key:?} reduced {reduced}");
+                assert_eq!(key.size() / 16, 1, "{key:?} {far_detail:?}");
             } else if distance < two {
-                assert!(key.size() / 16 <= 2, "{key:?} reduced {reduced}");
+                assert!(key.size() / 16 <= 2, "{key:?} {far_detail:?}");
             }
         }
     }
@@ -3817,7 +3836,7 @@ fn a_grown_render_distance_keeps_drawn_tiles_until_their_children_are_meshed() {
 #[test]
 fn seam_keeps_drawn_children_until_the_unsampled_parent_is_meshed() {
     let mut lod = Lod::scheduler_for_test();
-    lod.set_reduced_detail(true);
+    lod.set_far_detail(FarDetail::Reduced);
     let parent = TileKey {
         x: 0,
         z: 9,
@@ -3891,7 +3910,7 @@ fn unsampled_parent_does_not_pin_failed_remote_or_out_of_range_tiles() {
         }
     }
     let mut lod = Lod::scheduler_for_test();
-    lod.set_reduced_detail(true);
+    lod.set_far_detail(FarDetail::Reduced);
     let parent = TileKey {
         x: 0,
         z: 9,
@@ -4350,16 +4369,16 @@ fn changing_far_detail_samples_tiles_again() {
             queued(&mut lod).is_empty(),
             "level {level}: sampled tile is not asked again"
         );
-        lod.set_reduced_detail(true);
+        lod.set_far_detail(FarDetail::Reduced);
         assert!(
             lod.ready.contains_key(&key),
             "level {level}: old samples stay"
         );
         assert_eq!(queued(&mut lod), [key], "level {level}: not sampled again");
         lod.finish_sample(key, samples(70));
-        lod.set_reduced_detail(true);
+        lod.set_far_detail(FarDetail::Reduced);
         assert!(queued(&mut lod).is_empty(), "level {level}: same value");
-        lod.set_reduced_detail(false);
+        lod.set_far_detail(FarDetail::Full);
         assert_eq!(
             queued(&mut lod),
             [key],
@@ -4367,6 +4386,23 @@ fn changing_far_detail_samples_tiles_again() {
         );
     }
 }
+#[test]
+fn lowering_detail_level_remeshes_tiles_above_it_without_detail() {
+    let mut lod = Lod::scheduler_for_test();
+    let key = TileKey {
+        x: 0,
+        z: 0,
+        level: 3,
+    };
+    lod.active.insert(key);
+    lod.detail_masks.insert(key, [u64::MAX; 4]);
+    lod.set_detail_level(4);
+    assert!(lod.dirty.is_empty(), "raising re-asks detail, no remesh");
+    lod.set_detail_level(2);
+    assert_eq!(lod.detail_masks[&key], [0; 4]);
+    assert!(lod.dirty.contains_key(&key), "dropping remeshes the tile");
+}
+
 #[test]
 fn tile_columns_preserve_spans_surface_and_shrink_heap_bytes() {
     let columns: Vec<Column> = (0..CELLS * CELLS)

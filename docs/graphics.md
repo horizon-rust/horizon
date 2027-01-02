@@ -72,17 +72,19 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | Page | Setting | Stored in |
 | --- | --- | --- |
 | General | render distance, simulation distance, entity distance, window (vanilla's fullscreen and exclusive fullscreen) and the exclusive mode, GUI scale, brightness, max framerate, VSync | `options.txt` (vanilla keys) |
-| | preset, LOD distance | `horizon-graphics.txt` |
+| | preset | `horizon-graphics.txt` |
 | Display | inactivity framerate, menu background blur, attack indicator, autosave indicator | `options.txt` |
 | | present mode, frame pacing, low latency (`lowLatency`, on by default), frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
 | Quality | clouds, cloud distance, weather radius, smooth lighting, entity shadows, cutout leaves, biome blend, improved transparency, mipmap levels, texture filtering, max anisotropy, particles, chunk fade, vignette | `options.txt` |
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
-| Performance | battery mode, far detail, Simplify Chunks Past ([below](#simplify-chunks-past)), Simplify Lighting Past, Simplify Decorations Past and Simplify Mobs Past, entity, particle and leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
+| Performance | battery mode, Simplify Chunks Past ([below](#simplify-chunks-past)), Simplify Lighting Past, Simplify Decorations Past and Simplify Mobs Past, entity, particle and leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
+| Far Terrain | LOD distance, far detail, detail level, heightmap level, max steps | `horizon-graphics.txt` |
 | | LOD zoom detail | `horizon-extras.txt` |
+| | LOD disk cache | `horizon-graphics.txt` |
 | Shaders | **Shader Packs...**: the list of shader packs, [Horizon's `.hshader` ones](shaders.md) and classic `shaders/` folder ones, and the picked pack's options; shadow cache; ray tracing (Auto, On, Off) | `horizon-graphics.txt`, the pack's own options file |
 | Advanced → Chunk loading | chunk builder | `options.txt` |
-| | chunk updates and upload budget per frame, worker threads, LOD disk cache | `horizon-graphics.txt` |
+| | chunk updates and upload budget per frame, worker threads | `horizon-graphics.txt` |
 | Advanced → Culling | entity culling precheck (requires Asynchronous under Performance → Entity Culling) | `horizon-graphics.txt` |
 | Advanced → Renderer | graphics API, terrain pipeline | `horizon-graphics.txt` |
 | HDR | HDR, calibration, black level, peak brightness, paper white, UI brightness, look | `horizon-graphics.txt` |
@@ -200,7 +202,7 @@ A chunk meshes this way once it is more than the distance plus two chunks away, 
 
 ## Distant terrain
 
-**LOD Distance** is off by default. Enable it on the graphics settings' General page with the slider, from 64 chunks up to 4194304, which covers the whole world. With LODs enabled, **Full Detail Distance** controls the nearby normal chunks; LOD Distance controls the outer view. Keep the nearby range modest, for example 12 chunks with a 256-chunk LOD distance. Increasing the distant range does not increase simulation distance. The world is planned in up to 22 levels, and from level 6 up (cells of 64 blocks or more) a tile is a heightmap of its surface and water instead of full strata. Past 1024 chunks the cells are also larger, about 1/48 of their distance. On a 2 GiB GPU the whole world costs about twice the 1024-chunk quads (5.5 M against 2.8 M at reduced far detail), so keep the slider lower on weak GPUs. `lod-distance` over the control socket takes the same range.
+**LOD Distance** is off by default. Enable it on the graphics settings' Far Terrain page with the slider, from 64 chunks up to 4194304, which covers the whole world. With LODs enabled, **Full Detail Distance** controls the nearby normal chunks; LOD Distance controls the outer view. Keep the nearby range modest, for example 12 chunks with a 256-chunk LOD distance. Increasing the distant range does not increase simulation distance. The world is planned in up to 22 levels, and from level 6 up (cells of 64 blocks or more) a tile is a heightmap of its surface and water instead of full strata. Past 1024 chunks the cells are also larger, about 1/48 of their distance. On a 2 GiB GPU the whole world costs about twice the 1024-chunk quads (5.5 M against 2.8 M at reduced far detail), so keep the slider lower on weak GPUs. `lod-distance` over the control socket takes the same range.
 
 Distant terrain uses progressively coarser voxel columns. Columns retain separate material layers and air gaps; matching exposed faces are merged, with block-scale texture repeats. Complete chunk data is reduced once on the terrain worker and cached at each supported scale, across each cell’s area instead of enlarging its corner column. Material votes combine different light levels of the same block; reduced cells retain the brightest sampled sky and block light separately. Finer tiles replace only their own footprints in a loading fallback, and a movement margin limits rapid resolution changes at tile boundaries. When Full Detail Distance shrinks, the chunks it no longer covers stay drawn until the tiles planned there are ready, so the coarsest loaded tiles never stand in for them. Local Overworld, Nether and End worlds and a LAN world you host can supply their generator. Remote servers do not supply the client's world-generation seed or generator configuration.
 
@@ -216,7 +218,7 @@ Coverage and detail improve progressively; a large selected radius does not mean
 
 Ordinary Overworld atmospheric fog extends with the selected LOD distance. Fog Off disables distance haze at large ranges too; fluid, darkness and boss fog retain their limits.
 
-The setting is stored as `lodDistance` in `horizon-graphics.txt`; `0` disables it. Far Detail (Full or Reduced) sets how finely the distant terrain is drawn (Reduced draws about a quarter of the far quads). LOD Disk Cache (`lodDiskCacheMiB`: `0`, `512`, `2048`, `8192` or `unlimited`; 512 by default) is how much distant terrain each dimension of a single-player world keeps on disk (`horizon_lod/`); a new choice counts from the next world load, and Off writes nothing more but leaves the files that are there. Existing `renderDistance` in `options.txt` keeps its normal meaning for full chunks.
+The setting is stored as `lodDistance` in `horizon-graphics.txt`; `0` disables it. Far Detail (Reduced, Full or High) sets how finely the distant terrain is drawn (Reduced draws about a quarter of the far quads, High splits tiles further out). Detail Level (`detailLevel`: 2, 3 or 4) sets how far full chunk generation reaches into far terrain; Heightmap Level (`heightmapLevel`: 6, 7 or 8) sets the tile level from which columns become surface heightmaps instead of full strata; Max Steps (`maxSteps`: 32, 64 or 128) sets how finely a coarse tile is stepped across a finer one at the seam. LOD Disk Cache (`lodDiskCacheMiB`: `0`, `512`, `2048`, `8192` or `unlimited`; 512 by default) is how much distant terrain each dimension of a single-player world keeps on disk (`horizon_lod/`); a new choice counts from the next world load, and Off writes nothing more but leaves the files that are there. Existing `renderDistance` in `options.txt` keeps its normal meaning for full chunks.
 
 The block textures' video memory is `textureBudgetMiB` in `horizon-graphics.txt` (no Video Settings row yet): `0`, the default, keeps Horizon's own 256 MiB (64 MiB on a machine with at most 4 GiB of RAM, 128 MiB with at most 8 GiB), which samples a high-resolution resource pack's block textures down (to 128 px); a larger number in MiB (up to 16384) keeps more of it. It applies when resources next load.
 

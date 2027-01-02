@@ -410,6 +410,8 @@ pub enum FarDetail {
     /// Each tile level starts at eight times its size from the camera.
     #[default]
     Full,
+    /// Tile levels start at twelve times their size: finer cells than Full.
+    High,
     /// Coarser levels start at half that distance: about a quarter of the
     /// far quads, for GPUs that far terrain slows down. Changes the picture.
     Reduced,
@@ -418,20 +420,22 @@ impl FarDetail {
     pub fn name(self) -> &'static str {
         match self {
             FarDetail::Full => "full",
+            FarDetail::High => "high",
             FarDetail::Reduced => "reduced",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             FarDetail::Full => "Full",
+            FarDetail::High => "High",
             FarDetail::Reduced => "Reduced",
         }
     }
     fn parse(s: &str) -> Self {
-        if s == "reduced" {
-            FarDetail::Reduced
-        } else {
-            FarDetail::Full
+        match s {
+            "high" => FarDetail::High,
+            "reduced" => FarDetail::Reduced,
+            _ => FarDetail::Full,
         }
     }
 }
@@ -985,8 +989,16 @@ pub struct Graphics {
     pub preset: Preset,
     /// Distant surface terrain range, in chunks; 0 disables LODs.
     pub lod_distance: u32,
-    /// How finely far terrain is drawn; Full unless the player picks Reduced.
+    /// How finely far terrain is drawn; Full unless the player picks another.
     pub far_detail: FarDetail,
+    /// Coarsest tile level generated in full (trees, structures) rather than
+    /// sampled: 2, 3 or 4, cells of up to 4, 8 or 16 blocks.
+    pub detail_level: u8,
+    /// Tile level from which a column becomes a surface heightmap instead of
+    /// full strata: 6, 7 or 8, cells of 64, 128 or 256 blocks.
+    pub heightmap_level: u8,
+    /// Steps a coarse tile takes across a finer one at the seam: 32, 64 or 128.
+    pub max_steps: i32,
     /// Per-dimension baked distant terrain disk cache limit in MiB; 0 disables baking,
     /// `LOD_DISK_CACHE_UNLIMITED_MIB` disables eviction. Defaults to 512 MiB.
     pub lod_disk_cache_mib: u32,
@@ -1134,6 +1146,9 @@ impl Default for Graphics {
             preset: Preset::Custom,
             lod_distance: 0,
             far_detail: FarDetail::Full,
+            detail_level: 2,
+            heightmap_level: 6,
+            max_steps: 32,
             lod_disk_cache_mib: LOD_DISK_CACHE_DEFAULT_MIB,
             gpu_culling: GpuCullingMode::Auto,
             entity_culling: EntityCullingMode::Off,
@@ -1269,6 +1284,25 @@ impl Graphics {
                     g.lod_distance = number(g.lod_distance).min(crate::lod::MAX_CHUNKS)
                 }
                 "farDetail" => g.far_detail = FarDetail::parse(value),
+                "detailLevel" => {
+                    g.detail_level = value
+                        .parse()
+                        .unwrap_or(u32::from(g.detail_level))
+                        .clamp(2, 4) as u8
+                }
+                "heightmapLevel" => {
+                    g.heightmap_level = value
+                        .parse()
+                        .unwrap_or(u32::from(g.heightmap_level))
+                        .clamp(6, 8) as u8
+                }
+                "maxSteps" => {
+                    let parsed = value.parse().unwrap_or(g.max_steps);
+                    g.max_steps = [32i32, 64, 128]
+                        .into_iter()
+                        .min_by_key(|&step| step.abs_diff(parsed))
+                        .unwrap_or(32);
+                }
                 "lodDiskCacheMiB" => g.lod_disk_cache_mib = parse_lod_disk_cache_mib(value),
                 "forceGpuCulling" => g.gpu_culling = GpuCullingMode::parse(value, g.gpu_culling),
                 "entityCulling" => g.entity_culling = EntityCullingMode::parse(value),
@@ -1405,10 +1439,13 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantLighting:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nlowLatency:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ndetailLevel:{}\nheightmapLevel:{}\nmaxSteps:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantLighting:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nlowLatency:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
+            self.detail_level,
+            self.heightmap_level,
+            self.max_steps,
             self.entity_culling.name(),
             self.entity_culling_precheck,
             self.particle_culling.name(),
@@ -1825,7 +1862,10 @@ mod tests {
         let g = Graphics {
             preset: Preset::Balanced,
             lod_distance: 256,
-            far_detail: FarDetail::Reduced,
+            far_detail: FarDetail::High,
+            detail_level: 3,
+            heightmap_level: 7,
+            max_steps: 64,
             lod_disk_cache_mib: 2048,
             gpu_culling: GpuCullingMode::On,
             entity_culling: EntityCullingMode::Synchronous,
@@ -2164,9 +2204,40 @@ mod tests {
             Graphics::parse("farDetail:reduced\n").far_detail,
             FarDetail::Reduced
         );
+        assert_eq!(
+            Graphics::parse("farDetail:high\n").far_detail,
+            FarDetail::High
+        );
         for text in ["farDetail:full\n", "farDetail:other\n", ""] {
             assert_eq!(Graphics::parse(text).far_detail, FarDetail::Full);
         }
+        for (text, g) in [
+            ("farDetail:high\n", Graphics::parse("farDetail:high\n")),
+            ("detailLevel:4\n", Graphics::parse("detailLevel:4\n")),
+            ("heightmapLevel:8\n", Graphics::parse("heightmapLevel:8\n")),
+            ("maxSteps:128\n", Graphics::parse("maxSteps:128\n")),
+        ] {
+            assert_eq!(Graphics::parse(&g.serialize()), g, "{text}");
+        }
+        assert_eq!(
+            (
+                Graphics::parse("detailLevel:99\n").detail_level,
+                Graphics::parse("heightmapLevel:99\n").heightmap_level,
+                Graphics::parse("maxSteps:999\n").max_steps
+            ),
+            (4, 8, 128)
+        );
+        assert_eq!(
+            (
+                Graphics::parse("detailLevel:1\n").detail_level,
+                Graphics::parse("heightmapLevel:5\n").heightmap_level,
+                Graphics::parse("maxSteps:16\n").max_steps
+            ),
+            (2, 6, 32)
+        );
+        assert_eq!(Graphics::parse("maxSteps:33\n").max_steps, 32);
+        assert_eq!(Graphics::parse("maxSteps:96\n").max_steps, 64);
+        assert_eq!(Graphics::parse("maxSteps:127\n").max_steps, 128);
         // No preset changes it.
         for preset in Preset::ALL {
             let mut s = crate::settings::Settings::default();

@@ -25,11 +25,6 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             High,
                             "Full-detail terrain range. LOD Distance can extend local worlds farther.",
                         ),
-                        h(
-                            H::LodDistance,
-                            Medium,
-                            "Coarse distant terrain in local worlds.",
-                        ),
                         v(
                             Opt::SimulationDistance,
                             Medium,
@@ -280,13 +275,8 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                     )],
                 ),
                 (
-                    "Distant terrain",
+                    "Distant chunks",
                     vec![
-                        h(
-                            H::FarDetail,
-                            Medium,
-                            "Reduced draws far terrain coarser, for GPUs it slows down.",
-                        ),
                         h(
                             H::SimpleDistantChunks,
                             Medium,
@@ -307,7 +297,6 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Medium,
                             "Far mobs animate less. Far mobs and players show no armor or held items.",
                         ),
-                        e(crate::extras::Item::LodZoomDetail, Low),
                     ],
                 ),
                 (
@@ -344,6 +333,58 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             "Merges matching opaque cube faces when Smooth Lighting is Off and Blend is 0.",
                         ),
                     ],
+                ),
+            ],
+        ),
+        (
+            Page::FarTerrain,
+            vec![
+                (
+                    "Range",
+                    vec![h(
+                        H::LodDistance,
+                        Medium,
+                        "Coarse distant terrain in local worlds.",
+                    )],
+                ),
+                (
+                    "Detail",
+                    vec![
+                        h(
+                            H::FarDetail,
+                            Medium,
+                            "Reduced draws far terrain coarser, for GPUs it slows down.",
+                        ),
+                        e(crate::extras::Item::LodZoomDetail, Low),
+                        h(
+                            H::DetailLevel,
+                            Medium,
+                            "Full chunk generation reaches this far into far terrain.",
+                        ),
+                    ],
+                ),
+                (
+                    "Mesh",
+                    vec![
+                        h(
+                            H::HeightmapLevel,
+                            Medium,
+                            "Past this tile level, columns become surface heightmaps instead of strata.",
+                        ),
+                        h(
+                            H::MaxSteps,
+                            Medium,
+                            "Steps a coarse tile takes across a finer one at the seam.",
+                        ),
+                    ],
+                ),
+                (
+                    "Storage",
+                    vec![h(
+                        H::LodDiskCache,
+                        None,
+                        "Disk limit per dimension in your own worlds. Applies on the next world load.",
+                    )],
                 ),
             ],
         ),
@@ -395,11 +436,6 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             H::Workers,
                             None,
                             "Threads that generate, light and mesh chunks. Next start.",
-                        ),
-                        h(
-                            H::LodDiskCache,
-                            None,
-                            "Disk limit per dimension in your own worlds. Applies on the next world load.",
                         ),
                         h(
                             H::ParallelTick,

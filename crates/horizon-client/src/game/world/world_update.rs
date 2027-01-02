@@ -983,7 +983,7 @@ impl Game<'_> {
     /// nothing, drops the meshes it was handed and only runs the
     /// headless release at the end.
     fn present_chunks(&mut self, uploads: Uploads, unloaded: &[Arc<horizon_client::chunk::Chunk>]) {
-        let (far_distance, far_reduced) =
+        let (far_distance, far_detail) =
             horizon_client::spans::time("far_terrain_choice", || self.far_terrain_choice());
         // Terrain still on its way from the server (single player's integrated one
         // too): the view's outermost columns not all in, or its events not all handled.
@@ -1131,7 +1131,10 @@ impl Game<'_> {
             if let (Some(lod), Some(player)) = (&mut self.lod, &self.player) {
                 let lod_distance = far_distance.min(horizon_client::lod::MAX_CHUNKS);
                 lod.set_near_loading(self.streaming.terrain_loading());
-                lod.set_reduced_detail(far_reduced);
+                lod.set_far_detail(far_detail);
+                lod.set_detail_level(self.settings.horizon.detail_level);
+                lod.set_heightmap_level(self.settings.horizon.heightmap_level);
+                lod.set_max_steps(self.settings.horizon.max_steps);
                 // The covered columns change only with the complete ones and
                 // the render area: rebuilt then, not every frame.
                 let at = (

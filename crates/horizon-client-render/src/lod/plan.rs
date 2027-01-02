@@ -260,11 +260,9 @@ impl ZoomAim {
 /// around (a level-22 tile is 67 million blocks wide: the whole world).
 pub(crate) const MAX_LEVEL: u8 = 22;
 /// Tiles this far from the camera (1024 chunks, as far as far terrain went
-/// before it covered the world) are planned with `WORLD_SPLIT`.
+/// before it covered the world) are planned with a coarser split threshold
+/// than the mode's own (`Plan::visit`).
 pub(super) const WORLD_START: i32 = 1024 * 16;
-/// How many tile widths away from the camera a tile of the world-wide terrain
-/// splits (`Plan::visit`: cells then span about 1/48 of the distance).
-pub(super) const WORLD_SPLIT: i32 = 3;
 /// A split tile stays split until its distance passes the threshold by this
 /// ratio (`Plan::visit`): 1 / 0.95.
 pub(super) const RETURN: (i64, i64) = (20, 19);
@@ -443,24 +441,37 @@ pub(super) struct PlanVisit<'a> {
     pub(super) detail: i32,
     pub(super) range: i32,
     pub(super) previous: &'a Plan,
-    pub(super) reduced: bool,
+    /// How many tile widths away from the camera a tile splits: 4 for
+    /// `FarDetail::Reduced`, 8 for `Full`, 12 for `High`.
+    pub(super) base: i32,
+    /// The split threshold past `WORLD_START`: 2, 3 or 4 by the same mode.
+    pub(super) world_split: i32,
     pub(super) nodes: FxHashSet<TileKey>,
     pub(super) split: FxHashSet<TileKey>,
 }
 impl Plan {
     #[cfg(test)]
     pub(super) fn new(camera: [i32; 2], detail: i32, distance: u32) -> Self {
-        Self::with_previous(camera, detail, distance, &Self::default(), 0, false, None)
+        Self::with_previous(
+            camera,
+            detail,
+            distance,
+            &Self::default(),
+            0,
+            FarDetail::Full,
+            None,
+        )
     }
-    /// `reduced`: Reduced far detail (`graphics::FarDetail`), each level from
-    /// half the distance.
+    /// `far_detail`: how finely far terrain is drawn, the split threshold
+    /// (`FarDetail::Reduced` 4, `Full` 8, `High` 12) and the world-wide one
+    /// past `WORLD_START` (2, 3 or 4).
     pub(super) fn with_previous(
         camera: [i32; 2],
         detail: i32,
         distance: u32,
         previous: &Self,
         elevation: i32,
-        reduced: bool,
+        far_detail: FarDetail,
         aim: Option<(ZoomAim, i32)>,
     ) -> Self {
         let range = distance.min(MAX_CHUNKS) as i32 * 16;
@@ -477,12 +488,18 @@ impl Plan {
             aim,
             ..Self::default()
         };
+        let (base, world_split) = match far_detail {
+            FarDetail::Reduced => (4, 2),
+            FarDetail::Full => (8, 3),
+            FarDetail::High => (12, 4),
+        };
         let mut visit = PlanVisit {
             camera,
             detail,
             range,
             previous,
-            reduced,
+            base,
+            world_split,
             nodes: FxHashSet::default(),
             split: FxHashSet::default(),
         };
@@ -508,10 +525,16 @@ impl Plan {
         }
         // Keep distant cells small on screen; finest tiles retain individual
         // blocks. Reduced keeps them twice as large (a quarter of the cells).
+        // A tile split last plan stays split a quarter past the threshold.
         let held = state.previous.split.contains(&key);
-        let split = if held { 10 } else { 8 };
-        // Beyond the old 1024-chunk limit the cells are as large as `reduced`'s:
-        // the whole world is 22 levels, not all of them worth full cells.
+        let split = if held {
+            state.base + state.base / 4
+        } else {
+            state.base
+        };
+        // Beyond the old 1024-chunk limit the cells are coarser than the
+        // mode's own threshold: the whole world is 22 levels, not all of them
+        // worth full cells.
         let world = key.distance(state.camera) >= WORLD_START;
         // A zoomed view magnifies the tiles its cone covers, so those split
         // further; every other tile keeps the plan it would have had
@@ -526,15 +549,9 @@ impl Plan {
             _ => 1,
         };
         let threshold = i64::from(key.size())
-            * i64::from(if world {
-                WORLD_SPLIT
-            } else if state.reduced {
-                split / 2
-            } else {
-                split
-            })
+            * i64::from(if world { state.world_split } else { split })
             * boost;
-        // The 8 to 10 band above is wide already. The ring of full detail
+        // The held band above is wide already. The ring of full detail
         // around the camera and the world-wide threshold have none: a tile
         // split last plan stays split until it is 5% past them, or it
         // flickered between two levels as the camera moved a block to and
